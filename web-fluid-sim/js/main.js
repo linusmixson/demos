@@ -217,21 +217,30 @@ class FluidApp {
     async start() {
         const loadingEl = document.getElementById('loading-overlay');
         const loadingText = document.getElementById('loading-status');
+        const loadingBar = document.getElementById('loading-bar');
         const errEl = document.getElementById('error-overlay');
         const errMsg = document.getElementById('error-message');
 
+        const qs = new URLSearchParams(window.location.search);
+        const previewLoading = qs.get('preview-loading') === '1';
+
+        const setStage = (pct, msg) => {
+            if (loadingText) loadingText.textContent = msg;
+            if (loadingBar) loadingBar.style.setProperty('--progress', `${pct}%`);
+        };
+
         try {
             const tStart = performance.now();
-            loadingText.textContent = 'Initializing WebGPU & compiling 25 WGSL shaders…';
+            setStage(18, 'INITIALIZING WEBGPU ADAPTER…');
             await this.gpu.init(this.canvas);
             const tGpu = performance.now();
-            const qs = new URLSearchParams(window.location.search);
             if (qs.get('profile') === '1' && this.gpu.profiler) {
                 this.gpu.profiler.setEnabled(true);
             }
             this._resizeCanvasToDisplay();
 
-            // Create bind group layouts synchronously so Renderer & SimPipeline compile all 24 shaders in parallel!
+            // Create bind group layouts synchronously so Renderer & SimPipeline compile all 26 shaders in parallel!
+            setStage(52, 'COMPILING 26 WGSL SHADERS…');
             this.renderer = new Renderer(this.gpu);
             this.renderer.createLayouts();
             this.sim = new SimPipeline(this.gpu);
@@ -245,7 +254,7 @@ class FluidApp {
             this.hud.particles = this.sim.numParticles;
             this.hud.maxParticles = this.sim.maxParticles;
 
-            loadingText.textContent = `Seeding ${formatDesktopParticles(this.sim.numParticles)} particles on GPU…`;
+            setStage(84, `SEEDING ${formatDesktopParticles(this.sim.numParticles)} PARTICLES ON GPU…`);
             await this.resetSimulation();
             const tEnd = performance.now();
             this.startupTimings = {
@@ -259,7 +268,13 @@ class FluidApp {
             this._updateDocumentTitle();
             this._exposeDebugApi();
 
-            loadingEl.classList.add('hidden');
+            if (previewLoading) {
+                setStage(68, 'COMPILING 26 WGSL SHADERS…');
+            } else {
+                setStage(100, `READY · ${formatDesktopParticles(this.sim.numParticles)} PARTICLES`);
+                loadingEl.classList.add('fade-out');
+                setTimeout(() => loadingEl.classList.add('hidden'), 150);
+            }
             this._lastFrameTs = performance.now();
             this._fpsLastTs = this._lastFrameTs;
             requestAnimationFrame((ts) => this._frameLoop(ts));

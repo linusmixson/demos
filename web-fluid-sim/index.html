@@ -33,20 +33,52 @@
     <!-- Full-viewport WebGPU canvas: 100% pure-shader simulation, rendering, Tool HUD & Air Pressure Legend -->
     <canvas id="gpu-canvas"></canvas>
 
-    <!-- Loading Overlay (hidden once WebGPU shaders compile) -->
-    <div id="loading-overlay">
+    <!-- Pure-Shader-Consonant Obsidian Instrument Loading Overlay (3x5 bitmap-font SVGs + airPressure spectrum bar) -->
+    <div id="loading-overlay" role="status" aria-live="polite">
         <div class="overlay-card">
-            <div class="spinner"></div>
-            <h2>FluidSim WebGPU</h2>
-            <p id="loading-status">Initializing WebGPU…</p>
+            <div class="hud-header">
+                <div class="hud-title-group">
+                    <span class="hud-dot hud-dot-cyan" aria-hidden="true"></span>
+                    <span class="px-label px-title" aria-label="FluidSim WebGPU"><svg width="118" height="10" viewBox="0 0 59 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h3v1h-3zM0 1h1v1h-1zM0 2h2v1h-2zM0 3h1v1h-1zM0 4h1v1h-1zM4 0h1v1h-1zM4 1h1v1h-1zM4 2h1v1h-1zM4 3h1v1h-1zM4 4h3v1h-3zM8 0h1v1h-1zM10 0h1v1h-1zM8 1h1v1h-1zM10 1h1v1h-1zM8 2h1v1h-1zM10 2h1v1h-1zM8 3h1v1h-1zM10 3h1v1h-1zM8 4h3v1h-3zM12 0h3v1h-3zM13 1h1v1h-1zM13 2h1v1h-1zM13 3h1v1h-1zM12 4h3v1h-3zM16 0h2v1h-2zM16 1h1v1h-1zM18 1h1v1h-1zM16 2h1v1h-1zM18 2h1v1h-1zM16 3h1v1h-1zM18 3h1v1h-1zM16 4h2v1h-2zM21 0h2v1h-2zM20 1h1v1h-1zM21 2h1v1h-1zM22 3h1v1h-1zM20 4h2v1h-2zM24 0h3v1h-3zM25 1h1v1h-1zM25 2h1v1h-1zM25 3h1v1h-1zM24 4h3v1h-3zM28 0h1v1h-1zM30 0h1v1h-1zM28 1h3v1h-3zM28 2h3v1h-3zM28 3h1v1h-1zM30 3h1v1h-1zM28 4h1v1h-1zM30 4h1v1h-1zM36 0h1v1h-1zM38 0h1v1h-1zM36 1h1v1h-1zM38 1h1v1h-1zM36 2h3v1h-3zM36 3h3v1h-3zM36 4h1v1h-1zM38 4h1v1h-1zM40 0h3v1h-3zM40 1h1v1h-1zM40 2h2v1h-2zM40 3h1v1h-1zM40 4h3v1h-3zM44 0h2v1h-2zM44 1h1v1h-1zM46 1h1v1h-1zM44 2h2v1h-2zM44 3h1v1h-1zM46 3h1v1h-1zM44 4h2v1h-2zM49 0h2v1h-2zM48 1h1v1h-1zM48 2h1v1h-1zM50 2h1v1h-1zM48 3h1v1h-1zM50 3h1v1h-1zM49 4h2v1h-2zM52 0h2v1h-2zM52 1h1v1h-1zM54 1h1v1h-1zM52 2h2v1h-2zM52 3h1v1h-1zM52 4h1v1h-1zM56 0h1v1h-1zM58 0h1v1h-1zM56 1h1v1h-1zM58 1h1v1h-1zM56 2h1v1h-1zM58 2h1v1h-1zM56 3h1v1h-1zM58 3h1v1h-1zM56 4h3v1h-3z"/></svg></span>
+                </div>
+                <span class="px-label px-lime" aria-label="8.0M"><svg width="30" height="10" viewBox="0 0 15 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h3v1h-3zM0 1h1v1h-1zM2 1h1v1h-1zM0 2h3v1h-3zM0 3h1v1h-1zM2 3h1v1h-1zM0 4h3v1h-3zM5 4h1v1h-1zM8 0h3v1h-3zM8 1h1v1h-1zM10 1h1v1h-1zM8 2h1v1h-1zM10 2h1v1h-1zM8 3h1v1h-1zM10 3h1v1h-1zM8 4h3v1h-3zM12 0h1v1h-1zM14 0h1v1h-1zM12 1h3v1h-3zM12 2h3v1h-3zM12 3h1v1h-1zM14 3h1v1h-1zM12 4h1v1h-1zM14 4h1v1h-1z"/></svg></span>
+            </div>
+
+            <div class="hud-tray">
+                <div id="loading-bar" class="spectrum-bar" style="--progress: 18%;">
+                    <div class="spectrum-track"></div>
+                    <div class="spectrum-fill"></div>
+                    <div class="spectrum-zero"></div>
+                    <div class="spectrum-scan"></div>
+                </div>
+                <div class="spectrum-ticks" aria-hidden="true">
+                    <span class="px-label px-tick"><svg width="24" height="8" viewBox="0 0 15 5" shape-rendering="crispEdges"><path fill="currentColor" d="M0 0h3v1h-3zM1 1h1v1h-1zM1 2h1v1h-1zM1 3h1v1h-1zM0 4h3v1h-3zM4 0h2v1h-2zM4 1h1v1h-1zM6 1h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM4 3h1v1h-1zM6 3h1v1h-1zM4 4h1v1h-1zM6 4h1v1h-1zM8 0h3v1h-3zM9 1h1v1h-1zM9 2h1v1h-1zM9 3h1v1h-1zM8 4h3v1h-3zM12 0h3v1h-3zM13 1h1v1h-1zM13 2h1v1h-1zM13 3h1v1h-1zM13 4h1v1h-1z"/></svg></span>
+                    <span class="px-label px-tick"><svg width="24" height="8" viewBox="0 0 15 5" shape-rendering="crispEdges"><path fill="currentColor" d="M0 0h1v1h-1zM2 0h1v1h-1zM0 1h1v1h-1zM2 1h1v1h-1zM0 2h3v1h-3zM0 3h3v1h-3zM0 4h1v1h-1zM2 4h1v1h-1zM5 0h2v1h-2zM4 1h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM4 3h1v1h-1zM6 3h1v1h-1zM5 4h2v1h-2zM9 0h2v1h-2zM8 1h1v1h-1zM9 2h1v1h-1zM10 3h1v1h-1zM8 4h2v1h-2zM12 0h1v1h-1zM12 1h1v1h-1zM12 2h1v1h-1zM12 3h1v1h-1zM12 4h3v1h-3z"/></svg></span>
+                    <span class="px-label px-tick px-tick-ready"><svg width="30" height="8" viewBox="0 0 19 5" shape-rendering="crispEdges"><path fill="currentColor" d="M0 0h2v1h-2zM0 1h1v1h-1zM2 1h1v1h-1zM0 2h2v1h-2zM0 3h1v1h-1zM2 3h1v1h-1zM0 4h1v1h-1zM2 4h1v1h-1zM4 0h3v1h-3zM4 1h1v1h-1zM4 2h2v1h-2zM4 3h1v1h-1zM4 4h3v1h-3zM9 0h1v1h-1zM8 1h1v1h-1zM10 1h1v1h-1zM8 2h3v1h-3zM8 3h1v1h-1zM10 3h1v1h-1zM8 4h1v1h-1zM10 4h1v1h-1zM12 0h2v1h-2zM12 1h1v1h-1zM14 1h1v1h-1zM12 2h1v1h-1zM14 2h1v1h-1zM12 3h1v1h-1zM14 3h1v1h-1zM12 4h2v1h-2zM16 0h1v1h-1zM18 0h1v1h-1zM16 1h1v1h-1zM18 1h1v1h-1zM17 2h1v1h-1zM17 3h1v1h-1zM17 4h1v1h-1z"/></svg></span>
+                </div>
+                <p id="loading-status" class="hud-status">INITIALIZING WEBGPU ADAPTER…</p>
+            </div>
+
+            <div class="hud-specs" aria-label="Simulation specifications">
+                <span class="hud-spec-pill" title="FLIP/PIC Hybrid Solver"><svg width="62" height="10" viewBox="0 0 31 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h3v1h-3zM0 1h1v1h-1zM0 2h2v1h-2zM0 3h1v1h-1zM0 4h1v1h-1zM4 0h1v1h-1zM4 1h1v1h-1zM4 2h1v1h-1zM4 3h1v1h-1zM4 4h3v1h-3zM8 0h3v1h-3zM9 1h1v1h-1zM9 2h1v1h-1zM9 3h1v1h-1zM8 4h3v1h-3zM12 0h2v1h-2zM12 1h1v1h-1zM14 1h1v1h-1zM12 2h2v1h-2zM12 3h1v1h-1zM12 4h1v1h-1zM18 0h1v1h-1zM18 1h1v1h-1zM17 2h1v1h-1zM16 3h1v1h-1zM16 4h1v1h-1zM20 0h2v1h-2zM20 1h1v1h-1zM22 1h1v1h-1zM20 2h2v1h-2zM20 3h1v1h-1zM20 4h1v1h-1zM24 0h3v1h-3zM25 1h1v1h-1zM25 2h1v1h-1zM25 3h1v1h-1zM24 4h3v1h-3zM29 0h2v1h-2zM28 1h1v1h-1zM28 2h1v1h-1zM28 3h1v1h-1zM29 4h2v1h-2z"/></svg></span>
+                <span class="hud-spec-pill" title="4-Level Geometric Multigrid"><svg width="62" height="10" viewBox="0 0 31 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h1v1h-1zM2 0h1v1h-1zM0 1h1v1h-1zM2 1h1v1h-1zM0 2h3v1h-3zM2 3h1v1h-1zM2 4h1v1h-1zM4 2h3v1h-3zM8 0h1v1h-1zM8 1h1v1h-1zM8 2h1v1h-1zM8 3h1v1h-1zM8 4h3v1h-3zM12 0h1v1h-1zM14 0h1v1h-1zM12 1h1v1h-1zM14 1h1v1h-1zM12 2h1v1h-1zM14 2h1v1h-1zM12 3h1v1h-1zM14 3h1v1h-1zM13 4h1v1h-1zM16 0h1v1h-1zM16 1h1v1h-1zM16 2h1v1h-1zM16 3h1v1h-1zM16 4h3v1h-3zM24 0h1v1h-1zM26 0h1v1h-1zM24 1h3v1h-3zM24 2h3v1h-3zM24 3h1v1h-1zM26 3h1v1h-1zM24 4h1v1h-1zM26 4h1v1h-1zM29 0h2v1h-2zM28 1h1v1h-1zM28 2h1v1h-1zM30 2h1v1h-1zM28 3h1v1h-1zM30 3h1v1h-1zM29 4h2v1h-2z"/></svg></span>
+                <span class="hud-spec-pill" title="26 Core WGSL Shaders"><svg width="54" height="10" viewBox="0 0 27 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h2v1h-2zM2 1h1v1h-1zM1 2h1v1h-1zM0 3h1v1h-1zM0 4h3v1h-3zM5 0h2v1h-2zM4 1h1v1h-1zM4 2h3v1h-3zM4 3h1v1h-1zM6 3h1v1h-1zM4 4h3v1h-3zM12 0h1v1h-1zM14 0h1v1h-1zM12 1h1v1h-1zM14 1h1v1h-1zM12 2h3v1h-3zM12 3h3v1h-3zM12 4h1v1h-1zM14 4h1v1h-1zM17 0h2v1h-2zM16 1h1v1h-1zM16 2h1v1h-1zM18 2h1v1h-1zM16 3h1v1h-1zM18 3h1v1h-1zM17 4h2v1h-2zM21 0h2v1h-2zM20 1h1v1h-1zM21 2h1v1h-1zM22 3h1v1h-1zM20 4h2v1h-2zM24 0h1v1h-1zM24 1h1v1h-1zM24 2h1v1h-1zM24 3h1v1h-1zM24 4h3v1h-3z"/></svg></span>
+            </div>
         </div>
     </div>
 
-    <!-- WebGPU Unsupported / Error Fallback -->
-    <div id="error-overlay" class="hidden">
+    <!-- WebGPU Unsupported / Error Fallback (Matching Obsidian Instrument Card) -->
+    <div id="error-overlay" class="hidden" role="alert">
         <div class="overlay-card error-card">
-            <h2>WebGPU Required</h2>
-            <p id="error-message">Unable to start WebGPU simulation.</p>
+            <div class="hud-header">
+                <div class="hud-title-group">
+                    <span class="hud-dot hud-dot-error" aria-hidden="true"></span>
+                    <span class="px-label px-error" aria-label="WebGPU Required"><svg width="118" height="10" viewBox="0 0 59 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h1v1h-1zM2 0h1v1h-1zM0 1h1v1h-1zM2 1h1v1h-1zM0 2h3v1h-3zM0 3h3v1h-3zM0 4h1v1h-1zM2 4h1v1h-1zM4 0h3v1h-3zM4 1h1v1h-1zM4 2h2v1h-2zM4 3h1v1h-1zM4 4h3v1h-3zM8 0h2v1h-2zM8 1h1v1h-1zM10 1h1v1h-1zM8 2h2v1h-2zM8 3h1v1h-1zM10 3h1v1h-1zM8 4h2v1h-2zM13 0h2v1h-2zM12 1h1v1h-1zM12 2h1v1h-1zM14 2h1v1h-1zM12 3h1v1h-1zM14 3h1v1h-1zM13 4h2v1h-2zM16 0h2v1h-2zM16 1h1v1h-1zM18 1h1v1h-1zM16 2h2v1h-2zM16 3h1v1h-1zM16 4h1v1h-1zM20 0h1v1h-1zM22 0h1v1h-1zM20 1h1v1h-1zM22 1h1v1h-1zM20 2h1v1h-1zM22 2h1v1h-1zM20 3h1v1h-1zM22 3h1v1h-1zM20 4h3v1h-3zM28 0h2v1h-2zM28 1h1v1h-1zM30 1h1v1h-1zM28 2h2v1h-2zM28 3h1v1h-1zM30 3h1v1h-1zM28 4h1v1h-1zM30 4h1v1h-1zM32 0h3v1h-3zM32 1h1v1h-1zM32 2h2v1h-2zM32 3h1v1h-1zM32 4h3v1h-3zM37 0h1v1h-1zM36 1h1v1h-1zM38 1h1v1h-1zM36 2h1v1h-1zM38 2h1v1h-1zM36 3h3v1h-3zM37 4h2v1h-2zM40 0h1v1h-1zM42 0h1v1h-1zM40 1h1v1h-1zM42 1h1v1h-1zM40 2h1v1h-1zM42 2h1v1h-1zM40 3h1v1h-1zM42 3h1v1h-1zM40 4h3v1h-3zM44 0h3v1h-3zM45 1h1v1h-1zM45 2h1v1h-1zM45 3h1v1h-1zM44 4h3v1h-3zM48 0h2v1h-2zM48 1h1v1h-1zM50 1h1v1h-1zM48 2h2v1h-2zM48 3h1v1h-1zM50 3h1v1h-1zM48 4h1v1h-1zM50 4h1v1h-1zM52 0h3v1h-3zM52 1h1v1h-1zM52 2h2v1h-2zM52 3h1v1h-1zM52 4h3v1h-3zM56 0h2v1h-2zM56 1h1v1h-1zM58 1h1v1h-1zM56 2h1v1h-1zM58 2h1v1h-1zM56 3h1v1h-1zM58 3h1v1h-1zM56 4h2v1h-2z"/></svg></span>
+                </div>
+            </div>
+            <div class="hud-tray hud-tray-error">
+                <p id="error-message" class="hud-error-msg">Unable to start WebGPU simulation.</p>
+            </div>
         </div>
     </div>
 

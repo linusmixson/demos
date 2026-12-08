@@ -1,6 +1,6 @@
 /* =============================================================================
-   FluidSim WebGPU — Full-Viewport Pure-Shader Canvas + Fallback Overlays
-   All HUD & Legend rendering executes inside shaders/render/fluid_composite.wgsl
+   FluidSim WebGPU — Full-Viewport Pure-Shader Canvas + Consonant Instrument UI
+   Loading & Error overlays mirror hud_overlay.wgsl's 3x5 pixel-font + SDF look
    ============================================================================= */
 
 * {
@@ -15,7 +15,7 @@ html, body {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #0a101d;
+    background: #0a1222;
     color: #eef5ff;
     font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
 }
@@ -38,54 +38,255 @@ html, body {
     display: none !important;
 }
 
+/* Deep simulator studio navy + subtle 1px tank-floor grid */
 #loading-overlay, #error-overlay {
     position: fixed;
     inset: 0;
     display: grid;
     place-items: center;
-    background: radial-gradient(circle at 50% 40%, rgba(16, 26, 44, 0.92), rgba(6, 10, 18, 0.97));
+    background-color: #070c16;
+    background-image:
+        linear-gradient(to right, rgba(94, 144, 210, 0.075) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(94, 144, 210, 0.075) 1px, transparent 1px),
+        radial-gradient(ellipse 78% 68% at 50% 44%, #101c32 0%, #0a1222 54%, #070c16 100%);
+    background-size: 40px 40px, 40px 40px, 100% 100%;
+    background-position: center center;
     z-index: 100;
+    opacity: 1;
+    transition: opacity 140ms ease-out;
 }
 
+#loading-overlay.fade-out {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* Exact hud_overlay.wgsl obsidian SDF instrument card */
 .overlay-card {
-    padding: 26px 32px;
-    border-radius: 12px;
-    background: rgba(14, 22, 36, 0.92);
-    border: 1px solid rgba(82, 128, 184, 0.65);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
-    text-align: center;
-    max-width: 420px;
-}
-
-.overlay-card h2 {
-    margin: 12px 0 8px;
-    font-size: 14px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-}
-
-.overlay-card p {
-    margin: 0;
-    font-size: 11.5px;
-    color: rgba(196, 214, 238, 0.78);
-    line-height: 1.5;
+    width: 296px;
+    max-width: calc(100vw - 32px);
+    padding: 12px 13px 13px;
+    border-radius: 8px;
+    background: rgba(11, 18, 30, 0.92);
+    border: 1px solid rgba(102, 148, 206, 0.58);
+    box-shadow:
+        0 10px 28px rgba(0, 0, 0, 0.58),
+        inset 0 1px 0 rgba(164, 212, 255, 0.08);
+    text-align: left;
 }
 
 .error-card {
-    border-color: rgba(255, 92, 92, 0.55);
+    border-color: rgba(255, 96, 86, 0.62);
+    box-shadow:
+        0 10px 28px rgba(0, 0, 0, 0.62),
+        0 0 18px rgba(255, 76, 66, 0.10),
+        inset 0 1px 0 rgba(255, 160, 152, 0.10);
 }
 
-.spinner {
-    width: 30px;
-    height: 30px;
-    margin: 0 auto;
+.hud-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.hud-title-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.hud-dot {
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
-    border: 3px solid rgba(36, 210, 255, 0.22);
-    border-top-color: #24d2ff;
-    animation: spin 0.8s linear infinite;
+    flex: 0 0 auto;
 }
 
-@keyframes spin {
-    to { transform: rotate(360deg); }
+.hud-dot-cyan {
+    background: #36d8ff;
+    box-shadow: 0 0 8px rgba(54, 216, 255, 0.90), 0 0 2px #bdf4ff;
+    animation: dot-pulse 1.6s ease-in-out infinite;
+}
+
+.hud-dot-error {
+    background: #ff5a4a;
+    box-shadow: 0 0 8px rgba(255, 90, 74, 0.90), 0 0 2px #ffd2cc;
+}
+
+@keyframes dot-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.62; }
+}
+
+.px-label {
+    display: inline-flex;
+    align-items: center;
+    line-height: 0;
+}
+
+.px-label svg {
+    display: block;
+}
+
+.px-title {
+    color: #eef6ff;
+}
+
+.px-lime {
+    color: #d8ff82;
+    filter: drop-shadow(0 0 4px rgba(216, 255, 130, 0.32));
+}
+
+.px-error {
+    color: #ffdeda;
+}
+
+.px-tick {
+    color: rgba(146, 186, 224, 0.72);
+}
+
+.px-tick-ready {
+    color: rgba(140, 232, 196, 0.80);
+}
+
+/* Inset dark instrument tray matching HUD inner control pills */
+.hud-tray {
+    margin-top: 10px;
+    padding: 9px 10px 8px;
+    border-radius: 4px;
+    background: rgba(7, 13, 22, 0.88);
+    border: 1px solid rgba(76, 114, 162, 0.45);
+}
+
+.hud-tray-error {
+    border-color: rgba(255, 96, 86, 0.34);
+    padding: 10px 11px;
+}
+
+/* Authentic airPressureColor spectrum bar (matches bottom-right AIR PRESSURE legend) */
+.spectrum-bar {
+    position: relative;
+    height: 14px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: #0b1322;
+    border: 1px solid rgba(126, 168, 220, 0.52);
+    --progress: 18%;
+}
+
+.spectrum-track {
+    position: absolute;
+    inset: 0;
+    opacity: 0.22;
+    background: linear-gradient(
+        90deg,
+        #ad47ff 0%,
+        #7a29ff 14%,
+        #1a6bff 28%,
+        #0ad6ff 42%,
+        #0b1322 50%,
+        #ffad14 58%,
+        #ff4d0a 74%,
+        #f51a24 88%,
+        #ff471f 100%
+    );
+}
+
+.spectrum-fill {
+    position: absolute;
+    inset: 0;
+    clip-path: inset(0 calc(100% - var(--progress)) 0 0);
+    transition: clip-path 180ms ease-out;
+    background: linear-gradient(
+        90deg,
+        #ad47ff 0%,
+        #7a29ff 14%,
+        #1a6bff 28%,
+        #0ad6ff 42%,
+        #0b1322 50%,
+        #ffad14 58%,
+        #ff4d0a 74%,
+        #f51a24 88%,
+        #ff471f 100%
+    );
+}
+
+.spectrum-zero {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 1px;
+    background: rgba(235, 245, 255, 0.48);
+    transform: translateX(-0.5px);
+}
+
+.spectrum-scan {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 2px;
+    background: #ffffff;
+    box-shadow: 0 0 8px rgba(255, 255, 255, 0.95), 0 0 14px rgba(54, 216, 255, 0.70);
+    animation: spectrum-sweep 1.35s cubic-bezier(0.42, 0, 0.58, 1) infinite alternate;
+}
+
+@keyframes spectrum-sweep {
+    0% { left: 2%; }
+    100% { left: calc(98% - 2px); }
+}
+
+.spectrum-ticks {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 6px;
+}
+
+.hud-status {
+    margin: 7px 0 0;
+    padding-top: 7px;
+    border-top: 1px solid rgba(76, 114, 162, 0.26);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #9ec6ec;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.hud-error-msg {
+    margin: 0;
+    font-size: 11px;
+    color: #dbe8f8;
+    line-height: 1.5;
+}
+
+.hud-specs {
+    margin-top: 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.hud-spec-pill {
+    flex: 1 1 0;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    background: rgba(16, 27, 45, 0.72);
+    border: 1px solid rgba(82, 122, 174, 0.34);
+    color: #8cb6de;
+}
+
+.hud-spec-pill svg {
+    display: block;
 }
