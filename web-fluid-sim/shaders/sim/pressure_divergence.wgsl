@@ -45,36 +45,40 @@ fn vecAxis(v: vec4<f32>, axis: i32) -> f32 {
     return v.z;
 }
 
-fn computeFaceVelLDS(sa: u32, sb: u32, axis: i32, coup: f32) -> f32 {
-    let fa = unpackF16x4(sh_fv[sa]);
+fn computeFaceVelWithSelf(
+    fa: vec4<f32>,
+    aa: vec4<f32>,
+    phi_a: f32,
+    a_fluid: bool,
+    sb: u32,
+    axis: i32,
+    coup: f32
+) -> f32 {
     let fb = unpackF16x4(sh_fv[sb]);
-    if (fa.w < 0.0 || fb.w < 0.0) { return 0.0; }
+    if (fb.w < 0.0) { return 0.0; }
 
-    let phi_a   = min(fa.w, 1.0);
     let phi_b   = min(fb.w, 1.0);
-    let a_fluid = (phi_a > 0.08);
     let b_fluid = (phi_b > 0.08);
 
     if (a_fluid && b_fluid) {
         return (phi_a * vecAxis(fa, axis) + phi_b * vecAxis(fb, axis)) / max(phi_a + phi_b, 1.0e-4);
     }
 
-    let aa = unpackF16x4(sh_av[sa]);
-    let ab = unpackF16x4(sh_av[sb]);
-
-    if (!a_fluid && !b_fluid) {
-        return 0.5 * (vecAxis(aa, axis) + vecAxis(ab, axis));
-    }
-
     if (a_fluid) {
+        let ab = unpackF16x4(sh_av[sb]);
         let wa = max(mix(RHO_AIR, RHO_WATER, phi_a), 0.15);
         let wb = RHO_AIR * coup;
         return (wa * vecAxis(fa, axis) + wb * vecAxis(ab, axis)) / (wa + wb);
-    } else {
+    }
+
+    if (b_fluid) {
         let wa = RHO_AIR * coup;
         let wb = max(mix(RHO_AIR, RHO_WATER, phi_b), 0.15);
         return (wa * vecAxis(aa, axis) + wb * vecAxis(fb, axis)) / (wa + wb);
     }
+
+    let ab = unpackF16x4(sh_av[sb]);
+    return 0.5 * (vecAxis(aa, axis) + vecAxis(ab, axis));
 }
 
 @compute @workgroup_size(8, 8, 4)
@@ -94,7 +98,7 @@ fn main(
         let gi = gridIdx(c);
         let fv_in = grid_fluid_vel[gi];
         sh_fv[si] = fv_in;
-        if (unpackF16x4(fv_in).w > 0.08) {
+        if (unpack2x16float(fv_in.y).y > 0.08) {
             sh_av[si] = vec2<u32>(0u);
         } else {
             sh_av[si] = grid_air_curr[gi];
@@ -111,7 +115,7 @@ fn main(
         let gi = gridIdx(hgc);
         let fv_in = grid_fluid_vel[gi];
         sh_fv[hsi] = fv_in;
-        if (unpackF16x4(fv_in).w > 0.08) {
+        if (unpack2x16float(fv_in.y).y > 0.08) {
             sh_av[hsi] = vec2<u32>(0u);
         } else {
             sh_av[hsi] = grid_air_curr[gi];
@@ -125,26 +129,28 @@ fn main(
     if (!inGrid(c)) { return; }
 
     let idx   = gridIdx(c);
-    let coup  = clamp(sim.air_coupling_strength, 0.0, 2.0);
     let fv    = unpackF16x4(sh_fv[si]);
-    let solid = (fv.w < 0.0);
-
-    let u_xm = computeFaceVelLDS(si - 1u,   si, 0, coup);
-    let v_ym = computeFaceVelLDS(si - 10u,  si, 1, coup);
-    let w_zm = computeFaceVelLDS(si - 100u, si, 2, coup);
-
-    if (solid) {
-        grid_mac_old[idx]      = packF16x4(vec4<f32>(u_xm, v_ym, w_zm, CELL_SOLID));
+    if (fv.w < 0.0) {
+        grid_mac_old[idx]      = packF16x4(vec4<f32>(0.0, 0.0, 0.0, CELL_SOLID));
         grid_pressure_rhs[idx] = packF16x2(vec2<f32>(0.0, 0.0));
         grid_pressure[idx]     = 0.0;
         return;
     }
 
+    let coup     = clamp(sim.air_coupling_strength, 0.0, 2.0);
     let raw_phi  = fv.w;
     let phi      = min(raw_phi, 1.0);
     let is_fluid = (phi > 0.08);
-    let dp_adv   = select(unpackF16x4(sh_av[si]).w, 0.0, is_fluid);
+    var av       = vec4<f32>(0.0);
+    if (!is_fluid) {
+        av = unpackF16x4(sh_av[si]);
+    }
+    let dp_adv   = av.w;
     let ctype    = select(CELL_AIR, CELL_FLUID, is_fluid);
+
+    let u_xm = computeFaceVelWithSelf(fv, av, phi, is_fluid, si - 1u,   0, coup);
+    let v_ym = computeFaceVelWithSelf(fv, av, phi, is_fluid, si - 10u,  1, coup);
+    let w_zm = computeFaceVelWithSelf(fv, av, phi, is_fluid, si - 100u, 2, coup);
 
     grid_mac_old[idx] = packF16x4(vec4<f32>(u_xm, v_ym, w_zm, ctype));
 
@@ -175,12 +181,12 @@ fn main(
             var fluid_nb: i32 = 0;
             var solid_nb: i32 = 0;
             var nw: f32;
-            nw = unpackF16x4(sh_fv[si - 1u]).w;   if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
-            nw = unpackF16x4(sh_fv[si + 1u]).w;   if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
-            nw = unpackF16x4(sh_fv[si - 10u]).w;  if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
-            nw = unpackF16x4(sh_fv[si + 10u]).w;  if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
-            nw = unpackF16x4(sh_fv[si - 100u]).w; if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
-            nw = unpackF16x4(sh_fv[si + 100u]).w; if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
+            nw = unpack2x16float(sh_fv[si - 1u].y).y;   if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
+            nw = unpack2x16float(sh_fv[si + 1u].y).y;   if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
+            nw = unpack2x16float(sh_fv[si - 10u].y).y;  if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
+            nw = unpack2x16float(sh_fv[si + 10u].y).y;  if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
+            nw = unpack2x16float(sh_fv[si - 100u].y).y; if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
+            nw = unpack2x16float(sh_fv[si + 100u].y).y; if (nw < 0.0) { solid_nb += 1; } else if (nw > 0.08) { fluid_nb += 1; }
 
             if (fluid_nb >= 4 || (fluid_nb >= 3 && (fluid_nb + solid_nb) >= 5)) {
                 grid_pressure_rhs[idx] = packF16x2(vec2<f32>(0.0, -INV_RHO_AIR));
@@ -193,9 +199,9 @@ fn main(
     let rho     = select(RHO_AIR, RHO_WATER, is_fluid);
     let inv_rho = 1.0 / rho;
 
-    let u_xp = computeFaceVelLDS(si, si + 1u,   0, coup);
-    let v_yp = computeFaceVelLDS(si, si + 10u,  1, coup);
-    let w_zp = computeFaceVelLDS(si, si + 100u, 2, coup);
+    let u_xp = computeFaceVelWithSelf(fv, av, phi, is_fluid, si + 1u,   0, coup);
+    let v_yp = computeFaceVelWithSelf(fv, av, phi, is_fluid, si + 10u,  1, coup);
+    let w_zp = computeFaceVelWithSelf(fv, av, phi, is_fluid, si + 100u, 2, coup);
 
     var div_u = (u_xp - u_xm + v_yp - v_ym + w_zp - w_zm) * INV_CELL_SIZE;
 

@@ -136,7 +136,7 @@ fn main(
     let vented   = (inv_rho < 0.0);
     let coup     = clamp(sim.air_coupling_strength, 0.0, 2.0);
 
-    let raw_phi = unpackF16x4(grid_fluid_vel[idx]).w;
+    let raw_phi = unpack2x16float(grid_fluid_vel[idx].y).y;
     let phi     = clamp(raw_phi, 0.0, 1.0);
 
     let u_minus_old = unpackF16x4(sh_mac[si]).xyz;
@@ -146,9 +146,9 @@ fn main(
     let u_minus_proj = vec3<f32>(rxm.u, rym.u, rzm.u);
 
     let u_plus_old = vec3<f32>(
-        unpackF16x4(sh_mac[si + 1u]).x,
-        unpackF16x4(sh_mac[si + 10u]).y,
-        unpackF16x4(sh_mac[si + 100u]).z
+        unpack2x16float(sh_mac[si + 1u].x).x,
+        unpack2x16float(sh_mac[si + 10u].x).y,
+        unpack2x16float(sh_mac[si + 100u].y).x
     );
     let rxp = projectFaceLDS(si, si + 1u,   u_plus_old.x, self_air, coup);
     let ryp = projectFaceLDS(si, si + 10u,  u_plus_old.y, self_air, coup);
@@ -165,19 +165,16 @@ fn main(
         openFaceDelta(dv_m.z, rzm.open, dv_p.z, rzp.open)
     );
 
-    var nb_offsets = array<i32, 6>(-1, 1, -10, 10, -100, 100);
-
-    // Semi-implicit strictly dissipative interfacial aerodynamic drag
+    // Semi-implicit strictly dissipative interfacial aerodynamic drag (unrolled, zero local var arrays!)
     if (!self_air && coup > 1.0e-4) {
         var air_vel_sum = vec3<f32>(0.0);
         var air_cnt     = 0.0;
-        for (var n: i32 = 0; n < 6; n = n + 1) {
-            let ns = u32(i32(si) + nb_offsets[n]);
-            if (sh_ir[ns] > 10.0) {
-                air_vel_sum += clampSpeed(unpackF16x4(sh_mac[ns]).xyz, MAX_AIR_SPEED);
-                air_cnt += 1.0;
-            }
-        }
+        if (sh_ir[si - 1u]   > 10.0) { air_vel_sum += clampSpeed(unpackF16x4(sh_mac[si - 1u]).xyz,   MAX_AIR_SPEED); air_cnt += 1.0; }
+        if (sh_ir[si + 1u]   > 10.0) { air_vel_sum += clampSpeed(unpackF16x4(sh_mac[si + 1u]).xyz,   MAX_AIR_SPEED); air_cnt += 1.0; }
+        if (sh_ir[si - 10u]  > 10.0) { air_vel_sum += clampSpeed(unpackF16x4(sh_mac[si - 10u]).xyz,  MAX_AIR_SPEED); air_cnt += 1.0; }
+        if (sh_ir[si + 10u]  > 10.0) { air_vel_sum += clampSpeed(unpackF16x4(sh_mac[si + 10u]).xyz,  MAX_AIR_SPEED); air_cnt += 1.0; }
+        if (sh_ir[si - 100u] > 10.0) { air_vel_sum += clampSpeed(unpackF16x4(sh_mac[si - 100u]).xyz, MAX_AIR_SPEED); air_cnt += 1.0; }
+        if (sh_ir[si + 100u] > 10.0) { air_vel_sum += clampSpeed(unpackF16x4(sh_mac[si + 100u]).xyz, MAX_AIR_SPEED); air_cnt += 1.0; }
 
         if (air_cnt > 0.0) {
             let u_air_nb = air_vel_sum / air_cnt;
@@ -196,14 +193,13 @@ fn main(
     } else if (self_air && !vented && coup > 1.0e-4) {
         var fl_vel_sum = vec3<f32>(0.0);
         var fl_cnt     = 0.0;
-        for (var n: i32 = 0; n < 6; n = n + 1) {
-            let ns  = u32(i32(si) + nb_offsets[n]);
-            let nir = sh_ir[ns];
-            if (nir > 0.0 && nir <= 10.0) {
-                fl_vel_sum += unpackF16x4(sh_mac[ns]).xyz;
-                fl_cnt += 1.0;
-            }
-        }
+        var nir: f32;
+        nir = sh_ir[si - 1u];   if (nir > 0.0 && nir <= 10.0) { fl_vel_sum += unpackF16x4(sh_mac[si - 1u]).xyz;   fl_cnt += 1.0; }
+        nir = sh_ir[si + 1u];   if (nir > 0.0 && nir <= 10.0) { fl_vel_sum += unpackF16x4(sh_mac[si + 1u]).xyz;   fl_cnt += 1.0; }
+        nir = sh_ir[si - 10u];  if (nir > 0.0 && nir <= 10.0) { fl_vel_sum += unpackF16x4(sh_mac[si - 10u]).xyz;  fl_cnt += 1.0; }
+        nir = sh_ir[si + 10u];  if (nir > 0.0 && nir <= 10.0) { fl_vel_sum += unpackF16x4(sh_mac[si + 10u]).xyz;  fl_cnt += 1.0; }
+        nir = sh_ir[si - 100u]; if (nir > 0.0 && nir <= 10.0) { fl_vel_sum += unpackF16x4(sh_mac[si - 100u]).xyz; fl_cnt += 1.0; }
+        nir = sh_ir[si + 100u]; if (nir > 0.0 && nir <= 10.0) { fl_vel_sum += unpackF16x4(sh_mac[si + 100u]).xyz; fl_cnt += 1.0; }
 
         if (fl_cnt > 0.0) {
             let u_fl_nb = fl_vel_sum / fl_cnt;

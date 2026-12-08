@@ -24,8 +24,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Front-to-back index traversal when viewing from +Z establishes early-Z immediately
     let id = select(tid, sim.num_particles - 1u - tid, (sim.flags & SIM_FLAG_FLIP_Z_ORDER) != 0u);
 
-    let ap_rig      = buildApertureBodyRig();
-    let pump_active = ap_rig.is_active && (ap_rig.eff_tool == TOOL_PUMP) && (sim.num_particles > PUMP_MIN_PARTICLES);
+    // Uniform tool flags only (zero ApertureBodyRig register/stack allocation on normal frames!)
+    let tool_on      = (sim.tool_params.y != 0u);
+    let eff_tool     = select(0u, effectiveToolMode(sim.tool_params.x, sim.tool_params.z), tool_on);
+    let has_aperture = tool_on && isApertureHardwareTool(eff_tool);
+    let pump_active  = has_aperture && (eff_tool == TOOL_PUMP) && (sim.num_particles > PUMP_MIN_PARTICLES);
 
     // =========================================================================
     // STAGE A: Fluid-Masked G2P + Full-Gravity FLIP/PIC + RK2 Advection
@@ -58,30 +61,68 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wy0 = 1.0 - f.y; let wy1 = f.y;
     let wz0 = 1.0 - f.z; let wz1 = f.z;
 
+    let w00 = wx0 * wy0; let w10 = wx1 * wy0;
+    let w01 = wx0 * wy1; let w11 = wx1 * wy1;
+
     var pic_p_sum = vec4<f32>(0.0);
     var dv_sum    = vec3<f32>(0.0);
     var phi_loc: f32 = 0.0;
     var w_fluid: f32 = 0.0;
 
-    var c_idx = array<u32, 8>(
-        i000, i000 + 1u, i000 + sy, i000 + sy + 1u,
-        i001, i001 + 1u, i001 + sy, i001 + sy + 1u
-    );
-    var c_wt = array<f32, 8>(
-        wx0 * wy0 * wz0, wx1 * wy0 * wz0, wx0 * wy1 * wz0, wx1 * wy1 * wz0,
-        wx0 * wy0 * wz1, wx1 * wy0 * wz1, wx0 * wy1 * wz1, wx1 * wy1 * wz1
-    );
-
-    for (var k: i32 = 0; k < 8; k = k + 1) {
-        let ci = c_idx[k];
-        let wk = c_wt[k];
+    // Fully unrolled 8-corner register-only G2P (zero local var arrays -> zero Metal stack spills!)
+    {
+        let wk = w00 * wz0;
+        let d  = unpackF16x4(grid_fluid_vel[i000]);
+        phi_loc += wk * d.w;
+        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[i000]); dv_sum += wk * d.xyz; w_fluid += wk; }
+    }
+    {
+        let wk = w10 * wz0;
+        let ci = i000 + 1u;
         let d  = unpackF16x4(grid_fluid_vel[ci]);
         phi_loc += wk * d.w;
-        if (d.w > 0.08) {
-            pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]);
-            dv_sum    += wk * d.xyz;
-            w_fluid   += wk;
-        }
+        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
+    }
+    {
+        let wk = w01 * wz0;
+        let ci = i000 + sy;
+        let d  = unpackF16x4(grid_fluid_vel[ci]);
+        phi_loc += wk * d.w;
+        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
+    }
+    {
+        let wk = w11 * wz0;
+        let ci = i000 + sy + 1u;
+        let d  = unpackF16x4(grid_fluid_vel[ci]);
+        phi_loc += wk * d.w;
+        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
+    }
+    {
+        let wk = w00 * wz1;
+        let d  = unpackF16x4(grid_fluid_vel[i001]);
+        phi_loc += wk * d.w;
+        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[i001]); dv_sum += wk * d.xyz; w_fluid += wk; }
+    }
+    {
+        let wk = w10 * wz1;
+        let ci = i001 + 1u;
+        let d  = unpackF16x4(grid_fluid_vel[ci]);
+        phi_loc += wk * d.w;
+        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
+    }
+    {
+        let wk = w01 * wz1;
+        let ci = i001 + sy;
+        let d  = unpackF16x4(grid_fluid_vel[ci]);
+        phi_loc += wk * d.w;
+        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
+    }
+    {
+        let wk = w11 * wz1;
+        let ci = i001 + sy + 1u;
+        let d  = unpackF16x4(grid_fluid_vel[ci]);
+        phi_loc += wk * d.w;
+        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
     }
 
     let inv_wf  = select(0.0, 1.0 / w_fluid, w_fluid > 1.0e-5);
@@ -106,11 +147,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                    + smoothstep(1.0, 4.5, dv_mag) * 0.55;
     foam = clamp(max(foam * pc.param_f, foam_gen), 0.0, 1.0); // pc.param_f = exp(-1.5 * dt)
 
-    // Submerged AIR BLOWER bubble aeration foam
-    if (ap_rig.is_active && ap_rig.eff_tool == TOOL_AIRJET) {
-        let R_b  = ap_rig.R;
-        let jdir = -ap_rig.ax_u;
-        let mrel = pos - (ap_rig.tpos + jdir * (0.25 * R_b));
+    // Submerged AIR BLOWER bubble aeration foam (uniform-gated -> 0 cost when off)
+    if (has_aperture && eff_tool == TOOL_AIRJET) {
+        let R_b  = max(sim.tool_pos_radius.w, 0.20);
+        let jdir = -apertureUpAxis(TOOL_AIRJET, sim.tool_vel_strength.xyz);
+        let mrel = pos - (sim.tool_pos_radius.xyz + jdir * (0.25 * R_b));
         let mr2  = dot(mrel, mrel);
         let r_c  = R_b * 1.35;
         var w_b: f32 = 0.0;
@@ -174,20 +215,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    // Physical particle-vs-Aperture solid collision (ceramic housing + 2-node submerged hose)
-    if (ap_rig.is_active && aperturePointInBounds(ap_rig, pos_next, 0.02)) {
-        let sdf = evalApertureBodySDF(ap_rig, pos_next);
-        if (sdf.d < 0.0) {
-            pos_next += sdf.n * (0.012 - sdf.d);
-            let rel_vn = dot(v_new - sdf.v, sdf.n);
-            if (rel_vn < 0.0) {
-                v_new -= sdf.n * (1.15 * rel_vn);
-                foam = min(1.0, foam + 0.25 * clamp(-rel_vn / 6.0, 0.0, 1.0));
+    // Physical particle-vs-Aperture solid collision (only builds rig when Aperture tool is active!)
+    if (has_aperture) {
+        let ap_rig = buildApertureBodyRig();
+        if (aperturePointInBounds(ap_rig, pos_next, 0.02)) {
+            let sdf = evalApertureBodySDF(ap_rig, pos_next);
+            if (sdf.d < 0.0) {
+                pos_next += sdf.n * (0.012 - sdf.d);
+                let rel_vn = dot(v_new - sdf.v, sdf.n);
+                if (rel_vn < 0.0) {
+                    v_new -= sdf.n * (1.15 * rel_vn);
+                    foam = min(1.0, foam + 0.25 * clamp(-rel_vn / 6.0, 0.0, 1.0));
+                }
+                v_new = clampSpeed(v_new, MAX_PARTICLE_SPEED);
+                let _wh2 = collideParticleBounds(&pos_next, &v_new, sim.scenario_id, id);
+                pos_next = clamp(pos_next, DOMAIN_MIN + vec3<f32>(WALL_PAD), DOMAIN_MAX - vec3<f32>(WALL_PAD));
+                speed    = length(v_new);
             }
-            v_new = clampSpeed(v_new, MAX_PARTICLE_SPEED);
-            let _wh2 = collideParticleBounds(&pos_next, &v_new, sim.scenario_id, id);
-            pos_next = clamp(pos_next, DOMAIN_MIN + vec3<f32>(WALL_PAD), DOMAIN_MAX - vec3<f32>(WALL_PAD));
-            speed    = length(v_new);
         }
     }
 

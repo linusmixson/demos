@@ -432,7 +432,11 @@ struct ApertureBodyRig {
     neck: vec3<f32>,
     v_head: vec3<f32>,
     v_belly: vec3<f32>,
-    pts: array<vec3<f32>, 5>,
+    p0: vec3<f32>,
+    p1: vec3<f32>,
+    p2: vec3<f32>,
+    p3: vec3<f32>,
+    p4: vec3<f32>,
     bmin: vec3<f32>,
     bmax: vec3<f32>,
 };
@@ -482,19 +486,18 @@ fn buildApertureBodyRig() -> ApertureBodyRig {
     rig.v_head   = clampSpeed(sim.hose_ctrl_vel.xyz * 0.90, 16.0);
 
     let bz = apertureHoseBezierControls(rig.neck, rig.ax_u, sim.hose_ctrl.xyz, sim.hose_ctrl2.xyz, sim.hose_anchor.xyz);
-    rig.pts[0] = bz.b0;
-    rig.pts[1] = evalApertureHosePoint(0.25, bz.b0, bz.b1, bz.b2, bz.b3);
-    rig.pts[2] = evalApertureHosePoint(0.50, bz.b0, bz.b1, bz.b2, bz.b3);
-    rig.pts[3] = evalApertureHosePoint(0.75, bz.b0, bz.b1, bz.b2, bz.b3);
-    rig.pts[4] = bz.b3;
+    rig.p0 = bz.b0;
+    rig.p1 = evalApertureHosePoint(0.25, bz.b0, bz.b1, bz.b2, bz.b3);
+    rig.p2 = evalApertureHosePoint(0.50, bz.b0, bz.b1, bz.b2, bz.b3);
+    rig.p3 = evalApertureHosePoint(0.75, bz.b0, bz.b1, bz.b2, bz.b3);
+    rig.p4 = bz.b3;
 
     let pad = max(rig.body_r, rig.hose_r);
+    let hr3 = vec3<f32>(rig.hose_r);
     var mn  = min(rig.body_a, rig.neck) - vec3<f32>(pad);
     var mx  = max(rig.body_a, rig.neck) + vec3<f32>(pad);
-    for (var i: i32 = 1; i < 5; i = i + 1) {
-        mn = min(mn, rig.pts[i] - vec3<f32>(rig.hose_r));
-        mx = max(mx, rig.pts[i] + vec3<f32>(rig.hose_r));
-    }
+    mn = min(mn, min(min(rig.p1, rig.p2), min(rig.p3, rig.p4)) - hr3);
+    mx = max(mx, max(max(rig.p1, rig.p2), max(rig.p3, rig.p4)) + hr3);
     rig.bmin = mn;
     rig.bmax = mx;
     return rig;
@@ -526,9 +529,9 @@ fn evalApertureBodySDF(rig: ApertureBodyRig, p: vec3<f32>) -> ApertureSDFResult 
         best_v = rig.v_head;
     }
 
-    // Unrolled 4 cubic-Bezier segments (constant indices -> 100% WGSL value-indexing compliant)
+    // Unrolled 4 cubic-Bezier segments (register-only, zero local arrays)
     {
-        let cs = sdApertureCapsuleClosest(p, rig.pts[0], rig.pts[1], rig.hose_r);
+        let cs = sdApertureCapsuleClosest(p, rig.p0, rig.p1, rig.hose_r);
         if (cs.d < best_d) {
             best_d = cs.d; best_c = cs.closest;
             let tc = 0.25 * cs.h;
@@ -536,7 +539,7 @@ fn evalApertureBodySDF(rig: ApertureBodyRig, p: vec3<f32>) -> ApertureSDFResult 
         }
     }
     {
-        let cs = sdApertureCapsuleClosest(p, rig.pts[1], rig.pts[2], rig.hose_r);
+        let cs = sdApertureCapsuleClosest(p, rig.p1, rig.p2, rig.hose_r);
         if (cs.d < best_d) {
             best_d = cs.d; best_c = cs.closest;
             let tc = 0.25 * (1.0 + cs.h);
@@ -544,7 +547,7 @@ fn evalApertureBodySDF(rig: ApertureBodyRig, p: vec3<f32>) -> ApertureSDFResult 
         }
     }
     {
-        let cs = sdApertureCapsuleClosest(p, rig.pts[2], rig.pts[3], rig.hose_r);
+        let cs = sdApertureCapsuleClosest(p, rig.p2, rig.p3, rig.hose_r);
         if (cs.d < best_d) {
             best_d = cs.d; best_c = cs.closest;
             let tc = 0.25 * (2.0 + cs.h);
@@ -552,7 +555,7 @@ fn evalApertureBodySDF(rig: ApertureBodyRig, p: vec3<f32>) -> ApertureSDFResult 
         }
     }
     {
-        let cs = sdApertureCapsuleClosest(p, rig.pts[3], rig.pts[4], rig.hose_r);
+        let cs = sdApertureCapsuleClosest(p, rig.p3, rig.p4, rig.hose_r);
         if (cs.d < best_d) {
             best_d = cs.d; best_c = cs.closest;
             let tc = 0.25 * (3.0 + cs.h);

@@ -190,6 +190,28 @@ class FluidApp {
         this._lastFrameTs = performance.now();
         this._frameWaiters = [];
         this._pendingScreenshot = false;
+        this.startupTimings = {};
+
+        // Pre-allocated scratch objects to keep _frameLoop 100% zero-GC
+        this._toolScratch = makeDefaultTool();
+        this._renderToolScratch = makeDefaultTool();
+        this._blastPosStrength = [3.0, 2.0, 2.0, 0.0];
+        this._blastDirRadius = [0.0, -1.0, 0.0, 0.75];
+        this._hudRenderScratch = { ...this.hud };
+        this._simUboParamsScratch = {
+            numParticles: 0, frameIdx: 0, scenarioId: 0, flags: 0,
+            dt: this.dt, simTime: 0, airCoupling: 1.0, gravity: this.gravity,
+            blastPosStrength: this._blastPosStrength, blastDirRadius: this._blastDirRadius,
+            tool: this._toolScratch, massScale: 1.0,
+        };
+        this._renParamsScratch = {
+            vizMode: 0, scenarioId: 0, numParticles: 0, maxParticles: 0,
+            massScale: 1.0, simTime: 0, pressureScale: 2.0, airOpacity: 1.55,
+            sliceZ: 0.5, blastPosStrength: this._blastPosStrength,
+            tool: this._renderToolScratch, hud: this._hudRenderScratch,
+        };
+        this._stepParamsScratch = { dt: this.dt, sorOmega: this.sorOmega, bgRaster: null, profiler: null };
+        this._renderCallScratch = { vizMode: 0, alreadyRasterized: true, hasTool: false, swapTextureView: null, profiler: null };
     }
 
     async start() {
@@ -199,15 +221,25 @@ class FluidApp {
         const errMsg = document.getElementById('error-message');
 
         try {
+            const tStart = performance.now();
             loadingText.textContent = 'Initializing WebGPU & compiling 25 WGSL shaders…';
             await this.gpu.init(this.canvas);
+            const tGpu = performance.now();
+            const qs = new URLSearchParams(window.location.search);
+            if (qs.get('profile') === '1' && this.gpu.profiler) {
+                this.gpu.profiler.setEnabled(true);
+            }
             this._resizeCanvasToDisplay();
 
+            // Create bind group layouts synchronously so Renderer & SimPipeline compile all 24 shaders in parallel!
             this.renderer = new Renderer(this.gpu);
-            await this.renderer.init(this.canvas.width, this.canvas.height);
-
+            this.renderer.createLayouts();
             this.sim = new SimPipeline(this.gpu);
-            await this.sim.init(this.renderer.bglRaster);
+            await Promise.all([
+                this.renderer.init(this.canvas.width, this.canvas.height),
+                this.sim.init(this.renderer.bglRaster),
+            ]);
+            const tPipes = performance.now();
             this.renderer.attachSim(this.sim);
 
             this.hud.particles = this.sim.numParticles;
@@ -215,6 +247,13 @@ class FluidApp {
 
             loadingText.textContent = `Seeding ${formatDesktopParticles(this.sim.numParticles)} particles on GPU…`;
             await this.resetSimulation();
+            const tEnd = performance.now();
+            this.startupTimings = {
+                gpuInitMs: Number((tGpu - tStart).toFixed(1)),
+                pipelinesParallelMs: Number((tPipes - tGpu).toFixed(1)),
+                resetMs: Number((tEnd - tPipes).toFixed(1)),
+                totalStartupMs: Number((tEnd - tStart).toFixed(1)),
+            };
 
             this._bindInput();
             this._updateDocumentTitle();
@@ -259,8 +298,10 @@ class FluidApp {
     }
 
     _makeSimUboParams(tool, massScale, flags = 0) {
-        const blastPosStrength = [3.0, 2.0, 2.0, 0.0];
-        const blastDirRadius = [0.0, -1.0, 0.0, 0.75];
+        const blastPosStrength = this._blastPosStrength;
+        const blastDirRadius = this._blastDirRadius;
+        blastPosStrength[0] = 3.0; blastPosStrength[1] = 2.0; blastPosStrength[2] = 2.0; blastPosStrength[3] = 0.0;
+        blastDirRadius[0] = 0.0; blastDirRadius[1] = -1.0; blastDirRadius[2] = 0.0; blastDirRadius[3] = 0.75;
         if (this.spaceBlast) {
             const eye = this.cam.position();
             const d = normalize3(this.cam.target[0] - eye[0], this.cam.target[1] - eye[1], this.cam.target[2] - eye[2]);
@@ -273,20 +314,18 @@ class FluidApp {
             blastDirRadius[2] = d[2] * 0.35;
             blastDirRadius[3] = 0.78;
         }
-        return {
-            numParticles: this.sim.numParticles,
-            frameIdx: this.frameIdx,
-            scenarioId: this.scenarioId,
-            flags,
-            dt: this.dt,
-            simTime: this.simTime,
-            airCoupling: this.airCoupling,
-            gravity: this.gravity,
-            blastPosStrength,
-            blastDirRadius,
-            tool,
-            massScale,
-        };
+        const out = this._simUboParamsScratch;
+        out.numParticles = this.sim.numParticles;
+        out.frameIdx = this.frameIdx;
+        out.scenarioId = this.scenarioId;
+        out.flags = flags;
+        out.dt = this.dt;
+        out.simTime = this.simTime;
+        out.airCoupling = this.airCoupling;
+        out.gravity = this.gravity;
+        out.tool = tool;
+        out.massScale = massScale;
+        return out;
     }
 
     async resetSimulation() {
@@ -339,11 +378,16 @@ class FluidApp {
 
         const { hit, rayDir, overTank } = this.cam.raycastTankPlane(mx, my, cssW, cssH, allowLift);
 
-        const tool = makeDefaultTool();
+        const tool = this._toolScratch;
         tool.mode = internalMode;
         tool.radius = this.hud.radius;
         tool.invert = invertFlag;
-        tool.pos = [...hit];
+        tool.pos[0] = hit[0]; tool.pos[1] = hit[1]; tool.pos[2] = hit[2];
+        tool.vel[0] = 0.0; tool.vel[1] = 0.0; tool.vel[2] = 0.0;
+        tool.hoseAnchor[0] = 3.0; tool.hoseAnchor[1] = SIM.DOMAIN_MAX_Y + 2.2; tool.hoseAnchor[2] = 2.0; tool.hoseAnchor[3] = 1.0;
+        tool.hoseCtrl[0] = 3.0; tool.hoseCtrl[1] = 3.6; tool.hoseCtrl[2] = 2.0; tool.hoseCtrl[3] = 0.0;
+        tool.hoseCtrlVel[0] = 0.0; tool.hoseCtrlVel[1] = 0.0; tool.hoseCtrlVel[2] = 0.0; tool.hoseCtrlVel[3] = 0.25;
+        tool.hoseCtrl2[0] = 3.0; tool.hoseCtrl2[1] = 4.9; tool.hoseCtrl2[2] = 2.0; tool.hoseCtrl2[3] = 0.0;
 
         const effTool = effectiveToolMode(tool.mode, tool.invert);
         const hoseDir = normalize3(rayDir[0] * 0.25, -0.95, rayDir[2] * 0.25);
@@ -352,8 +396,8 @@ class FluidApp {
 
         if (activeDrag) {
             if (this.toolJustStarted) {
-                this.prevToolHit = [...hit];
-                this.smoothToolVel = [0, 0, 0];
+                this.prevToolHit[0] = hit[0]; this.prevToolHit[1] = hit[1]; this.prevToolHit[2] = hit[2];
+                this.smoothToolVel[0] = 0; this.smoothToolVel[1] = 0; this.smoothToolVel[2] = 0;
                 this.toolJustStarted = false;
             } else {
                 const invDt = 1.0 / dtWall;
@@ -370,7 +414,7 @@ class FluidApp {
                     this.smoothToolVel[1] *= sc;
                     this.smoothToolVel[2] *= sc;
                 }
-                this.prevToolHit = [...hit];
+                this.prevToolHit[0] = hit[0]; this.prevToolHit[1] = hit[1]; this.prevToolHit[2] = hit[2];
             }
             tool.active = 1;
             tool.preview = 1;
@@ -379,16 +423,14 @@ class FluidApp {
                 const swayX = clamp(this.smoothToolVel[0] * 0.14, -0.75, 0.75);
                 const swayZ = clamp(this.smoothToolVel[2] * 0.14, -0.75, 0.75);
                 if (effTool === SIM.TOOL_AIRJET) {
-                    tool.vel = [blowerDir[0] + swayX, blowerDir[1], blowerDir[2] + swayZ];
+                    tool.vel[0] = blowerDir[0] + swayX; tool.vel[1] = blowerDir[1]; tool.vel[2] = blowerDir[2] + swayZ;
                 } else {
-                    tool.vel = [
-                        (effTool === SIM.TOOL_HOSE ? hoseDir[0] : 0.0) + swayX,
-                        -0.95,
-                        (effTool === SIM.TOOL_HOSE ? hoseDir[2] : 0.0) + swayZ,
-                    ];
+                    tool.vel[0] = (effTool === SIM.TOOL_HOSE ? hoseDir[0] : 0.0) + swayX;
+                    tool.vel[1] = -0.95;
+                    tool.vel[2] = (effTool === SIM.TOOL_HOSE ? hoseDir[2] : 0.0) + swayZ;
                 }
             } else {
-                tool.vel = [...this.smoothToolVel];
+                tool.vel[0] = this.smoothToolVel[0]; tool.vel[1] = this.smoothToolVel[1]; tool.vel[2] = this.smoothToolVel[2];
             }
         } else {
             const decay = Math.exp(-9.0 * dtWall);
@@ -402,27 +444,31 @@ class FluidApp {
                 const swayX = clamp(this.smoothToolVel[0] * 0.14, -0.75, 0.75);
                 const swayZ = clamp(this.smoothToolVel[2] * 0.14, -0.75, 0.75);
                 if (effTool === SIM.TOOL_AIRJET) {
-                    tool.vel = [blowerDir[0] + swayX, blowerDir[1], blowerDir[2] + swayZ];
+                    tool.vel[0] = blowerDir[0] + swayX; tool.vel[1] = blowerDir[1]; tool.vel[2] = blowerDir[2] + swayZ;
                 } else {
-                    tool.vel = [
-                        (effTool === SIM.TOOL_HOSE ? hoseDir[0] : 0.0) + swayX,
-                        -0.95,
-                        (effTool === SIM.TOOL_HOSE ? hoseDir[2] : 0.0) + swayZ,
-                    ];
+                    tool.vel[0] = (effTool === SIM.TOOL_HOSE ? hoseDir[0] : 0.0) + swayX;
+                    tool.vel[1] = -0.95;
+                    tool.vel[2] = (effTool === SIM.TOOL_HOSE ? hoseDir[2] : 0.0) + swayZ;
                 }
             }
         }
 
-        // Tactile Aperture spring-mass ceiling drop-down + 2-node draping elastic hose
-        const renderTool = {
-            ...tool,
-            pos: [...tool.pos],
-            vel: [...tool.vel],
-            hoseAnchor: [...tool.hoseAnchor],
-            hoseCtrl: [...tool.hoseCtrl],
-            hoseCtrlVel: [...tool.hoseCtrlVel],
-            hoseCtrl2: [...tool.hoseCtrl2],
-        };
+        // Tactile Aperture spring-mass ceiling drop-down + 2-node draping elastic hose (zero per-frame allocs!)
+        const renderTool = this._renderToolScratch;
+        renderTool.mode = tool.mode;
+        renderTool.radius = tool.radius;
+        renderTool.strength = tool.strength;
+        renderTool.active = tool.active;
+        renderTool.invert = tool.invert;
+        renderTool.preview = tool.preview;
+        renderTool.pos[0] = tool.pos[0]; renderTool.pos[1] = tool.pos[1]; renderTool.pos[2] = tool.pos[2];
+        renderTool.vel[0] = tool.vel[0]; renderTool.vel[1] = tool.vel[1]; renderTool.vel[2] = tool.vel[2];
+        for (let i = 0; i < 4; i++) {
+            renderTool.hoseAnchor[i] = tool.hoseAnchor[i];
+            renderTool.hoseCtrl[i] = tool.hoseCtrl[i];
+            renderTool.hoseCtrlVel[i] = tool.hoseCtrlVel[i];
+            renderTool.hoseCtrl2[i] = tool.hoseCtrl2[i];
+        }
         const apertureVisible = isAperture && (tool.active !== 0 || tool.preview !== 0);
         if (apertureVisible) {
             if (!this.apertureWasVisible) {
@@ -489,29 +535,41 @@ class FluidApp {
         uboParams.numParticles = postEmitN;
         this.sim.writeSimUbo(uboParams);
 
-        // Pass effective invert state to pure-shader HUD pill display (exact main.cpp:2079-2080)
-        const hudRender = {
-            ...this.hud,
-            invertLatched: invertFlag !== 0,
-            particles: this.hud.draggingParticles ? this.hud.particles : postEmitN,
-        };
+        // Pass effective invert state to pure-shader HUD pill display (zero per-frame allocs!)
+        const hudRender = this._hudRenderScratch;
+        hudRender.showHud = this.hud.showHud;
+        hudRender.dropdownOpen = this.hud.dropdownOpen;
+        hudRender.invertLatched = invertFlag !== 0;
+        hudRender.hoseAir = this.hud.hoseAir;
+        hudRender.draggingStrength = this.hud.draggingStrength;
+        hudRender.draggingRadius = this.hud.draggingRadius;
+        hudRender.draggingParticles = this.hud.draggingParticles;
+        hudRender.hoverId = this.hud.hoverId;
+        hudRender.uiTool = this.hud.uiTool;
+        hudRender.strength = this.hud.strength;
+        hudRender.radius = this.hud.radius;
+        hudRender.dpiScaleX100 = this.hud.dpiScaleX100;
+        hudRender.particles = this.hud.draggingParticles ? this.hud.particles : postEmitN;
+        hudRender.maxParticles = this.hud.maxParticles;
 
-        this.renderer.uploadRenderUbo(this.cam, {
-            vizMode: this.vizMode,
-            scenarioId: this.scenarioId,
-            numParticles: postEmitN,
-            maxParticles: this.sim.maxParticles,
-            massScale: effectiveMs,
-            simTime: this.simTime,
-            pressureScale: this.pressureScale,
-            airOpacity: this.airOpacity,
-            sliceZ: this.sliceZ,
-            blastPosStrength: uboParams.blastPosStrength,
-            tool: renderTool,
-            hud: hudRender,
-        });
+        const rp = this._renParamsScratch;
+        rp.vizMode = this.vizMode;
+        rp.scenarioId = this.scenarioId;
+        rp.numParticles = postEmitN;
+        rp.maxParticles = this.sim.maxParticles;
+        rp.massScale = effectiveMs;
+        rp.simTime = this.simTime;
+        rp.pressureScale = this.pressureScale;
+        rp.airOpacity = this.airOpacity;
+        rp.sliceZ = this.sliceZ;
+        rp.blastPosStrength = uboParams.blastPosStrength;
+        rp.tool = renderTool;
+        rp.hud = hudRender;
+        this.renderer.uploadRenderUbo(this.cam, rp);
 
         this.sim.resetPushRing();
+        const profiler = this.gpu.profiler;
+        if (profiler) profiler.beginFrame();
         const enc = this.gpu.device.createCommandEncoder({ label: 'frame' });
         let pumpCopied = false;
 
@@ -522,19 +580,19 @@ class FluidApp {
             if (doResampleInCmd) {
                 this.sim.recordResample(enc, resampleTarget);
             } else if (doSort) {
-                this.sim.recordSort(enc, this.sortShift);
+                this.sim.recordSort(enc, this.sortShift, profiler);
             }
             if (hoseEmitCount > 0) {
                 this.sim.recordPortalEmit(enc, hoseEmitCount, 5.5 + 2.8 * tool.strength);
                 this.hud.particles = this.sim.numParticles;
             }
 
-            this.renderer.recordClearRasterBuffers(enc);
-            this.sim.recordStep(enc, {
-                dt: this.dt,
-                sorOmega: this.sorOmega,
-                bgRaster: this.renderer.bgRaster,
-            });
+            this.renderer.recordClearRasterBuffers(enc, profiler);
+            this._stepParamsScratch.dt = this.dt;
+            this._stepParamsScratch.sorOmega = this.sorOmega;
+            this._stepParamsScratch.bgRaster = this.renderer.bgRaster;
+            this._stepParamsScratch.profiler = profiler;
+            this.sim.recordStep(enc, this._stepParamsScratch);
 
             if (pumpActive) {
                 pumpCopied = this.sim.recordPortalCompact(enc);
@@ -544,14 +602,17 @@ class FluidApp {
         }
 
         const swapView = this.gpu.context.getCurrentTexture().createView();
-        this.renderer.recordRender(enc, {
-            vizMode: this.vizMode,
-            alreadyRasterized: doStep,
-            swapTextureView: swapView,
-        });
+        this._renderCallScratch.vizMode = this.vizMode;
+        this._renderCallScratch.alreadyRasterized = doStep;
+        this._renderCallScratch.hasTool = (renderTool.active !== 0 || renderTool.preview !== 0 || uboParams.blastPosStrength[3] > 0.01);
+        this._renderCallScratch.swapTextureView = swapView;
+        this._renderCallScratch.profiler = profiler;
+        this.renderer.recordRender(enc, this._renderCallScratch);
 
+        if (profiler) profiler.resolve(enc);
         this.sim.flushPushRing();
         this.gpu.device.queue.submit([enc.finish()]);
+        if (profiler) profiler.afterSubmit();
 
         if (pumpCopied) {
             const gen = this._resetGen;
@@ -880,10 +941,26 @@ class FluidApp {
                     sorOmega: this.sorOmega,
                     width: this.canvas.width,
                     height: this.canvas.height,
+                    dpr: window.devicePixelRatio || 1,
                     adapterInfo: this.gpu.adapterInfo,
+                    gpuFeatures: {
+                        timestampQuery: this.gpu.hasTimestampQuery,
+                        shaderF16: this.gpu.hasShaderF16,
+                        subgroups: this.gpu.hasSubgroups,
+                        all: this.gpu.supportedFeatures,
+                    },
+                    startupTimings: this.startupTimings,
                     webgpuErrors: [...(window.__webgpuErrors || [])],
                 };
             },
+            getPassTimings: () => (this.gpu.profiler ? this.gpu.profiler.getSummary() : { supported: false, enabled: false }),
+            setProfiling: (on, reset = true) => {
+                if (this.gpu.profiler) {
+                    this.gpu.profiler.setEnabled(!!on);
+                    if (reset) this.gpu.profiler.resetStats();
+                }
+            },
+            getStartupTimings: () => ({ ...this.startupTimings }),
             getHudState: () => ({ ...this.hud }),
             setScenario: async (id) => {
                 this.scenarioId = id | 0;

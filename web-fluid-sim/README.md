@@ -2,7 +2,7 @@
 
 **Live Demo (Cloudflare):** **<https://fluid-sim.demos.linusmixson.net>**
 
-A 100% pure-GPU, zero-build, zero-dependency browser port of [`../vulkan-fluid-sim/`](../vulkan-fluid-sim/) using native ES modules and **25 zero-extension WebGPU Core WGSL shaders** (`common.wgsl` + `sim_physics.wgsl` + 17 compute shaders + 6 render shaders), with 1:1 visual & HUD parity to desktop `FluidSim.app`.
+A 100% pure-GPU, zero-build, zero-dependency browser port of [`../vulkan-fluid-sim/`](../vulkan-fluid-sim/) using native ES modules and **26 zero-extension WebGPU Core WGSL shaders** (`common.wgsl` + `sim_physics.wgsl` + 17 compute shaders + 7 render shaders including dedicated instanced `hud_overlay.wgsl`), with 1:1 pure-shader visual & HUD parity to desktop `FluidSim.app`.
 
 Runs **8,000,000 coupled fluid particles** by default (live-scalable from `0.5M` up to `min(64M, floor(maxStorageBufferBindingSize / 8))` without resetting the tank!) alongside a **192×128×128 compressible air pressure field** solved by a 4-level geometric multigrid W-cycle and rendered via Beer-Lambert depth/thickness shading + volumetric air raymarching.
 
@@ -25,20 +25,22 @@ cd /path/to/demos/web-fluid-sim
 cf deploy .
 ```
 
-## Verified Benchmarks (Apple M5 Pro · Chrome 158 WebGPU · `1280×720`)
+## Verified Benchmarks (Apple M5 Pro · Chrome 158 WebGPU · `timestamp-query`)
 
-Measured live via [`tests/verify_webgpu.mjs`](./tests/verify_webgpu.mjs) (`apple · metal-3`, `0` console errors, `0` WebGPU validation warnings, `0` WGSL extensions):
+Measured live via [`tests/profile_webgpu.mjs`](./tests/profile_webgpu.mjs) and [`tests/verify_webgpu.mjs`](./tests/verify_webgpu.mjs) (`apple · metal-3`, `0` console errors, `0` WebGPU validation warnings, `0` WGSL extensions). Eliminating thread-private Metal stack arrays across all 18 sim shaders, unrolling trilinear/stencil taps, specializing `HAS_TOOL_SPEC` in `fluid_composite.wgsl`, and splitting the 3×5 bitmap-font + SDF HUD into a 2-quad instanced `hud_overlay.wgsl` pass cut total 8M GPU time by up to **-28.6%** (`dam_chamber` `20.18 -> 14.41 ms`, `simAvgMs` `9.40 -> 6.70 ms`):
 
-| Scenario / Mode | Active Particles | Sustained Frame Time | Sustained FPS |
-| :--- | ---: | ---: | ---: |
-| **Dam Chamber** (`viz 0` Combined) | `8,000,000` | `16.66 ms` | **`60.01 FPS`** (VSync) |
-| **Air Cannon** (`viz 0` Combined) | `8,000,000` | `16.68 ms` | **`59.94 FPS`** (VSync) |
-| **Pressure Drop** (`viz 0` Combined) | `8,000,000` | `16.65 ms` | **`60.04 FPS`** (VSync) |
-| **Dynamic Resample (Up)** | `16,000,000` | `16.70 ms` | **`59.88 FPS`** (VSync) |
-| **Dynamic Resample (Down)** | `2,000,000` | `16.66 ms` | **`60.01 FPS`** (VSync) |
-| **Aperture Hose (`WATER: POUR`)** | `8.00M -> 9.02M` (`+1.02M`) | `16.7 ms` | **`60.0 FPS`** |
-| **Aperture Hose (`WATER: PUMP`)** | `9.02M -> 7.62M` (`-1.41M`) | `16.7 ms` | **`60.0 FPS`** |
-| **Aperture Hose (`AIR: BLOW` submerged)** | `8,000,000` | `16.7 ms` | **`60.0 FPS`** |
+| Scenario / Mode | Active Particles | Sim GPU (`simAvgMs`) | Total GPU (`totalAvgMs`) | Sustained Wall FPS |
+| :--- | ---: | ---: | ---: | ---: |
+| **Dam Chamber** (`1280×720@1x`, `viz 0`) | `8,000,000` | **`6.70 ms`** (`-28.7%`) | **`14.41 ms`** (`-28.6%`) | **`60.0 FPS`** (VSync) |
+| **Air Cannon** (`1280×720@1x`, `viz 0`) | `8,000,000` | **`6.44 ms`** (`-13.1%`) | **`13.70 ms`** (`-13.7%`) | **`60.0 FPS`** (VSync) |
+| **Pressure Drop** (`1280×720@1x`, `viz 0`) | `8,000,000` | **`6.35 ms`** (`-17.7%`) | **`13.54 ms`** (`-18.1%`) | **`60.0 FPS`** (VSync) |
+| **Dam Chamber Retina** (`1920×1080@2x`, `viz 0`) | `8,000,000` | **`7.27 ms`** (`-10.1%`) | **`16.81 ms`** (`-8.5%`) | **`60.0 FPS`** (VSync) |
+| **Air Cannon Retina** (`1920×1080@2x`, `viz 0`) | `8,000,000` | **`6.81 ms`** (`-12.6%`) | **`15.33 ms`** (`-11.4%`) | **`60.0 FPS`** (VSync) |
+| **Dynamic Resample (Up)** | `16,000,000` | — | `16.68 ms` wall | **`59.95 FPS`** (VSync) |
+| **Aperture Hose (`WATER: POUR / PUMP`)** | `8M → 9.04M → 7.58M` | — | `16.7 ms` wall | **`60.0 FPS`** |
+| **Aperture Hose (`AIR: BLOW` submerged)** | `8,000,000` | — | `16.7 ms` wall | **`60.0 FPS`** |
+
+Enable live pass profiling anytime by appending `?profile=1` to the URL and calling `window.__fluidSim.getPassTimings()` in DevTools.
 
 ## Key Features & Architecture
 
@@ -83,5 +85,8 @@ Measured live via [`tests/verify_webgpu.mjs`](./tests/verify_webgpu.mjs) (`apple
 python3 tests/audit_webgpu_static.py
 
 # 2. Live Chrome WebGPU end-to-end verification & 8M/16M benchmark (Node 24+, zero npm deps)
-node tests/verify_webgpu.mjs
+node tests/verify_webgpu.mjs --url https://fluid-sim.demos.linusmixson.net
+
+# 3. Per-pass WebGPU timestamp-query GPU profiler (1x & 2x Retina)
+node tests/profile_webgpu.mjs
 ```

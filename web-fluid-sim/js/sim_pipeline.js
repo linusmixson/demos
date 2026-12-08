@@ -438,7 +438,7 @@ export class SimPipeline {
         this.device.queue.submit([enc.finish()]);
     }
 
-    recordSort(enc, sortShift = SIM.DEFAULT_SORT_SHIFT) {
+    recordSort(enc, sortShift = SIM.DEFAULT_SORT_SHIFT, profiler = null) {
         const s = sortShift === 2 ? 2 : 1;
         const numBins = (SIM.GRID_X >> s) * (SIM.GRID_Y >> s) * (SIM.GRID_Z >> s);
         const numBlocks = numBins / SIM.SORT_BLOCK_SIZE;
@@ -450,7 +450,8 @@ export class SimPipeline {
         const offScat = this._allocPush(s, 0, 0, 0);
         const bk = this.particleBank;
 
-        const pass = enc.beginComputePass({ label: 'spatial_sort' });
+        const ts = profiler?.timestampWrites('sort');
+        const pass = enc.beginComputePass(ts ? { label: 'spatial_sort', timestampWrites: ts } : { label: 'spatial_sort' });
         pass.setPipeline(this.pipeSortHist);
         pass.setBindGroup(0, this.bgSortHist[bk], [offHist]);
         this.dispatchParticles(pass, this.numParticles);
@@ -625,29 +626,47 @@ export class SimPipeline {
         this.numParticles = clamp(nSurvived, 1, this.capacity);
     }
 
-    recordStep(enc, { dt, sorOmega = 1.55, bgRaster }) {
+    recordStep(enc, { dt, sorOmega = 1.55, bgRaster, profiler = null }) {
         const gx = SIM.GRID_X / SIM.WG_GRID_X; // 24
         const gy = SIM.GRID_Y / SIM.WG_GRID_Y; // 16
         const gz = SIM.GRID_Z / SIM.WG_GRID_Z; // 32
         const ai = this.airIdx;
         const bk = this.particleBank;
+        const prof = !!(profiler && profiler.active);
 
-        const pass = enc.beginComputePass({ label: 'sim_step' });
+        let pass = prof
+            ? enc.beginComputePass({ label: 'p2g', timestampWrites: profiler.timestampWrites('p2g') })
+            : enc.beginComputePass({ label: 'sim_step' });
 
         // 1. P2G scatter
         pass.setPipeline(this.pipeP2g);
         pass.setBindGroup(0, this.bgP2g[bk]);
         this.dispatchParticles(pass, this.numParticles);
 
+        if (prof) {
+            pass.end();
+            pass = enc.beginComputePass({ label: 'grid_norm_air', timestampWrites: profiler.timestampWrites('grid_norm_air') });
+        }
+
         // 2. Grid normalize + clear p2g_accum + semi-Lagrangian air advection
         pass.setPipeline(this.pipeNormAir);
         pass.setBindGroup(0, this.bgNormAir[ai]);
         pass.dispatchWorkgroups(gx, gy, gz);
 
+        if (prof) {
+            pass.end();
+            pass = enc.beginComputePass({ label: 'press_div', timestampWrites: profiler.timestampWrites('press_div') });
+        }
+
         // 3. Coupled fluid+air divergence & compressibility RHS
         pass.setPipeline(this.pipePressDiv);
         pass.setBindGroup(0, this.bgPressDiv[ai]);
         pass.dispatchWorkgroups(gx, gy, gz);
+
+        if (prof) {
+            pass.end();
+            pass = enc.beginComputePass({ label: 'mg_wcycle', timestampWrites: profiler.timestampWrites('mg_wcycle') });
+        }
 
         // 4. 4-Level Geometric Multigrid Variant C W-cycle (MG_SWEEPS_22CC: L0 2/2, L1 2/2, L2 3/3, L3 4+4)
         const smoothLvl = (lvl, sweeps) => {
@@ -691,10 +710,20 @@ export class SimPipeline {
         prolongTo(0);
         smoothLvl(0, 2);
 
+        if (prof) {
+            pass.end();
+            pass = enc.beginComputePass({ label: 'project', timestampWrites: profiler.timestampWrites('project') });
+        }
+
         // 5. Pressure projection + two-way fluid-air drag/compression coupling
         pass.setPipeline(this.pipeProject);
         pass.setBindGroup(0, this.bgProject[ai]);
         pass.dispatchWorkgroups(gx, gy, gz);
+
+        if (prof) {
+            pass.end();
+            pass = enc.beginComputePass({ label: 'g2p_raster', timestampWrites: profiler.timestampWrites('g2p_raster') });
+        }
 
         // 6. Mega-fused G2P + RK2 Advection + 8M Compute Rasterization
         const offG2p = this._allocPush(0, 0, Math.exp(-0.15 * dt), Math.exp(-1.5 * dt));

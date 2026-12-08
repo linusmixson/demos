@@ -98,9 +98,7 @@ fn main(
     var sum_r_air     = 0.0;
     var air_cnt       = 0.0;
 
-    var nb_offsets = array<i32, 6>(-1, 1, -18, 18, -324, 324);
-
-    // 2. Evaluate exact fine residual r_f = rhs_f - A_f p_f over 2x2x2 fine children
+    // 2. Evaluate exact fine residual r_f = rhs_f - A_f p_f over 2x2x2 fine children (zero local var arrays!)
     for (var oz: i32 = 0; oz < 2; oz = oz + 1) {
         for (var oy: i32 = 0; oy < 2; oy = oy + 1) {
             for (var ox: i32 = 0; ox < 2; ox = ox + 1) {
@@ -124,16 +122,58 @@ fn main(
                 var diag   = select(0.0, beta_air_f, self_air);
                 var sum_nb = 0.0;
 
-                for (var n: i32 = 0; n < 6; n = n + 1) {
-                    let ni     = u32(i32(si) + nb_offsets[n]);
-                    let nb_ir  = loadShIr(ni);
-                    let nb_abs = abs(nb_ir);
+                {
+                    let ni = si - 1u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
                     if (nb_abs > 0.0) {
                         let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
                         var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
                         if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
-                        diag   += ir_f;
-                        sum_nb += ir_f * p_nb;
+                        diag += ir_f; sum_nb += ir_f * p_nb;
+                    }
+                }
+                {
+                    let ni = si + 1u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
+                    if (nb_abs > 0.0) {
+                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
+                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
+                        diag += ir_f; sum_nb += ir_f * p_nb;
+                    }
+                }
+                {
+                    let ni = si - 18u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
+                    if (nb_abs > 0.0) {
+                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
+                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
+                        diag += ir_f; sum_nb += ir_f * p_nb;
+                    }
+                }
+                {
+                    let ni = si + 18u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
+                    if (nb_abs > 0.0) {
+                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
+                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
+                        diag += ir_f; sum_nb += ir_f * p_nb;
+                    }
+                }
+                {
+                    let ni = si - 324u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
+                    if (nb_abs > 0.0) {
+                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
+                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
+                        diag += ir_f; sum_nb += ir_f * p_nb;
+                    }
+                }
+                {
+                    let ni = si + 324u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
+                    if (nb_abs > 0.0) {
+                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
+                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
+                        diag += ir_f; sum_nb += ir_f * p_nb;
                     }
                 }
 

@@ -78,24 +78,44 @@ fn main(
     let wy0 = 1.0 - f.y; let wy1 = f.y;
     let wz0 = 1.0 - f.z; let wz1 = f.z;
 
-    var offs = array<u32, 8>(0u, 1u, 6u, 7u, 36u, 37u, 42u, 43u);
-    var wts  = array<f32, 8>(
-        wx0 * wy0 * wz0, wx1 * wy0 * wz0, wx0 * wy1 * wz0, wx1 * wy1 * wz0,
-        wx0 * wy0 * wz1, wx1 * wy0 * wz1, wx0 * wy1 * wz1, wx1 * wy1 * wz1
-    );
+    let w00 = wx0 * wy0; let w10 = wx1 * wy0;
+    let w01 = wx0 * wy1; let w11 = wx1 * wy1;
 
     var corr_sum: f32 = 0.0;
     var w_sum:    f32 = 0.0;
 
-    for (var k: i32 = 0; k < 8; k = k + 1) {
-        let off     = b0 + offs[k];
-        let cir     = sh_cir[off];
-        let cir_abs = abs(cir);
-        if (cir_abs > 0.0 && ((cir_abs > 10.0) == self_air)) {
-            let ec = select(sh_cp[off], 0.0, cir < 0.0);
-            corr_sum += wts[k] * ec;
-            w_sum    += wts[k];
-        }
+    // Fully unrolled 8-corner register-only strict same-phase prolongation (zero local var arrays!)
+    {
+        let off = b0; let wt = w00 * wz0; let cir = sh_cir[off]; let ca = abs(cir);
+        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
+    }
+    {
+        let off = b0 + 1u; let wt = w10 * wz0; let cir = sh_cir[off]; let ca = abs(cir);
+        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
+    }
+    {
+        let off = b0 + 6u; let wt = w01 * wz0; let cir = sh_cir[off]; let ca = abs(cir);
+        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
+    }
+    {
+        let off = b0 + 7u; let wt = w11 * wz0; let cir = sh_cir[off]; let ca = abs(cir);
+        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
+    }
+    {
+        let off = b0 + 36u; let wt = w00 * wz1; let cir = sh_cir[off]; let ca = abs(cir);
+        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
+    }
+    {
+        let off = b0 + 37u; let wt = w10 * wz1; let cir = sh_cir[off]; let ca = abs(cir);
+        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
+    }
+    {
+        let off = b0 + 42u; let wt = w01 * wz1; let cir = sh_cir[off]; let ca = abs(cir);
+        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
+    }
+    {
+        let off = b0 + 43u; let wt = w11 * wz1; let cir = sh_cir[off]; let ca = abs(cir);
+        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
     }
 
     if (w_sum > 1.0e-6) {

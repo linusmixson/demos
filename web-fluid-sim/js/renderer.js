@@ -45,49 +45,9 @@ export class Renderer {
         this._smoothPushCpu[67] = 1;
     }
 
-    async init(width, height) {
-        this.width = Math.max(2, width | 0);
-        this.height = Math.max(2, height | 0);
-
+    createLayouts() {
+        if (this.bglRaster) return;
         const dev = this.device;
-        const U = GPUBufferUsage.UNIFORM;
-        const CD = GPUBufferUsage.COPY_DST;
-
-        this.renUbo = this.gpu.createBuffer(544, U | CD, 'render_ubo');
-        this.smoothPushBuf = this.gpu.createBuffer(512, U | CD, 'smooth_push');
-        dev.queue.writeBuffer(this.smoothPushBuf, 0, this._smoothPushCpu);
-        this.clearVisUbo = this.gpu.createBuffer(16, U | CD, 'clear_vis_ubo');
-
-        this.linSampler = dev.createSampler({
-            label: 'lin_clamp_sampler',
-            magFilter: 'linear',
-            minFilter: 'linear',
-            mipmapFilter: 'nearest',
-            addressModeU: 'clamp-to-edge',
-            addressModeV: 'clamp-to-edge',
-            addressModeW: 'clamp-to-edge',
-        });
-
-        // 3D downsampled volumes (96x64x64 rgba16float — core storage + linear filterable!)
-        const volUsage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
-        this.airVolTex = dev.createTexture({
-            label: 'air_vol_3d',
-            size: [SIM.VOL_X, SIM.VOL_Y, SIM.VOL_Z],
-            dimension: '3d',
-            format: 'rgba16float',
-            usage: volUsage,
-        });
-        this.auxVolTex = dev.createTexture({
-            label: 'aux_vol_3d',
-            size: [SIM.VOL_X, SIM.VOL_Y, SIM.VOL_Z],
-            dimension: '3d',
-            format: 'rgba16float',
-            usage: volUsage,
-        });
-        this.airVolView = this.airVolTex.createView();
-        this.auxVolView = this.auxVolTex.createView();
-
-        // BindGroupLayouts matching shaders/common.wgsl contract
         const C = GPUShaderStage.COMPUTE;
         const F = GPUShaderStage.FRAGMENT;
         const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
@@ -149,16 +109,72 @@ export class Renderer {
             ],
         });
 
-        // Compile all 6 render shaders + inline clear_vis in parallel
+        this.bglHudOverlay = dev.createBindGroupLayout({
+            label: 'bgl_hud_overlay',
+            entries: [uBuf(0, VF)],
+        });
+    }
+
+    async init(width, height) {
+        this.width = Math.max(2, width | 0);
+        this.height = Math.max(2, height | 0);
+        this.createLayouts();
+
+        const dev = this.device;
+        const U = GPUBufferUsage.UNIFORM;
+        const CD = GPUBufferUsage.COPY_DST;
+
+        this.renUbo = this.gpu.createBuffer(544, U | CD, 'render_ubo');
+        this.smoothPushBuf = this.gpu.createBuffer(512, U | CD, 'smooth_push');
+        dev.queue.writeBuffer(this.smoothPushBuf, 0, this._smoothPushCpu);
+        this.clearVisUbo = this.gpu.createBuffer(16, U | CD, 'clear_vis_ubo');
+
+        this.bgHudOverlay = dev.createBindGroup({
+            label: 'bg_hud_overlay',
+            layout: this.bglHudOverlay,
+            entries: [{ binding: 0, resource: { buffer: this.renUbo } }],
+        });
+
+        this.linSampler = dev.createSampler({
+            label: 'lin_clamp_sampler',
+            magFilter: 'linear',
+            minFilter: 'linear',
+            mipmapFilter: 'nearest',
+            addressModeU: 'clamp-to-edge',
+            addressModeV: 'clamp-to-edge',
+            addressModeW: 'clamp-to-edge',
+        });
+
+        // 3D downsampled volumes (96x64x64 rgba16float — core storage + linear filterable!)
+        const volUsage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
+        this.airVolTex = dev.createTexture({
+            label: 'air_vol_3d',
+            size: [SIM.VOL_X, SIM.VOL_Y, SIM.VOL_Z],
+            dimension: '3d',
+            format: 'rgba16float',
+            usage: volUsage,
+        });
+        this.auxVolTex = dev.createTexture({
+            label: 'aux_vol_3d',
+            size: [SIM.VOL_X, SIM.VOL_Y, SIM.VOL_Z],
+            dimension: '3d',
+            format: 'rgba16float',
+            usage: volUsage,
+        });
+        this.airVolView = this.airVolTex.createView();
+        this.auxVolView = this.auxVolTex.createView();
+
+        // Compile all 7 render shaders + inline clear_vis in parallel
         const clearMod = dev.createShaderModule({ label: 'clear_vis', code: CLEAR_VIS_WGSL });
         const load = (p) => this.gpu.loadShaderModule(`render/${p}`, { includeSimPhysics: false, label: p });
-        const [mPack, mRaster, mThick, mSmooth, mAirRay, mComp] = await Promise.all([
+        const [mPack, mRaster, mThick, mSmooth, mAirRay, mComp, mHud] = await Promise.all([
             load('pack_volume.wgsl'),
             load('particle_raster.wgsl'),
             load('thick_blur.wgsl'),
             load('depth_smooth.wgsl'),
             load('air_raymarch.wgsl'),
             load('fluid_composite.wgsl'),
+            load('hud_overlay.wgsl'),
         ]);
 
         const mkC = (label, layouts, module) =>
@@ -169,19 +185,37 @@ export class Renderer {
             });
 
         const compLayout = dev.createPipelineLayout({ bindGroupLayouts: [this.bglComposite] });
-        const mkComp = (viz) =>
+        const mkComp = (viz, hasTool) =>
             dev.createRenderPipelineAsync({
-                label: `fluid_composite_v${viz}`,
+                label: `fluid_composite_v${viz}_t${hasTool}`,
                 layout: compLayout,
                 vertex: { module: mComp, entryPoint: 'vs_main' },
                 fragment: {
                     module: mComp,
                     entryPoint: 'fs_main',
-                    constants: { VIZ_MODE_SPEC: viz },
+                    constants: { VIZ_MODE_SPEC: viz, HAS_TOOL_SPEC: hasTool },
                     targets: [{ format: this.gpu.format }],
                 },
                 primitive: { topology: 'triangle-list' },
             });
+
+        const hudPipePromise = dev.createRenderPipelineAsync({
+            label: 'hud_overlay',
+            layout: dev.createPipelineLayout({ bindGroupLayouts: [this.bglHudOverlay] }),
+            vertex: { module: mHud, entryPoint: 'vs_main' },
+            fragment: {
+                module: mHud,
+                entryPoint: 'fs_main',
+                targets: [{
+                    format: this.gpu.format,
+                    blend: {
+                        color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                    },
+                }],
+            },
+            primitive: { topology: 'triangle-list' },
+        });
 
         [
             this.pipeClearVis,
@@ -194,6 +228,11 @@ export class Renderer {
             this.pipeComposite1,
             this.pipeComposite2,
             this.pipeComposite3,
+            this.pipeCompositeTool0,
+            this.pipeCompositeTool1,
+            this.pipeCompositeTool2,
+            this.pipeCompositeTool3,
+            this.pipeHudOverlay,
         ] = await Promise.all([
             mkC('clear_vis',      [this.bglClearVis],                  clearMod),
             mkC('pack_volume',    [this.bglPackVol],                   mPack),
@@ -201,9 +240,12 @@ export class Renderer {
             mkC('thick_blur',     [this.bglThickBlur],                 mThick),
             mkC('depth_smooth',   [this.bglDepthSmooth],               mSmooth),
             mkC('air_raymarch',   [this.bglAirRay],                    mAirRay),
-            mkComp(0), mkComp(1), mkComp(2), mkComp(3),
+            mkComp(0, 0), mkComp(1, 0), mkComp(2, 0), mkComp(3, 0),
+            mkComp(0, 1), mkComp(1, 1), mkComp(2, 1), mkComp(3, 1),
+            hudPipePromise,
         ]);
         this.pipeComposites = [this.pipeComposite0, this.pipeComposite1, this.pipeComposite2, this.pipeComposite3];
+        this.pipeCompositesTool = [this.pipeCompositeTool0, this.pipeCompositeTool1, this.pipeCompositeTool2, this.pipeCompositeTool3];
     }
 
     attachSim(sim) {
@@ -390,16 +432,17 @@ export class Renderer {
         this.device.queue.writeBuffer(this.renUbo, 0, this._renUboCpu);
     }
 
-    recordClearRasterBuffers(enc) {
+    recordClearRasterBuffers(enc, profiler = null) {
         enc.clearBuffer(this.rasterThickBuf);
-        const pass = enc.beginComputePass({ label: 'clear_raster_vis' });
+        const ts = profiler?.timestampWrites('clear_raster');
+        const pass = enc.beginComputePass(ts ? { label: 'clear_raster_vis', timestampWrites: ts } : { label: 'clear_raster_vis' });
         pass.setPipeline(this.pipeClearVis);
         pass.setBindGroup(0, this.bgClearVis);
         pass.dispatchWorkgroups(Math.ceil(this.visCount / 256), 1, 1);
         pass.end();
     }
 
-    recordRender(enc, { vizMode, alreadyRasterized, swapTextureView }) {
+    recordRender(enc, { vizMode, alreadyRasterized, hasTool = false, swapTextureView, profiler = null }) {
         const W = this.width;
         const H = this.height;
         const HW = Math.max(1, W >> 1);
@@ -410,12 +453,15 @@ export class Renderer {
         const ty = Math.ceil(HH / SIM.WG_IMAGE_Y);
         const ai = this.sim.airIdx;
         const bk = this.sim.particleBank;
+        const prof = !!(profiler && profiler.active);
 
         if (!alreadyRasterized) {
-            this.recordClearRasterBuffers(enc);
+            this.recordClearRasterBuffers(enc, profiler);
         }
 
-        const cpass = enc.beginComputePass({ label: 'render_compute' });
+        let cpass = prof
+            ? enc.beginComputePass({ label: 'pack_volume', timestampWrites: profiler.timestampWrites('pack_volume') })
+            : enc.beginComputePass({ label: 'render_compute' });
 
         // 1. Pack downsampled 96x64x64 3D air & aux volumes
         cpass.setPipeline(this.pipePackVol);
@@ -434,10 +480,20 @@ export class Renderer {
             this.sim.dispatchParticles(cpass, this.sim.numParticles);
         }
 
+        if (prof) {
+            cpass.end();
+            cpass = enc.beginComputePass({ label: 'thick_blur', timestampWrites: profiler.timestampWrites('thick_blur') });
+        }
+
         // 3. Single-dispatch 9-tap separable thickness blur (half-res)
         cpass.setPipeline(this.pipeThickBlur);
         cpass.setBindGroup(0, this.bgThickBlur);
         cpass.dispatchWorkgroups(tx, ty, 1);
+
+        if (prof) {
+            cpass.end();
+            cpass = enc.beginComputePass({ label: 'depth_smooth', timestampWrites: profiler.timestampWrites('depth_smooth') });
+        }
 
         // 4a. Bilateral depth smooth H (reads raster_vis -> writes fluid_tmp)
         cpass.setPipeline(this.pipeDepthSmooth);
@@ -450,6 +506,10 @@ export class Renderer {
 
         // 5. Half-res volumetric 3D air pressure raymarch (skipped in Fluid Only mode)
         if (vizMode !== SIM.VIZ_FLUID_ONLY) {
+            if (prof) {
+                cpass.end();
+                cpass = enc.beginComputePass({ label: 'air_raymarch', timestampWrites: profiler.timestampWrites('air_raymarch') });
+            }
             cpass.setPipeline(this.pipeAirRay);
             cpass.setBindGroup(0, this.bgAirRay);
             cpass.dispatchWorkgroups(tx, ty, 1);
@@ -458,7 +518,7 @@ export class Renderer {
         cpass.end();
 
         // 6. Fullscreen fluid + glass tank + volumetric air + Aperture hardware composite
-        const rpass = enc.beginRenderPass({
+        const rdesc = {
             label: 'fluid_composite',
             colorAttachments: [{
                 view: swapTextureView,
@@ -466,10 +526,17 @@ export class Renderer {
                 storeOp: 'store',
                 clearValue: { r: 0.03, g: 0.04, b: 0.06, a: 1.0 },
             }],
-        });
-        rpass.setPipeline(this.pipeComposites[vizMode & 3]);
+        };
+        if (prof) rdesc.timestampWrites = profiler.timestampWrites('fluid_composite');
+        const rpass = enc.beginRenderPass(rdesc);
+        const compPipe = hasTool ? this.pipeCompositesTool[vizMode & 3] : this.pipeComposites[vizMode & 3];
+        rpass.setPipeline(compPipe);
         rpass.setBindGroup(0, this.bgComposite[ai]);
         rpass.draw(3, 1, 0, 0);
+        // 7. Ultra-lightweight 2-quad pure-shader HUD + Legend overlay (~4% of pixels, zero register spill in fluid_composite!)
+        rpass.setPipeline(this.pipeHudOverlay);
+        rpass.setBindGroup(0, this.bgHudOverlay);
+        rpass.draw(6, 2, 0, 0);
         rpass.end();
     }
 }

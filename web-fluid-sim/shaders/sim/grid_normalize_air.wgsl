@@ -68,43 +68,47 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rest_mass = scenarioRestMass(sim.scenario_id, 8000000u);
     let raw_phi   = clamp(mass / rest_mass, 0.0, 4.0);
 
-    let pos = cellCenter(c);
-    let ap_rig = buildApertureBodyRig();
+    let pos          = cellCenter(c);
+    let tool_on      = (sim.tool_params.y != 0u);
+    let eff_tool     = select(0u, effectiveToolMode(sim.tool_params.x, sim.tool_params.z), tool_on);
+    let has_aperture = tool_on && isApertureHardwareTool(eff_tool);
 
     var u_fluid = vec3<f32>(0.0);
     if (mass > 1.0e-4) {
         let inv_denom = 1.0 / (P2G_MOM_SCALE * mass);
         u_fluid = vec3<f32>(f32(ipx), f32(ipy), f32(ipz)) * inv_denom;
         u_fluid.y += sim.gravity * sim.dt;
-        if (sim.tool_params.y != 0u) {
+        if (tool_on) {
             u_fluid += computeInteractiveFluidImpulse(pos, u_fluid, sim.dt);
-            if (ap_rig.is_active && aperturePointInBounds(ap_rig, pos, CELL_SIZE * 2.0)) {
-                let sdf = evalApertureBodySDF(ap_rig, pos);
-                if (sdf.d < CELL_SIZE * 1.5) {
-                    let w_col  = smoothstep(CELL_SIZE * 1.5, -CELL_SIZE * 0.5, sdf.d);
-                    let rel_vn = dot(u_fluid - sdf.v, sdf.n);
-                    if (rel_vn < 0.0) {
-                        u_fluid -= sdf.n * (rel_vn * (0.85 + 0.25 * w_col));
+            if (has_aperture) {
+                let ap_rig = buildApertureBodyRig();
+                if (aperturePointInBounds(ap_rig, pos, CELL_SIZE * 2.0)) {
+                    let sdf = evalApertureBodySDF(ap_rig, pos);
+                    if (sdf.d < CELL_SIZE * 1.5) {
+                        let w_col  = smoothstep(CELL_SIZE * 1.5, -CELL_SIZE * 0.5, sdf.d);
+                        let rel_vn = dot(u_fluid - sdf.v, sdf.n);
+                        if (rel_vn < 0.0) {
+                            u_fluid -= sdf.n * (rel_vn * (0.85 + 0.25 * w_col));
+                        }
+                        if (sdf.d < 0.0) {
+                            u_fluid += sdf.n * min(-sdf.d * 12.0, 4.5);
+                        }
+                        u_fluid = mix(u_fluid, sdf.v, clamp(w_col * 0.22, 0.0, 0.28));
                     }
-                    if (sdf.d < 0.0) {
-                        u_fluid += sdf.n * min(-sdf.d * 12.0, 4.5);
-                    }
-                    u_fluid = mix(u_fluid, sdf.v, clamp(w_col * 0.22, 0.0, 0.28));
                 }
             }
         }
         u_fluid = clampSpeed(u_fluid, MAX_PARTICLE_SPEED);
     }
 
-    let fv_packed = packF16x4(vec4<f32>(u_fluid, raw_phi));
-    grid_fluid_vel[idx] = fv_packed;
+    grid_fluid_vel[idx] = packF16x4(vec4<f32>(u_fluid, raw_phi));
 
     // Dead-work skip on fluid cells (exception: seed transitional bubbly cells near submerged AIR BLOWER)
-    if (unpackF16x4(fv_packed).w > 0.08) {
-        if (ap_rig.is_active && ap_rig.eff_tool == TOOL_AIRJET && raw_phi < 0.65) {
-            let R_b  = ap_rig.R;
-            let jdir = -ap_rig.ax_u;
-            let mpos = ap_rig.tpos + jdir * (0.22 * R_b);
+    if (raw_phi > 0.08) {
+        if (has_aperture && eff_tool == TOOL_AIRJET && raw_phi < 0.65) {
+            let R_b  = max(sim.tool_pos_radius.w, 0.20);
+            let jdir = -apertureUpAxis(TOOL_AIRJET, sim.tool_vel_strength.xyz);
+            let mpos = sim.tool_pos_radius.xyz + jdir * (0.22 * R_b);
             let mrel = pos - mpos;
             let mr2  = dot(mrel, mrel);
             let r_b  = R_b * 1.35;
@@ -221,22 +225,25 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // 5. Interactive 3D Tool + Aperture Solid-Body Air Parting / Bow-Wave Dipole
-    if (sim.tool_params.y != 0u) {
+    if (tool_on) {
         applyInteractiveToolAir(pos, &u_air, &dp, sim.dt);
 
-        if (ap_rig.is_active && aperturePointInBounds(ap_rig, pos, CELL_SIZE * 3.5)) {
-            let sdf      = evalApertureBodySDF(ap_rig, pos);
-            let air_band = CELL_SIZE * 3.0;
-            if (sdf.d < air_band) {
-                let w_air  = smoothstep(air_band, -CELL_SIZE * 0.5, sdf.d);
-                let rel_vn = dot(u_air - sdf.v, sdf.n);
-                if (rel_vn < 0.0) {
-                    u_air -= sdf.n * (rel_vn * w_air);
+        if (has_aperture) {
+            let ap_rig = buildApertureBodyRig();
+            if (aperturePointInBounds(ap_rig, pos, CELL_SIZE * 3.5)) {
+                let sdf      = evalApertureBodySDF(ap_rig, pos);
+                let air_band = CELL_SIZE * 3.0;
+                if (sdf.d < air_band) {
+                    let w_air  = smoothstep(air_band, -CELL_SIZE * 0.5, sdf.d);
+                    let rel_vn = dot(u_air - sdf.v, sdf.n);
+                    if (rel_vn < 0.0) {
+                        u_air -= sdf.n * (rel_vn * w_air);
+                    }
+                    u_air = mix(u_air, sdf.v, clamp(w_air * 0.72, 0.0, 0.85));
+                    let vn_body   = dot(sdf.n, sdf.v);
+                    let dipole_dp = clamp(vn_body * 1.35, -12.0, 12.0);
+                    dp = mix(dp, dipole_dp, clamp(w_air * 0.78, 0.0, 0.88));
                 }
-                u_air = mix(u_air, sdf.v, clamp(w_air * 0.72, 0.0, 0.85));
-                let vn_body   = dot(sdf.n, sdf.v);
-                let dipole_dp = clamp(vn_body * 1.35, -12.0, 12.0);
-                dp = mix(dp, dipole_dp, clamp(w_air * 0.78, 0.0, 0.88));
             }
         }
     }

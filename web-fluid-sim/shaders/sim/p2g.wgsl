@@ -42,6 +42,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wy0 = 1.0 - f.y; let wy1 = f.y;
     let wz0 = 1.0 - f.z; let wz1 = f.z;
 
+    let w00 = wx0 * wy0; let w10 = wx1 * wy0;
+    let w01 = wx0 * wy1; let w11 = wx1 * wy1;
+
     let mass_scaled = P2G_MASS_SCALE * sim.mass_scale;
     let mom_scaled  = vel * (P2G_MOM_SCALE * sim.mass_scale);
 
@@ -50,12 +53,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx000 = gridIdx(base);
     let idx001 = idx000 + stride_z;
 
-    p2gScatterCorner(idx000,                 wx0 * wy0 * wz0, mass_scaled, mom_scaled);
-    p2gScatterCorner(idx000 + 1u,            wx1 * wy0 * wz0, mass_scaled, mom_scaled);
-    p2gScatterCorner(idx000 + stride_y,      wx0 * wy1 * wz0, mass_scaled, mom_scaled);
-    p2gScatterCorner(idx000 + stride_y + 1u, wx1 * wy1 * wz0, mass_scaled, mom_scaled);
-    p2gScatterCorner(idx001,                 wx0 * wy0 * wz1, mass_scaled, mom_scaled);
-    p2gScatterCorner(idx001 + 1u,            wx1 * wy0 * wz1, mass_scaled, mom_scaled);
-    p2gScatterCorner(idx001 + stride_y,      wx0 * wy1 * wz1, mass_scaled, mom_scaled);
-    p2gScatterCorner(idx001 + stride_y + 1u, wx1 * wy1 * wz1, mass_scaled, mom_scaled);
+    p2gScatterCorner(idx000,                 w00 * wz0, mass_scaled, mom_scaled);
+    p2gScatterCorner(idx000 + 1u,            w10 * wz0, mass_scaled, mom_scaled);
+    p2gScatterCorner(idx000 + stride_y,      w01 * wz0, mass_scaled, mom_scaled);
+    p2gScatterCorner(idx000 + stride_y + 1u, w11 * wz0, mass_scaled, mom_scaled);
+    p2gScatterCorner(idx001,                 w00 * wz1, mass_scaled, mom_scaled);
+    p2gScatterCorner(idx001 + 1u,            w10 * wz1, mass_scaled, mom_scaled);
+    p2gScatterCorner(idx001 + stride_y,      w01 * wz1, mass_scaled, mom_scaled);
+    p2gScatterCorner(idx001 + stride_y + 1u, w11 * wz1, mass_scaled, mom_scaled);
 }

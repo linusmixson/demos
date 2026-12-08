@@ -1,6 +1,7 @@
 // =============================================================================
 // Pack 3D Render Volumes (96x64x64 rgba16float) + Coarse Curl Vorticity
-// Symmetric 4-tap tetrahedral downsample + exact 256-cell axial halo in LDS
+// Fully unrolled 4-tap tetrahedral downsample (zero local var array spills!)
+// + 256-cell axial LDS halo (9.6 KB uncompressed vec3<f32> -> zero pack/unpack ALU!)
 // =============================================================================
 
 @group(0) @binding(0) var<uniform> sim: SimUBO;
@@ -9,8 +10,8 @@
 @group(0) @binding(3) var img_air_vol: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(4) var img_aux_vol: texture_storage_3d<rgba16float, write>;
 
-// 10x10x6 shared-memory packed FP16 coarse velocity halo (4.8 KB) for 1-read-per-voxel curl
-var<workgroup> smem_u: array<array<array<vec2<u32>, 10>, 10>, 6>;
+// 10x10x6 shared-memory coarse velocity halo (9.6 KB; fits easily in 16-32 KB LDS with zero FP16 pack/unpack!)
+var<workgroup> smem_u: array<array<array<vec3<f32>, 10>, 10>, 6>;
 
 fn sanitize(v: f32, clamp_abs: f32) -> f32 {
     if (!(abs(v) < 1.0e20)) {
@@ -25,66 +26,70 @@ struct CoarseSample {
     phi: f32,
 };
 
+struct TapAccum {
+    sum_dp: f32,
+    sum_u: vec3<f32>,
+    sum_phi: f32,
+    w_air: f32,
+    w_all: f32,
+};
+
+fn accumTap(fc: vec3<i32>, check_bound: bool, check_solid: bool, acc: ptr<function, TapAccum>) {
+    if (check_bound && isBoundaryCell(fc)) { return; }
+    if (check_solid && isScenarioSolid(cellCenter(fc), sim.scenario_id)) { return; }
+    let idx = gridIdx(fc);
+    let air = unpackF16x4(grid_air_curr[idx]);
+    let fvel = unpackF16x4(grid_fluid_vel[idx]);
+    let phi = clamp(sanitize(fvel.w, 1.0), 0.0, 1.0);
+
+    (*acc).sum_phi += phi;
+    (*acc).w_all += 1.0;
+
+    let dp = sanitize(air.w, 250.0);
+    let u = vec3<f32>(
+        sanitize(air.x, 120.0),
+        sanitize(air.y, 120.0),
+        sanitize(air.z, 120.0)
+    );
+    let wa = select(0.15, 1.0, phi < 0.85);
+    (*acc).sum_dp += dp * wa;
+    (*acc).sum_u  += u  * wa;
+    (*acc).w_air  += wa;
+}
+
 fn sampleCoarseVoxel(c_coarse: vec3<i32>) -> CoarseSample {
     let base = clamp(c_coarse, vec3<i32>(0), VOL_DIM - vec3<i32>(1)) * 2;
-    var offs = array<vec3<i32>, 4>(
-        vec3<i32>(0, 0, 0),
-        vec3<i32>(1, 1, 0),
-        vec3<i32>(1, 0, 1),
-        vec3<i32>(0, 1, 1)
-    );
+    let check_bound = (c_coarse.x == 0 || c_coarse.x >= i32(VOL_X) - 1 ||
+                       c_coarse.y == 0 || c_coarse.y >= i32(VOL_Y) - 1 ||
+                       c_coarse.z == 0 || c_coarse.z >= i32(VOL_Z) - 1);
+    let check_solid = (sim.scenario_id == SCENARIO_DAM_CHAMBER) &&
+                      (c_coarse.x >= 57 && c_coarse.x <= 63 && c_coarse.y >= 17);
 
-    var sum_dp: f32 = 0.0;
-    var sum_u: vec3<f32> = vec3<f32>(0.0);
-    var sum_phi: f32 = 0.0;
-    var w_air: f32 = 0.0;
-    var w_all: f32 = 0.0;
+    var acc = TapAccum(0.0, vec3<f32>(0.0), 0.0, 0.0, 0.0);
+    accumTap(base,                          check_bound, check_solid, &acc);
+    accumTap(base + vec3<i32>(1, 1, 0),     check_bound, check_solid, &acc);
+    accumTap(base + vec3<i32>(1, 0, 1),     check_bound, check_solid, &acc);
+    accumTap(base + vec3<i32>(0, 1, 1),     check_bound, check_solid, &acc);
 
-    for (var k: i32 = 0; k < 4; k = k + 1) {
-        let fc = base + offs[k];
-        if (isBoundaryCell(fc) || isScenarioSolid(cellCenter(fc), sim.scenario_id)) {
-            continue;
-        }
-        let idx = gridIdx(fc);
-        let air = unpackF16x4(grid_air_curr[idx]);
-        let fvel = unpackF16x4(grid_fluid_vel[idx]);
-        let phi = clamp(sanitize(fvel.w, 1.0), 0.0, 1.0);
-
-        sum_phi += phi;
-        w_all += 1.0;
-
-        let dp = sanitize(air.w, 250.0);
-        let u = vec3<f32>(
-            sanitize(air.x, 120.0),
-            sanitize(air.y, 120.0),
-            sanitize(air.z, 120.0)
-        );
-        let wa = select(0.15, 1.0, phi < 0.85);
-        sum_dp += dp * wa;
-        sum_u  += u  * wa;
-        w_air  += wa;
-    }
-
-    if (w_all > 0.0) {
-        let out_phi = sum_phi / w_all;
-        let inv_wa = 1.0 / max(w_air, 1.0e-4);
-        return CoarseSample(sum_dp * inv_wa, sum_u * inv_wa, out_phi);
+    if (acc.w_all > 0.0) {
+        let out_phi = acc.sum_phi / acc.w_all;
+        let inv_wa = 1.0 / max(acc.w_air, 1.0e-4);
+        return CoarseSample(acc.sum_dp * inv_wa, acc.sum_u * inv_wa, out_phi);
     }
     return CoarseSample(0.0, vec3<f32>(0.0), 0.0);
 }
 
-fn loadCoarseVelFast(c_coarse: vec3<i32>) -> vec2<u32> {
+fn loadCoarseVelFast(c_coarse: vec3<i32>) -> vec3<f32> {
     let fc = clamp(c_coarse, vec3<i32>(0), VOL_DIM - vec3<i32>(1)) * 2;
     if (isBoundaryCell(fc) || isScenarioSolid(cellCenter(fc), sim.scenario_id)) {
-        return vec2<u32>(0u, 0u);
+        return vec3<f32>(0.0);
     }
     let u = unpackF16x4(grid_air_curr[gridIdx(fc)]).xyz;
-    return packF16x4(vec4<f32>(
+    return vec3<f32>(
         sanitize(u.x, 120.0),
         sanitize(u.y, 120.0),
-        sanitize(u.z, 120.0),
-        0.0
-    ));
+        sanitize(u.z, 120.0)
+    );
 }
 
 @compute @workgroup_size(8, 8, 4)
@@ -98,7 +103,7 @@ fn main(
     let l = vec3<i32>(lid);
     let wg_base = vec3<i32>(wid) * vec3<i32>(8, 8, 4) - vec3<i32>(1);
 
-    // Step 1: Interior voxels compute full 4-tap tetrahedral downsample
+    // Step 1: Interior voxels compute full unrolled 4-tap tetrahedral downsample
     var dp: f32 = 0.0;
     var u: vec3<f32> = vec3<f32>(0.0);
     var phi: f32 = 0.0;
@@ -108,7 +113,7 @@ fn main(
         dp = s.dp;
         u = s.u;
         phi = s.phi;
-        smem_u[l.z + 1][l.y + 1][l.x + 1] = packF16x4(vec4<f32>(u, 0.0));
+        smem_u[l.z + 1][l.y + 1][l.x + 1] = u;
     }
 
     // Step 2: Exact 256-cell axial halo load (2x 8x8 Z + 2x 8x4 Y + 2x 8x4 X = 256)
@@ -131,12 +136,12 @@ fn main(
 
     var vort_mag: f32 = 0.0;
     if (phi < 0.85) {
-        let u_xp = unpackF16x4(smem_u[l.z + 1][l.y + 1][l.x + 2]).xyz;
-        let u_xm = unpackF16x4(smem_u[l.z + 1][l.y + 1][l.x    ]).xyz;
-        let u_yp = unpackF16x4(smem_u[l.z + 1][l.y + 2][l.x + 1]).xyz;
-        let u_ym = unpackF16x4(smem_u[l.z + 1][l.y    ][l.x + 1]).xyz;
-        let u_zp = unpackF16x4(smem_u[l.z + 2][l.y + 1][l.x + 1]).xyz;
-        let u_zm = unpackF16x4(smem_u[l.z    ][l.y + 1][l.x + 1]).xyz;
+        let u_xp = smem_u[l.z + 1][l.y + 1][l.x + 2];
+        let u_xm = smem_u[l.z + 1][l.y + 1][l.x    ];
+        let u_yp = smem_u[l.z + 1][l.y + 2][l.x + 1];
+        let u_ym = smem_u[l.z + 1][l.y    ][l.x + 1];
+        let u_zp = smem_u[l.z + 2][l.y + 1][l.x + 1];
+        let u_zm = smem_u[l.z    ][l.y + 1][l.x + 1];
 
         let curl_u = vec3<f32>(
             (u_yp.z - u_ym.z) - (u_zp.y - u_zm.y),

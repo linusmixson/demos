@@ -1,6 +1,6 @@
 // =============================================================================
 // Single-Dispatch 2D Separable 9-Tap Gaussian Thickness Blur (Half-Res W/2 x H/2)
-// Pure workgroup LDS (7.7 KB) + empty-tile fast skip (uniform-safe!)
+// Pure workgroup LDS (7.7 KB) + fully unrolled Gaussian taps (zero array spills!)
 // =============================================================================
 
 @group(0) @binding(0) var<uniform> ren: RenderUBO;
@@ -11,8 +11,6 @@ var<workgroup> smem_in: array<array<vec2<f32>, 24>, 24>;
 var<workgroup> smem_h: array<array<vec2<f32>, 16>, 24>;
 var<workgroup> tile_nonzero: atomic<u32>;
 var<workgroup> tile_nz_uniform: u32;
-
-var<private> G_W: array<f32, 5> = array<f32, 5>(0.227027, 0.194595, 0.121622, 0.054054, 0.016216);
 
 @compute @workgroup_size(16, 16, 1)
 fn main(
@@ -62,16 +60,17 @@ fn main(
         return;
     }
 
-    // Horizontal 9-tap Gaussian for all 24 rows x 16 center columns (384 elements)
+    // Fully unrolled horizontal 9-tap Gaussian for 24 rows x 16 cols (384 elements)
     for (var i: u32 = tid; i < 384u; i = i + 256u) {
         let lx = i & 15u;
         let ly = i >> 4u;
         let cx = i32(lx) + 4;
-        var sum = smem_in[ly][cx] * G_W[0];
-        for (var k: i32 = 1; k <= 4; k = k + 1) {
-            sum += (smem_in[ly][cx - k] + smem_in[ly][cx + k]) * G_W[k];
-        }
-        smem_h[ly][lx] = sum;
+        smem_h[ly][lx] =
+            smem_in[ly][cx] * 0.227027 +
+            (smem_in[ly][cx - 1] + smem_in[ly][cx + 1]) * 0.194595 +
+            (smem_in[ly][cx - 2] + smem_in[ly][cx + 2]) * 0.121622 +
+            (smem_in[ly][cx - 3] + smem_in[ly][cx + 3]) * 0.054054 +
+            (smem_in[ly][cx - 4] + smem_in[ly][cx + 4]) * 0.016216;
     }
     workgroupBarrier();
 
@@ -79,13 +78,15 @@ fn main(
         return;
     }
 
-    // Vertical 9-tap Gaussian for this thread's pixel
+    // Fully unrolled vertical 9-tap Gaussian for this thread's pixel
     let lx = i32(lid.x);
     let cy = i32(lid.y) + 4;
-    var out_tf = smem_h[cy][lx] * G_W[0];
-    for (var k: i32 = 1; k <= 4; k = k + 1) {
-        out_tf += (smem_h[cy - k][lx] + smem_h[cy + k][lx]) * G_W[k];
-    }
+    let out_tf =
+        smem_h[cy][lx] * 0.227027 +
+        (smem_h[cy - 1][lx] + smem_h[cy + 1][lx]) * 0.194595 +
+        (smem_h[cy - 2][lx] + smem_h[cy + 2][lx]) * 0.121622 +
+        (smem_h[cy - 3][lx] + smem_h[cy + 3][lx]) * 0.054054 +
+        (smem_h[cy - 4][lx] + smem_h[cy + 4][lx]) * 0.016216;
 
     textureStore(img_fluid_thick, pix, vec4<f32>(out_tf, 0.0, 0.0));
 }
