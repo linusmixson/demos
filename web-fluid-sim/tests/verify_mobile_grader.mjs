@@ -196,7 +196,7 @@ async function main() {
     // 2. Mobile Portrait (390x844@3x, ?mobile=1) + Dock + HUD Open + Closed-Loop Active Hardware Grader
     console.log('\n=== [2] Mobile Portrait (390x844@3x) & Closed-Loop Hardware Auto-Grader ===');
     summary.mobilePortrait = await withChromePage({ width: 390, height: 844, dpr: 3, mobile: true, url: `${BASE_URL}/?mobile=1` }, async (cdp) => {
-        await cdp.eval(`window.__fluidSim.waitFrames(65)`);
+        await cdp.eval(`window.__fluidSim.setAutoGrade(false); window.__fluidSim.waitFrames(65);`);
         const initInfo = await cdp.eval(`(() => {
             const st = window.__fluidSim.getState();
             const hud = window.__fluidSim.getHudState();
@@ -223,6 +223,65 @@ async function main() {
         if (initInfo.scrollW > 392) throw new Error(`Horizontal overflow on 390px viewport: scrollW=${initInfo.scrollW}`);
 
         const shotClean = await saveShot(cdp, 'webgpu_mobile_portrait_clean.png', true);
+
+        // Verify 2-row mobile tool dock: STIR -> VORTEX -> BLAST -> HOSE disabled/enabled & context labels
+        const toolDockTrace = await cdp.eval(`(async () => {
+            const readDock = () => ({
+                tool: document.getElementById('mb-tool')?.textContent?.trim(),
+                invText: document.getElementById('mb-invert')?.textContent?.trim(),
+                invDisabled: Boolean(document.getElementById('mb-invert')?.disabled),
+                medText: document.getElementById('mb-medium')?.textContent?.trim(),
+                medDisabled: Boolean(document.getElementById('mb-medium')?.disabled),
+                hud: window.__fluidSim.getHudState(),
+            });
+            const stir = readDock();
+            document.getElementById('mb-tool')?.click(); // -> VORTEX
+            await window.__fluidSim.waitFrames(2);
+            const vortex0 = readDock();
+            document.getElementById('mb-invert')?.click(); // CW -> CCW
+            await window.__fluidSim.waitFrames(2);
+            const vortexInv = readDock();
+
+            document.getElementById('mb-tool')?.click(); // -> BLAST (still inverted: SUCTION)
+            await window.__fluidSim.waitFrames(2);
+            const blastInv = readDock();
+            document.getElementById('mb-invert')?.click(); // SUCTION -> BLAST
+            await window.__fluidSim.waitFrames(2);
+            const blast0 = readDock();
+
+            document.getElementById('mb-tool')?.click(); // -> HOSE (WATER / POUR)
+            await window.__fluidSim.waitFrames(2);
+            const hoseWater = readDock();
+            document.getElementById('mb-medium')?.click(); // WATER -> AIR (BLOW)
+            await window.__fluidSim.waitFrames(2);
+            const hoseAirBlow = readDock();
+            document.getElementById('mb-invert')?.click(); // BLOW -> SUCK
+            await window.__fluidSim.waitFrames(3);
+            const hoseAirSuck = readDock();
+            return { stir, vortex0, vortexInv, blastInv, blast0, hoseWater, hoseAirBlow, hoseAirSuck };
+        })()`);
+        console.log('2-Row Mobile Dock Tool Trace:', {
+            stir: `${toolDockTrace.stir.tool} | inv=${toolDockTrace.stir.invText}(dis=${toolDockTrace.stir.invDisabled}) | med=${toolDockTrace.stir.medText}(dis=${toolDockTrace.stir.medDisabled})`,
+            vortex: `${toolDockTrace.vortex0.tool} | inv=${toolDockTrace.vortex0.invText}->${toolDockTrace.vortexInv.invText} | medDis=${toolDockTrace.vortex0.medDisabled}`,
+            blast: `${toolDockTrace.blast0.tool} | inv=${toolDockTrace.blastInv.invText}->${toolDockTrace.blast0.invText} | medDis=${toolDockTrace.blast0.medDisabled}`,
+            hose: `${toolDockTrace.hoseWater.tool} | ${toolDockTrace.hoseWater.medText}/${toolDockTrace.hoseWater.invText} -> ${toolDockTrace.hoseAirBlow.medText}/${toolDockTrace.hoseAirBlow.invText} -> ${toolDockTrace.hoseAirSuck.medText}/${toolDockTrace.hoseAirSuck.invText}`,
+        });
+        if (!toolDockTrace.stir.invDisabled || !toolDockTrace.stir.medDisabled) {
+            throw new Error(`Expected STIR inv & med disabled, got ${JSON.stringify(toolDockTrace.stir)}`);
+        }
+        if (toolDockTrace.vortex0.invDisabled || !toolDockTrace.vortex0.medDisabled || !toolDockTrace.vortexInv.hud.invertLatched) {
+            throw new Error(`VORTEX dock check failed: ${JSON.stringify(toolDockTrace.vortexInv)}`);
+        }
+        if (toolDockTrace.blast0.invDisabled || !toolDockTrace.blast0.medDisabled || toolDockTrace.blast0.hud.invertLatched) {
+            throw new Error(`BLAST dock check failed: ${JSON.stringify(toolDockTrace.blast0)}`);
+        }
+        if (toolDockTrace.hoseWater.invDisabled || toolDockTrace.hoseWater.medDisabled ||
+            !toolDockTrace.hoseAirSuck.hud.hoseAir || !toolDockTrace.hoseAirSuck.hud.invertLatched) {
+            throw new Error(`HOSE dock check failed: ${JSON.stringify(toolDockTrace.hoseAirSuck)}`);
+        }
+        const shotHoseDock = await saveShot(cdp, 'webgpu_mobile_2row_dock_hose.png', true);
+        // Reset tool back to STIR before HUD open check
+        await cdp.eval(`window.__fluidSim.setTool(0, { invert: false, hoseAir: false }); window.__fluidSim.waitFrames(3);`);
 
         // Tap HUD button on mobile dock -> opens scaled pure-shader HUD
         await cdp.eval(`(async () => {
@@ -252,6 +311,7 @@ async function main() {
 
         // Closed-loop active hardware grader test: Downgrade -> 250K -> Upgrade -> Oscillation Lock -> Manual Lock
         const graderChecks = await cdp.eval(`(async () => {
+            window.__fluidSim.setAutoGrade(true);
             const startGrade = window.__fluidSim.getHardwareGrade();
             // 1. Force slow frames (40 ms -> 25 FPS) across several simulated steps to drive downgrade down to floor (250K)
             const downTrace = [];

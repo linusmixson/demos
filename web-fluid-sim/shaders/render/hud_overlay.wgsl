@@ -37,7 +37,7 @@ fn legendLayout(vp: vec2<f32>) -> LegendRect {
     }
 
     let pad_x = 12.0 * dpi;
-    let pad_y = select(102.0, 116.0, vp_log.y > vp_log.x) * dpi;
+    let pad_y = select(134.0, 148.0, vp_log.y > vp_log.x) * dpi;
     let s_w = (vp.x * 0.52) / 244.0;
     let s_h = (vp.y * 0.16) / 56.0;
     let s_max_fit = max((vp.x - 2.0 * pad_x) / 244.0, 0.35);

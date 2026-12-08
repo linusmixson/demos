@@ -828,11 +828,38 @@ class FluidApp {
     }
 
     _bindMobileDock() {
+        const btnTool = document.getElementById('mb-tool');
+        const btnInvert = document.getElementById('mb-invert');
+        const btnMedium = document.getElementById('mb-medium');
         const btnHud = document.getElementById('mb-hud');
         const btnTouch = document.getElementById('mb-touch');
         const btnScene = document.getElementById('mb-scene');
         const btnReset = document.getElementById('mb-reset');
 
+        if (btnTool) {
+            btnTool.addEventListener('click', () => {
+                this.hud.uiTool = (this.hud.uiTool + 1) % SIM.UI_TOOL_COUNT;
+                this.hud.dropdownOpen = false;
+                this._updateDocumentTitle();
+                this._updateMobileDock();
+            });
+        }
+        if (btnInvert) {
+            btnInvert.addEventListener('click', () => {
+                if (!hudHasInvert(this.hud.uiTool)) return;
+                this.hud.invertLatched = !this.hud.invertLatched;
+                this._updateDocumentTitle();
+                this._updateMobileDock();
+            });
+        }
+        if (btnMedium) {
+            btnMedium.addEventListener('click', () => {
+                if (!hudHasMedium(this.hud.uiTool)) return;
+                this.hud.hoseAir = !this.hud.hoseAir;
+                this._updateDocumentTitle();
+                this._updateMobileDock();
+            });
+        }
         if (btnHud) {
             btnHud.addEventListener('click', () => {
                 this.hud.showHud = !this.hud.showHud;
@@ -864,6 +891,9 @@ class FluidApp {
         if (!this.isMobileUI) return;
         const badge = document.getElementById('mobile-grade-badge');
         const fpsEl = document.getElementById('mobile-fps-badge');
+        const btnTool = document.getElementById('mb-tool');
+        const btnInvert = document.getElementById('mb-invert');
+        const btnMedium = document.getElementById('mb-medium');
         const btnHud = document.getElementById('mb-hud');
         const btnTouch = document.getElementById('mb-touch');
         const btnScene = document.getElementById('mb-scene');
@@ -876,6 +906,41 @@ class FluidApp {
         }
         if (fpsEl) {
             fpsEl.textContent = this.fps > 0 ? `${Math.round(this.fps)} FPS` : '-- FPS';
+        }
+        const uiTool = this.hud.uiTool;
+        const hasInv = hudHasInvert(uiTool);
+        const hasMed = hudHasMedium(uiTool);
+        const inv = this.hud.invertLatched !== (this.altHeld || this.xInvert);
+
+        if (btnTool) {
+            const toolName = uiTool === SIM.UI_TOOL_VORTEX
+                ? 'VORTEX'
+                : (uiTool === SIM.UI_TOOL_BLAST ? 'BLAST' : (uiTool === SIM.UI_TOOL_HOSE ? 'HOSE' : 'STIR'));
+            btnTool.textContent = `TOOL: ${toolName}`;
+        }
+        if (btnInvert) {
+            btnInvert.disabled = !hasInv;
+            btnInvert.classList.toggle('mb-btn-disabled', !hasInv);
+            btnInvert.classList.toggle('mb-btn-invert-on', hasInv && inv);
+            btnInvert.setAttribute('aria-pressed', hasInv && inv ? 'true' : 'false');
+            if (!hasInv) {
+                btnInvert.textContent = 'MODE: --';
+            } else if (uiTool === SIM.UI_TOOL_VORTEX) {
+                btnInvert.textContent = inv ? 'CCW' : 'CW';
+            } else if (uiTool === SIM.UI_TOOL_BLAST) {
+                btnInvert.textContent = inv ? 'SUCTION' : 'BLAST';
+            } else if (this.hud.hoseAir) {
+                btnInvert.textContent = inv ? 'SUCK' : 'BLOW';
+            } else {
+                btnInvert.textContent = inv ? 'PUMP' : 'POUR';
+            }
+        }
+        if (btnMedium) {
+            btnMedium.disabled = !hasMed;
+            btnMedium.classList.toggle('mb-btn-disabled', !hasMed);
+            btnMedium.classList.toggle('mb-btn-active', hasMed && this.hud.hoseAir);
+            btnMedium.setAttribute('aria-pressed', hasMed && this.hud.hoseAir ? 'true' : 'false');
+            btnMedium.textContent = !hasMed ? 'MED: --' : (this.hud.hoseAir ? 'AIR' : 'WATER');
         }
         if (btnHud) {
             btnHud.classList.toggle('mb-btn-active', !!this.hud.showHud);
@@ -914,6 +979,7 @@ class FluidApp {
                 this.hud.uiTool = hit - SIM.HUD_HOVER_ITEM_0;
                 this.hud.dropdownOpen = false;
                 this._updateDocumentTitle();
+                this._updateMobileDock();
                 return true;
             }
             if (hit === SIM.HUD_HOVER_STRENGTH) {
@@ -931,11 +997,13 @@ class FluidApp {
             if (hit === SIM.HUD_HOVER_INVERT) {
                 this.hud.invertLatched = !this.hud.invertLatched;
                 this._updateDocumentTitle();
+                this._updateMobileDock();
                 return true;
             }
             if (hit === SIM.HUD_HOVER_MEDIUM) {
                 this.hud.hoseAir = !this.hud.hoseAir;
                 this._updateDocumentTitle();
+                this._updateMobileDock();
                 return true;
             }
             if (hit === SIM.HUD_HOVER_PARTICLES) {
@@ -1107,34 +1175,42 @@ class FluidApp {
                 case 'KeyX':
                     this.xInvert = true;
                     this._updateDocumentTitle();
+                    this._updateMobileDock();
                     break;
                 case 'AltLeft':
                 case 'AltRight':
                     this._updateDocumentTitle();
+                    this._updateMobileDock();
                     break;
                 case 'KeyT':
                     this.hud.uiTool = (this.hud.uiTool + 1) % SIM.UI_TOOL_COUNT;
                     this._updateDocumentTitle();
+                    this._updateMobileDock();
                     break;
                 case 'KeyM':
                     this.hud.hoseAir = !this.hud.hoseAir;
                     this._updateDocumentTitle();
+                    this._updateMobileDock();
                     break;
                 case 'KeyH':
                     this.hud.showHud = !this.hud.showHud;
                     if (!this.hud.showHud) this.hud.dropdownOpen = false;
+                    this._updateMobileDock();
                     break;
                 case 'Digit1':
                     this.scenarioId = SIM.SCENARIO_DAM_CHAMBER;
                     this.resetSimulation();
+                    this._updateMobileDock();
                     break;
                 case 'Digit2':
                     this.scenarioId = SIM.SCENARIO_AIR_CANNON;
                     this.resetSimulation();
+                    this._updateMobileDock();
                     break;
                 case 'Digit3':
                     this.scenarioId = SIM.SCENARIO_PRESSURE_DROP;
                     this.resetSimulation();
+                    this._updateMobileDock();
                     break;
                 case 'KeyV':
                     this.vizMode = (this.vizMode + 1) % 4;
@@ -1192,6 +1268,7 @@ class FluidApp {
             if (e.code === 'KeyX' || e.code === 'AltLeft' || e.code === 'AltRight') {
                 if (e.code === 'KeyX') this.xInvert = false;
                 this._updateDocumentTitle();
+                this._updateMobileDock();
             }
         });
 
@@ -1287,6 +1364,7 @@ class FluidApp {
             setScenario: async (id) => {
                 this.scenarioId = id | 0;
                 await this.resetSimulation();
+                this._updateMobileDock();
             },
             setViz: (mode) => {
                 this.vizMode = mode & 3;
@@ -1299,6 +1377,7 @@ class FluidApp {
                 if (opts.strength !== undefined) this.hud.strength = clamp(opts.strength, SIM.TOOL_STRENGTH_MIN, SIM.TOOL_STRENGTH_MAX);
                 if (opts.radius !== undefined) this.hud.radius = clamp(opts.radius, SIM.TOOL_RADIUS_MIN, SIM.TOOL_RADIUS_MAX);
                 this._updateDocumentTitle();
+                this._updateMobileDock();
             },
             setDropdownOpen: (open) => {
                 this.hud.dropdownOpen = !!open;
@@ -1306,6 +1385,7 @@ class FluidApp {
             setHudVisible: (show) => {
                 this.hud.showHud = !!show;
                 if (!this.hud.showHud) this.hud.dropdownOpen = false;
+                this._updateMobileDock();
             },
             setParticles: (n) => {
                 this.hud.particles = clamp(n | 0, SIM.PARTICLES_MIN, this.sim.maxParticles);
