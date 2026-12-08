@@ -1,11 +1,13 @@
-# Build output & compiled shaders
+# Build output, app bundles & compiled shaders
 build/
+dist/
 *.spv
 
 # Test outputs, screenshots, and telemetry artifacts
 tests/artifacts/
 tests/out/
 *.png
+!assets/AppIcon.png
 *.json
 *.log
 

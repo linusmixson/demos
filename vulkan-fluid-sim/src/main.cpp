@@ -10,7 +10,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -18,6 +20,9 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -442,6 +447,9 @@ AppConfig parse_args(int argc, char** argv) {
             cfg.tool_invert = static_cast<uint32_t>(std::stoul(need("--tool-invert"))) != 0u ? 1u : 0u;
         } else if (a == "--tool-end-frame") {
             cfg.tool_end_frame = static_cast<uint32_t>(std::stoul(need("--tool-end-frame")));
+        } else if (a.rfind("-psn_", 0) == 0) {
+            // macOS LaunchServices process serial number argument when launched from Finder
+            continue;
         } else {
             throw std::runtime_error("Unknown CLI argument: " + a);
         }
@@ -1262,11 +1270,38 @@ int run_interactive(AppConfig cfg) {
 
         if (take_screenshot) {
             take_screenshot = false;
-            std::string dir = cfg.out_dir.empty() ? "." : cfg.out_dir;
-            std::filesystem::create_directories(dir);
+            std::filesystem::path dir;
+            if (!cfg.out_dir.empty()) {
+                dir = cfg.out_dir;
+            } else {
+                std::error_code ec;
+                const auto cwd = std::filesystem::current_path(ec);
+                bool cwd_ok = !ec && cwd != "/";
+#ifdef __APPLE__
+                if (cwd_ok && ::access(cwd.c_str(), W_OK) != 0) cwd_ok = false;
+#endif
+                if (cwd_ok) {
+                    dir = cwd;
+                } else if (const char* home = std::getenv("HOME")) {
+                    dir = std::filesystem::path(home) / "Desktop";
+                } else {
+                    dir = "/tmp";
+                }
+            }
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+
+            const std::time_t now_t = std::time(nullptr);
+            std::tm tm_buf{};
+            localtime_r(&now_t, &tm_buf);
+            char ts[32] = {};
+            std::strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", &tm_buf);
+
             std::ostringstream oss;
-            oss << dir << "/interactive_" << scenario_name(cfg.scenario_id)
-                << "_viz" << cfg.viz_mode << "_" << (++screenshot_counter) << ".png";
+            oss << (dir / ("fluid_8m_" + std::string(ts) + "_" +
+                           scenario_name(cfg.scenario_id) + "_viz" +
+                           std::to_string(cfg.viz_mode) + "_" +
+                           std::to_string(++screenshot_counter) + ".png")).string();
             if (renderer.save_captured_png(oss.str())) {
                 std::cout << "[Screenshot] Saved " << oss.str() << "\n";
             }

@@ -6,6 +6,9 @@
 #include <fstream>
 #include <iostream>
 #include <set>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 void vk_check(VkResult res, const char* what) {
     if (res != VK_SUCCESS) {
@@ -16,20 +19,43 @@ void vk_check(VkResult res, const char* what) {
 
 namespace {
 
+std::filesystem::path executable_dir() {
+#ifdef __APPLE__
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            std::error_code ec;
+            auto canon = std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
+            if (!ec) return canon.parent_path();
+            return std::filesystem::path(buf.c_str()).parent_path();
+        }
+    }
+#endif
+    return std::filesystem::current_path();
+}
+
 void ensure_moltenvk_icd_env() {
 #ifdef __APPLE__
     if (std::getenv("VK_DRIVER_FILES") != nullptr || std::getenv("VK_ICD_FILENAMES") != nullptr) {
         return;
     }
-    const char* candidates[] = {
+    const auto exe_dir = executable_dir();
+    std::vector<std::filesystem::path> candidates = {
+        exe_dir / ".." / "Resources" / "vulkan" / "icd.d" / "MoltenVK_icd.json",
         "/opt/homebrew/opt/molten-vk/etc/vulkan/icd.d/MoltenVK_icd.json",
         "/opt/homebrew/share/vulkan/icd.d/MoltenVK_icd.json",
         "/usr/local/opt/molten-vk/etc/vulkan/icd.d/MoltenVK_icd.json",
         "/usr/local/share/vulkan/icd.d/MoltenVK_icd.json",
     };
-    for (const char* path : candidates) {
-        if (std::filesystem::exists(path)) {
-            setenv("VK_DRIVER_FILES", path, 0);
+    for (const auto& path : candidates) {
+        std::error_code ec;
+        if (std::filesystem::exists(path, ec)) {
+            const auto resolved = std::filesystem::weakly_canonical(path, ec);
+            const std::string p_str = ec ? path.string() : resolved.string();
+            setenv("VK_DRIVER_FILES", p_str.c_str(), 0);
+            setenv("VK_ICD_FILENAMES", p_str.c_str(), 0);
             break;
         }
     }
@@ -428,7 +454,10 @@ void VkContext::destroy_image(VkImageResource& img) const {
 }
 
 VkShaderModule VkContext::load_shader_module(const std::string& rel_spv_path) const {
+    const auto exe_dir = executable_dir();
     std::vector<std::filesystem::path> candidates;
+    candidates.emplace_back(exe_dir / ".." / "Resources" / "shaders" / rel_spv_path);
+    candidates.emplace_back(exe_dir / "shaders" / rel_spv_path);
 #ifdef SHADER_DIR
     candidates.emplace_back(std::filesystem::path(SHADER_DIR) / rel_spv_path);
 #endif
@@ -437,7 +466,8 @@ VkShaderModule VkContext::load_shader_module(const std::string& rel_spv_path) co
 
     std::filesystem::path chosen;
     for (const auto& c : candidates) {
-        if (std::filesystem::exists(c)) {
+        std::error_code ec;
+        if (std::filesystem::exists(c, ec)) {
             chosen = c;
             break;
         }
