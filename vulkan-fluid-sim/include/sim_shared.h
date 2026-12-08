@@ -293,7 +293,7 @@ struct alignas(16) SimStats {
 };
 static_assert(sizeof(SimStats) == 128, "SimStats size mismatch");
 
-// Set 1, Binding 0: Render uniform buffer (std140, 480 bytes)
+// Set 1, Binding 0: Render uniform buffer (std140, 512 bytes)
 struct alignas(16) RenderUBO {
     float view[16];
     float proj[16];
@@ -311,15 +311,19 @@ struct alignas(16) RenderUBO {
     // v3.2 Interactive 3D tool cursor state (mirrors SimUBO)
     float    tool_pos_radius[4];   // xyz = 3D world pos inside tank, w = brush radius
     float    tool_vel_strength[4]; // xyz = 3D drag vel or aim ray dir, w = strength
-    uint32_t tool_params[4];       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
+    uint32_t tool_params[4];       // x = tool_mode (0..5), y = active (0/1), z = invert (0/1), w = preview (0/1)
 
     // v3.3/v10 Pure-Shader Interactive HUD state (top-left panel)
     float    hud_values[4];      // x = strength_norm [0..1], y = strength_raw, z = radius_norm [0..1], w = radius_raw
-    uint32_t hud_state[4];       // x = hud_flags, y = hover_id (0..9), z = active_tool (0..3), w = dpi_scale_x100
+    uint32_t hud_state[4];       // x = hud_flags, y = hover_id (0..11), z = active_tool (0..5), w = dpi_scale_x100
     float    hud_particles[4];   // x = particle_norm [0..1], y = float(N), z = float(N_max), w = thick_weight_scale
     uint32_t hud_particles_u[4]; // x = N_active, y = N_max, z = thick_mask, w = 0
+
+    // v11.2 Fixed Central Ceiling Anchor + Elastic Springy Corrugated Hose
+    float    hose_anchor[4];     // xyz = fixed ceiling anchor (3.0, 6.2, 2.0), w = stretch_ratio (~0.55..1.9)
+    float    hose_ctrl[4];       // xyz = live spring-simulated elastic mid-control point, w = hose_sway_amp
 };
-static_assert(sizeof(RenderUBO) == 480, "RenderUBO size mismatch");
+static_assert(sizeof(RenderUBO) == 512, "RenderUBO size mismatch");
 
 // Helper: power-of-2 thickness stride targeting ~2M thickness atomics/frame (exact 4 at 8M)
 inline uint32_t compute_thick_stride(uint32_t num_particles) {

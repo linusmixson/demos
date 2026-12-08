@@ -61,6 +61,126 @@ struct ToolState {
     uint32_t active = 0;
     uint32_t invert = 0;
     uint32_t preview = 0;
+
+    // v11.2 Fixed central ceiling anchor + elastic springy corrugated hose control point
+    float hose_anchor[4] = {3.0f, sim_abi::DOMAIN_MAX_Y + 2.2f, 2.0f, 1.0f};
+    float hose_ctrl[4]   = {3.0f, 3.8f, 2.0f, 0.0f};
+};
+
+struct ElasticHoseSpring {
+    Vec3 ctrl_pos{3.0f, 4.2f, 2.0f};
+    Vec3 ctrl_vel{0.0f, 0.0f, 0.0f};
+    bool initialized = false;
+
+    static Vec3 fixed_anchor() {
+        return {
+            0.5f * (sim_abi::DOMAIN_MIN_X + sim_abi::DOMAIN_MAX_X),
+            sim_abi::DOMAIN_MAX_Y + 2.2f,
+            0.5f * (sim_abi::DOMAIN_MIN_Z + sim_abi::DOMAIN_MAX_Z)
+        };
+    }
+
+    static Vec3 compute_rest_ctrl(Vec3 anchor, Vec3 neck, float& out_stretch) {
+        const Vec3 diff = anchor - neck;
+        const float dist = std::sqrt(dot3(diff, diff));
+        constexpr float kRestLen = 3.2f;
+        out_stretch = std::clamp(dist / kRestLen, 0.55f, 1.90f);
+        // More graceful slack sag near center; pulls tauter when dragged toward corners
+        const float sag = 0.72f * std::max(0.0f, 1.38f - out_stretch);
+        return {
+            anchor.x * 0.44f + neck.x * 0.56f,
+            0.5f * (anchor.y + neck.y) - sag,
+            anchor.z * 0.44f + neck.z * 0.56f
+        };
+    }
+
+    void reset_for_drop(Vec3 target_neck) {
+        const Vec3 anchor = fixed_anchor();
+        ctrl_pos = {
+            anchor.x * 0.65f + target_neck.x * 0.35f,
+            anchor.y - 0.55f,
+            anchor.z * 0.65f + target_neck.z * 0.35f
+        };
+        ctrl_vel = {0.0f, -6.5f, 0.0f};
+        initialized = true;
+    }
+
+    void update_interactive(ToolState& tool, float dt_wall) {
+        const Vec3 anchor = fixed_anchor();
+        const float r = std::max(tool.radius, 0.20f);
+        const Vec3 neck{tool.pos[0], tool.pos[1] + 0.72f * r, tool.pos[2]};
+        float stretch = 1.0f;
+        const Vec3 rest = compute_rest_ctrl(anchor, neck, stretch);
+
+        if (!initialized) {
+            ctrl_pos = rest;
+            ctrl_vel = {0.0f, 0.0f, 0.0f};
+            initialized = true;
+        }
+
+        // Underdamped 2nd-order spring-damper (k=135, c=10.5 -> zeta~0.45, lively tactile bounce!)
+        const float dt_s = std::clamp(dt_wall, 1.0f / 240.0f, 0.025f);
+        constexpr float kStiffness = 135.0f;
+        constexpr float kDamping   = 10.5f;
+        const Vec3 disp = rest - ctrl_pos;
+        const Vec3 acc{
+            disp.x * kStiffness - ctrl_vel.x * kDamping,
+            disp.y * kStiffness - ctrl_vel.y * kDamping,
+            disp.z * kStiffness - ctrl_vel.z * kDamping
+        };
+        ctrl_vel = {
+            ctrl_vel.x + acc.x * dt_s,
+            ctrl_vel.y + acc.y * dt_s,
+            ctrl_vel.z + acc.z * dt_s
+        };
+        ctrl_pos = {
+            ctrl_pos.x + ctrl_vel.x * dt_s,
+            ctrl_pos.y + ctrl_vel.y * dt_s,
+            ctrl_pos.z + ctrl_vel.z * dt_s
+        };
+
+        const float vel_mag = std::sqrt(dot3(ctrl_vel, ctrl_vel));
+        const float disp_mag = std::sqrt(dot3(rest - ctrl_pos, rest - ctrl_pos));
+        const float sway_amp = std::clamp(vel_mag * 0.20f + disp_mag * 0.85f, 0.0f, 1.5f);
+
+        tool.hose_anchor[0] = anchor.x;
+        tool.hose_anchor[1] = anchor.y;
+        tool.hose_anchor[2] = anchor.z;
+        tool.hose_anchor[3] = stretch;
+        tool.hose_ctrl[0] = ctrl_pos.x;
+        tool.hose_ctrl[1] = ctrl_pos.y;
+        tool.hose_ctrl[2] = ctrl_pos.z;
+        tool.hose_ctrl[3] = sway_amp;
+    }
+
+    static void fill_headless(ToolState& tool, float sim_time) {
+        const Vec3 anchor = fixed_anchor();
+        const float r = std::max(tool.radius, 0.20f);
+        const Vec3 neck{tool.pos[0], tool.pos[1] + 0.72f * r, tool.pos[2]};
+        float stretch = 1.0f;
+        const Vec3 rest = compute_rest_ctrl(anchor, neck, stretch);
+
+        // Deterministic elastic spring lag + harmonic ripple for headless verification renders
+        const float vx = tool.vel[0];
+        const float vz = tool.vel[2];
+        const float v_lat = std::hypot(vx, vz);
+        const float osc = 0.07f * std::sin(sim_time * 11.0f);
+        const Vec3 ctrl{
+            rest.x - std::clamp(vx * 0.16f, -0.45f, 0.45f) + osc,
+            rest.y + 0.04f * std::cos(sim_time * 9.5f),
+            rest.z - std::clamp(vz * 0.16f, -0.45f, 0.45f)
+        };
+        const float sway_amp = std::clamp(0.22f + 0.25f * v_lat, 0.15f, 1.2f);
+
+        tool.hose_anchor[0] = anchor.x;
+        tool.hose_anchor[1] = anchor.y;
+        tool.hose_anchor[2] = anchor.z;
+        tool.hose_anchor[3] = stretch;
+        tool.hose_ctrl[0] = ctrl.x;
+        tool.hose_ctrl[1] = ctrl.y;
+        tool.hose_ctrl[2] = ctrl.z;
+        tool.hose_ctrl[3] = sway_amp;
+    }
 };
 
 struct HudUiState {
@@ -375,6 +495,11 @@ struct OrbitCamera {
         ubo.hud_particles_u[1] = safe_max;
         ubo.hud_particles_u[2] = t_stride - 1u;
         ubo.hud_particles_u[3] = 0u;
+
+        for (int i = 0; i < 4; ++i) {
+            ubo.hose_anchor[i] = tool.hose_anchor[i];
+            ubo.hose_ctrl[i]   = tool.hose_ctrl[i];
+        }
     }
 };
 
@@ -1094,6 +1219,7 @@ int run_headless(AppConfig cfg) {
             tool.active = 1u;
             tool.invert = cfg.tool_invert;
             tool.preview = 0u;
+            ElasticHoseSpring::fill_headless(tool, sim_time);
         }
 
         // Portal HOSE inflow / PUMP drain setup (true volume addition/removal at constant mass_scale)
@@ -1338,6 +1464,7 @@ int run_interactive(AppConfig cfg) {
     Vec3 smooth_tool_vel{0.0f, 0.0f, 0.0f};
     float aperture_drop_t = 1.0f;
     bool aperture_was_visible = false;
+    ElasticHoseSpring hose_spring{};
     auto last_frame_time = std::chrono::steady_clock::now();
 
     auto last_title_time = std::chrono::steady_clock::now();
@@ -1661,12 +1788,14 @@ int run_interactive(AppConfig cfg) {
             }
         }
 
-        // Tactile ~0.20s Aperture pneumatic ceiling drop-down entrance in interactive mode
+        // Tactile ~0.20s Aperture pneumatic ceiling drop-down entrance + elastic hose spring
         ToolState render_tool = tool;
         const bool aperture_visible = is_aperture_tool && (tool.active != 0u || tool.preview != 0u);
         if (aperture_visible) {
             if (!aperture_was_visible) {
                 aperture_drop_t = 0.0f;
+                const float r = std::max(render_tool.radius, 0.20f);
+                hose_spring.reset_for_drop({hit.x, hit.y + 0.72f * r, hit.z});
             }
             if (aperture_drop_t < 1.0f) {
                 aperture_drop_t = std::min(1.0f, aperture_drop_t + dt_wall / 0.20f);
@@ -1684,8 +1813,10 @@ int run_interactive(AppConfig cfg) {
                     tool.strength = 0.0f;
                 }
             }
+            hose_spring.update_interactive(render_tool, dt_wall);
         } else {
             aperture_drop_t = 1.0f;
+            hose_spring.initialized = false;
         }
         aperture_was_visible = aperture_visible;
 

@@ -452,9 +452,13 @@ layout(std140, set = 1, binding = 0) uniform RenderUBO {
 
     // v3.3/v10 Pure-Shader Interactive HUD state (top-left panel)
     vec4  hud_values;      // x = strength_norm [0..1], y = strength_raw, z = radius_norm [0..1], w = radius_raw
-    uvec4 hud_state;       // x = hud_flags, y = hover_id (0..9), z = active_tool (0..3), w = dpi_scale_x100
+    uvec4 hud_state;       // x = hud_flags, y = hover_id (0..11), z = active_tool (0..5), w = dpi_scale_x100
     vec4  hud_particles;   // x = particle_norm [0..1], y = float(N), z = float(N_max), w = thick_weight_scale
     uvec4 hud_particles_u; // x = N_active, y = N_max, z = thick_mask, w = 0
+
+    // v11.2 Fixed Central Ceiling Anchor + Elastic Springy Corrugated Hose
+    vec4  hose_anchor;     // xyz = fixed ceiling anchor (3.0, 6.2, 2.0), w = stretch_ratio (~0.55..1.9)
+    vec4  hose_ctrl;       // xyz = live spring-simulated elastic mid-control point, w = hose_sway_amp
 } ren;
 #endif
 
