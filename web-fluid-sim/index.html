@@ -3,147 +3,111 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WebGPU 8M-Particle Coupled Fluid &amp; Air Pressure Simulator</title>
+    <title>FluidSim WebGPU | dam_chamber | Combined | 8.0M</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2324d2ff'/%3E%3Cstop offset='1' stop-color='%23ff8c2e'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230b101a'/%3E%3Cpath d='M32 10C32 10 15 30 15 41a17 17 0 0 0 34 0c0-11-17-31-17-31z' fill='url(%23g)'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
     <canvas id="gpu-canvas"></canvas>
 
-    <!-- Top-Left Frosted-Glass Aperture Tool HUD -->
-    <aside id="hud-panel" class="glass-panel">
-        <div class="panel-header">
-            <div class="brand">
-                <span class="brand-dot"></span>
-                <span class="brand-title">FLUID &middot; AIR</span>
-                <span class="brand-tag">WebGPU</span>
-            </div>
-            <button id="btn-hide-hud" class="icon-btn" title="Hide HUD (H)">&times;</button>
-        </div>
+    <!-- Exact Desktop FluidSim.app Top-Left INTERACTIVE TOOL Card (244 x 278 px) -->
+    <aside id="hud-panel" class="desktop-hud" aria-label="Interactive Tool Controls">
+        <div class="hud-header">INTERACTIVE TOOL</div>
 
-        <div class="section">
-            <label class="field-label" for="tool-select">3D INTERACTIVE TOOL <span class="key-hint">T</span></label>
-            <div class="select-wrap">
-                <select id="tool-select">
-                    <option value="0">Stir Paddle</option>
-                    <option value="1">Vortex Whirlpool</option>
-                    <option value="2">Blast / Suction</option>
-                    <option value="3">Aperture Hose</option>
-                </select>
-            </div>
-        </div>
+        <!-- Custom 4-Row Tool Dropdown (y = 40..68, menu overlays y = 70..190) -->
+        <div class="hud-dropdown-anchor">
+            <button id="tool-dropdown-btn" class="hud-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+                <span id="tool-dot" class="tool-dot"></span>
+                <span id="tool-label" class="tool-label">STIR PADDLE</span>
+                <svg id="tool-chevron" class="tool-chevron" viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
+                    <path d="M2.5 4.2L6 7.8L9.5 4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+            </button>
 
-        <div class="section">
-            <div class="slider-head">
-                <span class="field-label">STRENGTH</span>
-                <span id="val-strength" class="field-value">1.00&times;</span>
-            </div>
-            <input id="slider-strength" type="range" min="0.20" max="3.00" step="0.05" value="1.00" />
-        </div>
-
-        <div class="section">
-            <div class="slider-head">
-                <span class="field-label">RADIUS <span class="key-hint">&uarr;&darr;</span></span>
-                <span id="val-radius" class="field-value">0.55 m</span>
-            </div>
-            <input id="slider-radius" type="range" min="0.25" max="1.25" step="0.02" value="0.55" />
-        </div>
-
-        <div class="section toggle-stack">
-            <button id="btn-invert" class="pill-btn" data-accent="normal" title="Invert tool mode (hold Alt or X)">DIRECTION: PUSH</button>
-            <div id="row-medium" class="hidden">
-                <button id="btn-medium" class="pill-btn" data-accent="cyan" title="Switch Hose Medium (M)">MEDIUM: WATER</button>
+            <div id="tool-dropdown-menu" class="hud-dropdown-menu hidden" role="listbox" aria-label="3D Tool Mode">
+                <button class="hud-menu-row selected" type="button" role="option" data-ui-tool="0">
+                    <span class="row-bar"></span>
+                    <span class="tool-dot row-dot" data-dot-tool="0"></span>
+                    <span class="row-label">STIR PADDLE</span>
+                </button>
+                <button class="hud-menu-row" type="button" role="option" data-ui-tool="1">
+                    <span class="row-bar"></span>
+                    <span class="tool-dot row-dot" data-dot-tool="1"></span>
+                    <span class="row-label">VORTEX</span>
+                </button>
+                <button class="hud-menu-row" type="button" role="option" data-ui-tool="2">
+                    <span class="row-bar"></span>
+                    <span class="tool-dot row-dot" data-dot-tool="2"></span>
+                    <span class="row-label">BLAST / SUCTION</span>
+                </button>
+                <button class="hud-menu-row" type="button" role="option" data-ui-tool="3">
+                    <span class="row-bar"></span>
+                    <span class="tool-dot row-dot" data-dot-tool="3"></span>
+                    <span class="row-label">HOSE</span>
+                </button>
             </div>
         </div>
 
-        <div class="section divider-top">
-            <div class="slider-head">
-                <span class="field-label">PARTICLES</span>
-                <span id="val-particles" class="field-value">8.00M / 64.0M</span>
+        <!-- Strength Slider -->
+        <div class="hud-slider-block hud-block-strength">
+            <div class="hud-row-head">
+                <span class="hud-lbl">STRENGTH</span>
+                <span id="val-strength" class="hud-val hud-val-accent">1.0X</span>
             </div>
-            <input id="slider-particles" type="range" min="0" max="1" step="0.002" value="0.57" />
-        </div>
-
-        <div class="section divider-top">
-            <span class="field-label">SCENARIO <span class="key-hint">1&ndash;3</span></span>
-            <div class="seg-group cols-3">
-                <button class="seg-btn active" data-scenario="0">Dam</button>
-                <button class="seg-btn" data-scenario="1">Cannon</button>
-                <button class="seg-btn" data-scenario="2">Drop</button>
+            <div class="hud-range-wrap">
+                <input id="slider-strength" class="hud-range hud-range-accent" type="range" min="0.20" max="3.00" step="0.05" value="1.00" />
             </div>
         </div>
 
-        <div class="section">
-            <span class="field-label">VISUALIZATION <span class="key-hint">V</span></span>
-            <div class="seg-group cols-4">
-                <button class="seg-btn active" data-viz="0">All</button>
-                <button class="seg-btn" data-viz="1">Fluid</button>
-                <button class="seg-btn" data-viz="2">Air</button>
-                <button class="seg-btn" data-viz="3">Press</button>
+        <!-- Radius Slider -->
+        <div class="hud-slider-block hud-block-radius">
+            <div class="hud-row-head">
+                <span class="hud-lbl">RADIUS</span>
+                <span id="val-radius" class="hud-val hud-val-accent">0.55M</span>
+            </div>
+            <div class="hud-range-wrap">
+                <input id="slider-radius" class="hud-range hud-range-cyan" type="range" min="0.25" max="1.25" step="0.02" value="0.55" />
             </div>
         </div>
 
-        <div class="section">
-            <div class="slider-head">
-                <span class="field-label">AIR VISIBILITY <span class="key-hint">&minus;/+</span></span>
-                <span id="val-air-opacity" class="field-value">115%</span>
-            </div>
-            <input id="slider-air-opacity" type="range" min="0.20" max="3.50" step="0.05" value="1.15" />
-        </div>
+        <!-- Toggle 1: Flow / Mode Invert Pill -->
+        <button id="btn-invert" class="hud-toggle-pill hud-pill-invert" type="button" aria-pressed="false" title="Invert tool (Alt / X)">
+            <span id="lbl-invert" class="hud-pill-text">MODE: NORMAL</span>
+            <span class="hud-switch"><span class="hud-switch-knob"></span></span>
+        </button>
 
-        <div id="row-slice-z" class="section hidden">
-            <div class="slider-head">
-                <span class="field-label">AIR SLICE Z <span class="key-hint">[ ]</span></span>
-                <span id="val-slice-z" class="field-value">50%</span>
-            </div>
-            <input id="slider-slice-z" type="range" min="0.05" max="0.95" step="0.02" value="0.50" />
-        </div>
+        <!-- Toggle 2: Hose Medium Pill (WATER / AIR) -->
+        <button id="btn-medium" class="hud-toggle-pill hud-pill-medium" type="button" aria-pressed="false" title="Toggle Hose Medium (M)">
+            <span id="lbl-medium" class="hud-pill-text">MEDIUM: WATER</span>
+            <span class="hud-switch"><span class="hud-switch-knob"></span></span>
+        </button>
 
-        <div class="section divider-top action-grid">
-            <button id="btn-coupling" class="act-btn active" title="Toggle two-way fluid-air coupling (C)">Coupling: ON</button>
-            <button id="btn-pause" class="act-btn" title="Pause / Resume (Enter)">Pause</button>
-            <button id="btn-step" class="act-btn" title="Single-step (.)">Step</button>
-            <button id="btn-reset" class="act-btn" title="Reset simulation (R)">Reset</button>
-            <button id="btn-screenshot" class="act-btn span-2" title="Save PNG (P)">Save PNG</button>
+        <div class="hud-sep"></div>
+
+        <!-- Logarithmic Particles Slider -->
+        <div class="hud-slider-block hud-block-particles">
+            <div class="hud-row-head">
+                <span class="hud-lbl">PARTICLES</span>
+                <span id="val-particles" class="hud-val hud-val-particles">8.0M</span>
+            </div>
+            <div class="hud-range-wrap hud-range-wrap-particles">
+                <input id="slider-particles" class="hud-range hud-range-particles" type="range" min="0" max="1" step="0.002" value="0.57" />
+                <span class="hud-tick tick-1"></span>
+                <span class="hud-tick tick-2"></span>
+            </div>
         </div>
     </aside>
 
-    <!-- Floating button to restore HUD when collapsed -->
-    <button id="btn-show-hud" class="glass-pill hidden" title="Show HUD (H)">Controls (H)</button>
-
-    <!-- Top-Right Live Telemetry Pill -->
-    <div id="telemetry-pill" class="glass-pill">
-        <div class="stat-item">
-            <span id="stat-fps" class="stat-strong">-- FPS</span>
-            <span id="stat-ms" class="stat-dim">-- ms</span>
+    <!-- Exact Desktop FluidSim.app Bottom-Right AIR PRESSURE / SPEED Legend (244 x 56 px) -->
+    <div id="pressure-legend" class="desktop-legend" aria-label="Air Pressure Legend">
+        <div id="legend-title" class="legend-title">AIR PRESSURE</div>
+        <div id="legend-bar" class="legend-bar">
+            <span id="legend-zero-tick" class="legend-zero-tick"></span>
         </div>
-        <div class="stat-sep"></div>
-        <div class="stat-item">
-            <span id="stat-particles" class="stat-strong">8.00M</span>
-            <span class="stat-dim">particles</span>
-        </div>
-        <div class="stat-sep"></div>
-        <span id="stat-gpu" class="stat-gpu">WebGPU</span>
-    </div>
-
-    <!-- Bottom-Left Subtle Controls Hint -->
-    <div id="controls-hint" class="glass-pill">
-        <span><b>Drag</b> Orbit</span>
-        <span><b>Wheel</b> Zoom</span>
-        <span><b>Right / Shift+Drag</b> 3D Tool</span>
-        <span><b>Space</b> Air Blast</span>
-        <span><b>M</b> Water/Air</span>
-        <span><b>Alt/X</b> Invert</span>
-    </div>
-
-    <!-- Bottom-Right Air Pressure Legend -->
-    <div id="pressure-legend" class="glass-pill">
-        <div class="legend-title">AIR PRESSURE (&Delta;P)</div>
-        <div class="legend-bar"></div>
         <div class="legend-labels">
-            <span class="lbl-neg">&minus;&Delta;P Vacuum</span>
-            <span class="lbl-mid">0</span>
-            <span class="lbl-pos">+&Delta;P Compress</span>
+            <span id="legend-lbl-lo">-DP</span>
+            <span id="legend-lbl-mid">0</span>
+            <span id="legend-lbl-hi">+DP</span>
         </div>
     </div>
 
@@ -151,7 +115,7 @@
     <div id="loading-overlay">
         <div class="overlay-card">
             <div class="spinner"></div>
-            <h2>WebGPU Coupled Fluid + Air</h2>
+            <h2>FluidSim WebGPU</h2>
             <p id="loading-status">Initializing WebGPU…</p>
         </div>
     </div>

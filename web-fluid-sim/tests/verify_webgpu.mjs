@@ -280,6 +280,21 @@ async function main() {
         report.screenshots.dam_viz0 = await capturePng(cdp, 'webgpu_dam_8m_viz0.png', true);
         console.log('Dam Chamber 8M (viz 0):', report.benchmarks.dam_chamber_8m);
 
+        // 1b. Open 4-row INTERACTIVE TOOL dropdown parity check (matching desktop v11.6)
+        await cdp.eval(`(async () => {
+            window.__fluidSim.setTool(3, { hoseAir: false, invert: false, strength: 1.0, radius: 0.55 });
+            window.__fluidSim.setDropdownOpen(true);
+            await window.__fluidSim.waitFrames(4);
+        })()`);
+        report.screenshots.hud_dropdown_4row = await capturePng(cdp, 'webgpu_hud_4row_dropdown.png', true);
+        const pageTitle = await cdp.eval(`(() => {
+            window.__fluidSim.setDropdownOpen(false);
+            window.__fluidSim.setTool(0, { hoseAir: false, invert: false });
+            return document.title;
+        })()`);
+        report.checks.documentTitle = pageTitle;
+        console.log('Captured webgpu_hud_4row_dropdown.png; title:', pageTitle);
+
         // 2. Viz 1, Viz 2, Viz 3
         for (const [viz, fname] of [
             [1, 'webgpu_dam_viz1.png'],

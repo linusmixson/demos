@@ -625,7 +625,7 @@ export class SimPipeline {
         this.numParticles = clamp(nSurvived, 1, this.capacity);
     }
 
-    recordStep(enc, { dt, sorOmega = 1.25, bgRaster }) {
+    recordStep(enc, { dt, sorOmega = 1.55, bgRaster }) {
         const gx = SIM.GRID_X / SIM.WG_GRID_X; // 24
         const gy = SIM.GRID_Y / SIM.WG_GRID_Y; // 16
         const gz = SIM.GRID_Z / SIM.WG_GRID_Z; // 32
