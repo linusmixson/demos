@@ -1,6 +1,7 @@
 // =============================================================================
 // 6b. mg_restrict.wgsl (+sim_physics)
-// Strict phase-separated residual restriction with packed f16x2 sh_ir (19.44 KB LDS)
+// Strict phase-separated residual restriction with 4-bit phase-coded sh_ir8
+// (14,580 B LDS <= 16,384 B WebGPU mobile minimum guaranteed limit!)
 // =============================================================================
 
 @group(0) @binding(1) var<uniform>             pc:                SimPush;
@@ -9,9 +10,9 @@
 @group(0) @binding(4) var<storage, read_write> mg_p_coarse:       array<f32>;
 @group(0) @binding(5) var<storage, read_write> mg_rhs_coarse:     array<u32>;
 
-// 18x18x10 = 3,240 cells: 3240 * 4B + 1620 * 4B = 19,440 B (19.44 KB LDS)
-var<workgroup> sh_p:       array<f32, 3240>;
-var<workgroup> sh_ir_pair: array<u32, 1620>;
+// 18x18x10 = 3,240 cells: 3240 * 4B (sh_p) + 405 * 4B (sh_ir8, 8x4-bit codes) = 14,580 B LDS
+var<workgroup> sh_p:   array<f32, 3240>;
+var<workgroup> sh_ir8: array<u32, 405>;
 
 fn mgLoadP(level: i32, dim: vec3<i32>, c: vec3<i32>) -> f32 {
     let local_idx = u32(c.x) + u32(dim.x) * (u32(c.y) + u32(dim.y) * u32(c.z));
@@ -29,9 +30,20 @@ fn shIdx(lc: vec3<i32>) -> u32 {
     return u32(lc.x + 18 * (lc.y + 18 * lc.z));
 }
 
+// Exact lossless 2-bit encoding of inv_rho in {0.0, 1/RHO_WATER, +INV_RHO_AIR, -INV_RHO_AIR}
+fn encodeIrCode(ir: f32) -> u32 {
+    if (ir < 0.0)  { return 3u; } // vented air (-INV_RHO_AIR)
+    if (ir <= 0.0) { return 0u; } // solid / OOB (0.0)
+    if (ir > 10.0) { return 2u; } // air (+INV_RHO_AIR)
+    return 1u;                    // fluid (1.0 / RHO_WATER)
+}
+
 fn loadShIr(idx: u32) -> f32 {
-    let v = unpackF16x2(sh_ir_pair[idx >> 1u]);
-    return select(v.x, v.y, (idx & 1u) != 0u);
+    let code = (sh_ir8[idx >> 3u] >> ((idx & 7u) * 4u)) & 3u;
+    if (code == 0u) { return 0.0; }
+    if (code == 1u) { return 1.0 / RHO_WATER; }
+    if (code == 2u) { return INV_RHO_AIR; }
+    return -INV_RHO_AIR;
 }
 
 fn decodeTileCoord(s: u32, fbase: vec3<i32>) -> vec3<i32> {
@@ -57,30 +69,22 @@ fn main(
     let cbase = vec3<i32>(wid) * vec3<i32>(8, 8, 4);
     let fbase = cbase * 2;
 
-    // 1. Race-free cooperative pair load of 18x18x10 fine tile into 19.44 KB LDS
-    for (var pair: u32 = lid; pair < 1620u; pair = pair + 256u) {
-        let s0  = pair * 2u;
-        let s1  = s0 + 1u;
-        let fc0 = decodeTileCoord(s0, fbase);
-        let fc1 = decodeTileCoord(s1, fbase);
-
-        var ir0: f32 = 0.0;
-        if (all(fc0 >= vec3<i32>(0)) && all(fc0 < fdim)) {
-            sh_p[s0] = mgLoadP(fine_level, fdim, fc0);
-            ir0      = mgLoadRhsIR(fine_level, fdim, fc0).y;
-        } else {
-            sh_p[s0] = 0.0;
+    // 1. Race-free cooperative 8-cell group load of 18x18x10 fine tile into 14.58 KB LDS
+    for (var grp: u32 = lid; grp < 405u; grp = grp + 256u) {
+        let s_base = grp * 8u;
+        var packed_ir: u32 = 0u;
+        for (var k: u32 = 0u; k < 8u; k = k + 1u) {
+            let s  = s_base + k;
+            let fc = decodeTileCoord(s, fbase);
+            if (all(fc >= vec3<i32>(0)) && all(fc < fdim)) {
+                sh_p[s] = mgLoadP(fine_level, fdim, fc);
+                let ir  = mgLoadRhsIR(fine_level, fdim, fc).y;
+                packed_ir |= (encodeIrCode(ir) << (k * 4u));
+            } else {
+                sh_p[s] = 0.0;
+            }
         }
-
-        var ir1: f32 = 0.0;
-        if (all(fc1 >= vec3<i32>(0)) && all(fc1 < fdim)) {
-            sh_p[s1] = mgLoadP(fine_level, fdim, fc1);
-            ir1      = mgLoadRhsIR(fine_level, fdim, fc1).y;
-        } else {
-            sh_p[s1] = 0.0;
-        }
-
-        sh_ir_pair[pair] = packF16x2(vec2<f32>(ir0, ir1));
+        sh_ir8[grp] = packed_ir;
     }
     workgroupBarrier();
 

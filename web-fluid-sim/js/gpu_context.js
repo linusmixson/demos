@@ -3,7 +3,9 @@
 // Zero-extension Core WebGPU (works on Chrome, Safari, Edge, Firefox)
 // =============================================================================
 
-export const PARTICLES_MIN = 500_000;
+import { detectHardwareProfile } from './hardware_grader.js';
+
+export const PARTICLES_MIN = 250_000;
 export const DEFAULT_PARTICLES = 8_000_000;
 export const MAX_WEB_PARTICLES_CAP = 64_000_000; // 512 MB per 8B particle buffer max
 
@@ -25,6 +27,7 @@ export class GpuContext {
         this.hasShaderF16 = false;
         this.hasSubgroups = false;
         this.profiler = null;
+        this.hardwareProfile = null;
         this._shaderCache = new Map();
         this._commonWgsl = '';
         this._simPhysicsWgsl = '';
@@ -33,7 +36,7 @@ export class GpuContext {
     async init(canvas) {
         if (!navigator.gpu) {
             throw new Error(
-                'WebGPU is not available in this browser. Try Chrome 113+, Edge 113+, or Safari 18+ on Apple Silicon / desktop GPU.'
+                'WebGPU is not available in this browser. Try Chrome 113+, Edge 113+, Safari 18+ on macOS, Safari on iOS 26+, or Chrome 121+ on Android 12+.'
             );
         }
 
@@ -84,30 +87,13 @@ export class GpuContext {
             // Optional API
         }
 
-        // Compute safe particle budget: each particle buffer is 8 bytes/particle (pos_aux & vel_aux)
-        const maxBindingBytes = Math.min(
-            this.limits.maxStorageBufferBindingSize,
-            this.limits.maxBufferSize
-        );
-        const byLimit = Math.floor(maxBindingBytes / 8);
-        // Reserve headroom so 4 banks (A/B pos+vel) + ~150MB grid never exceed browser memory
-        this.maxParticles = Math.max(
-            PARTICLES_MIN,
-            Math.min(MAX_WEB_PARTICLES_CAP, byLimit)
-        );
-        // Round maxParticles cleanly to 1M (or 250k)
-        if (this.maxParticles >= 1_000_000) {
-            this.maxParticles = Math.floor(this.maxParticles / 1_000_000) * 1_000_000;
-        }
-        // Default 8,000,000 whenever storage binding >= 64 MB, else auto-scale cleanly
-        if (maxBindingBytes >= DEFAULT_PARTICLES * 8) {
-            this.defaultParticles = DEFAULT_PARTICLES;
-        } else {
-            this.defaultParticles = Math.max(
-                PARTICLES_MIN,
-                Math.floor((this.maxParticles * 0.5) / 250_000) * 250_000
-            );
-        }
+        // Static hardware tiering BEFORE VRAM allocation (keeps desktop at 8M & prevents mobile Jetsam OOM!)
+        this.hardwareProfile = detectHardwareProfile({
+            limits: this.limits,
+            adapterInfo: this.adapterInfo,
+        });
+        this.maxParticles = this.hardwareProfile.maxParticles;
+        this.defaultParticles = this.hardwareProfile.initialParticles;
 
         this.context = canvas.getContext('webgpu');
         if (!this.context) {
@@ -139,7 +125,7 @@ export class GpuContext {
             device: this.device,
             format: this.format,
             alphaMode: 'opaque',
-            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT,
         });
     }
 

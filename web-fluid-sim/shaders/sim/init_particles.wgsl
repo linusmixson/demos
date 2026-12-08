@@ -25,20 +25,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vol = ext.x * ext.y * ext.z;
     let spacing = pow(vol / f32(max(sim.num_particles, 1u)), 1.0 / 3.0);
 
-    let nx = max(1u, u32(floor(ext.x / spacing + 0.5)));
-    let ny = max(1u, u32(floor(ext.y / spacing + 0.5)));
+    let nx  = max(1u, u32(floor(ext.x / spacing + 0.5)));
+    let ny  = max(1u, u32(floor(ext.y / spacing + 0.5)));
     let nxy = nx * ny;
-    let nz = max(1u, (sim.num_particles + nxy - 1u) / nxy);
 
     let ix = id % nx;
     let iy = (id / nx) % ny;
-    let iz = id / nxy;
 
     let jit = hash3(id, sim.scenario_id + 1u);
+    // Continuous full-depth Z stratification eliminates any partial last-Z slab void
+    // across all particle counts (250K mobile floor .. 64M+ desktop).
+    let z_norm = (f32(id) + 0.5 + (jit.z - 0.5) * 0.76 * f32(nxy)) / f32(max(sim.num_particles, 1u));
     let uvw = vec3<f32>(
         (f32(ix) + 0.12 + 0.76 * jit.x) / f32(nx),
         (f32(iy) + 0.12 + 0.76 * jit.y) / f32(ny),
-        (f32(iz) + 0.12 + 0.76 * jit.z) / f32(nz)
+        z_norm
     );
     var pos = bmin + clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0)) * ext;
 

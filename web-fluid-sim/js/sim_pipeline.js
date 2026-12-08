@@ -44,7 +44,7 @@ export class SimPipeline {
 
     _chooseTierCapacity(needed) {
         const clamped = clamp(needed, SIM.PARTICLES_MIN, this.maxParticles);
-        const tiers = [8_000_000, 16_000_000, 32_000_000, 64_000_000];
+        const tiers = [1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000, 32_000_000, 64_000_000];
         for (const t of tiers) {
             if (clamped <= t) return Math.min(t, this.maxParticles);
         }
@@ -626,7 +626,7 @@ export class SimPipeline {
         this.numParticles = clamp(nSurvived, 1, this.capacity);
     }
 
-    recordStep(enc, { dt, sorOmega = 1.55, bgRaster, profiler = null }) {
+    recordStep(enc, { dt, sorOmega = 1.55, mgMode = 'w1', bgRaster, profiler = null }) {
         const gx = SIM.GRID_X / SIM.WG_GRID_X; // 24
         const gy = SIM.GRID_Y / SIM.WG_GRID_Y; // 16
         const gz = SIM.GRID_Z / SIM.WG_GRID_Z; // 32
@@ -706,7 +706,9 @@ export class SimPipeline {
         smoothLvl(0, 2);
         restrictTo(1);
         coarseVCycle();
-        coarseVCycle();
+        if (mgMode !== 'v1') {
+            coarseVCycle();
+        }
         prolongTo(0);
         smoothLvl(0, 2);
 

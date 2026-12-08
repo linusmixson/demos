@@ -27,7 +27,7 @@ export const SIM = {
     CELL_SIZE: 0.03125,
 
     REFERENCE_PARTICLES: 8_000_000,
-    PARTICLES_MIN: 500_000,
+    PARTICLES_MIN: 250_000,
     PUMP_MIN_PARTICLES: 50_000,
 
     WG_PARTICLE_X: 256,
@@ -185,10 +185,11 @@ export function particleCountFromNorm(t, nMax) {
     const lo = SIM.PARTICLES_MIN;
     const hi = Math.max(lo * 2, nMax);
     const raw = lo * Math.pow(hi / lo, clamp(t, 0, 1));
-    let step = 100_000;
+    let step = 50_000;
     if (raw >= 50_000_000) step = 2_000_000;
     else if (raw >= 10_000_000) step = 1_000_000;
     else if (raw >= 2_000_000) step = 250_000;
+    else if (raw >= 1_000_000) step = 100_000;
     return Math.round(clamp(Math.round(raw / step) * step, lo, hi));
 }
 
@@ -554,26 +555,34 @@ export class OrbitCamera {
         this.farPlane = 80.0;
     }
 
-    position() {
+    effectiveDistance(aspect = 1.6) {
+        // Desktop / landscape (aspect >= 1.0): 100% unchanged! Portrait phones pull back cleanly so full tank fits.
+        if (aspect >= 1.0) return this.distance;
+        const scale = clamp(1.08 / Math.max(aspect, 0.35), 1.0, 2.25);
+        return this.distance * scale;
+    }
+
+    position(aspect = 1.6) {
         const d2r = Math.PI / 180.0;
         const yaw = this.yawDeg * d2r;
         const pitch = clamp(this.pitchDeg, -82.0, 82.0) * d2r;
         const cp = Math.cos(pitch);
+        const dist = this.effectiveDistance(aspect);
         return [
-            this.target[0] + this.distance * cp * Math.sin(yaw),
-            this.target[1] + this.distance * Math.sin(pitch),
-            this.target[2] + this.distance * cp * Math.cos(yaw),
+            this.target[0] + dist * cp * Math.sin(yaw),
+            this.target[1] + dist * Math.sin(pitch),
+            this.target[2] + dist * cp * Math.cos(yaw),
         ];
     }
 
     raycastTankPlane(mx, my, cssW, cssH, allowAboveRim = false) {
         const d2r = Math.PI / 180.0;
-        const eye = this.position();
+        const aspect = Math.max(cssW, 1) / Math.max(cssH, 1);
+        const eye = this.position(aspect);
         const f = normalize3([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]);
         const s = normalize3(cross3(f, [0, 1, 0]));
         const u = cross3(s, f);
 
-        const aspect = Math.max(cssW, 1) / Math.max(cssH, 1);
         const fy = 1.0 / Math.tan(this.fovDeg * 0.5 * d2r);
         const fx = fy / aspect;
 
@@ -624,7 +633,8 @@ export class OrbitCamera {
         blastPosStrength, tool, hud,
     }) {
         const d2r = Math.PI / 180.0;
-        const eye = this.position();
+        const aspect = width / Math.max(height, 1);
+        const eye = this.position(aspect);
         const f = normalize3([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]);
         const s = normalize3(cross3(f, [0, 1, 0]));
         const u = cross3(s, f);
@@ -637,7 +647,6 @@ export class OrbitCamera {
             -dot3(s, eye), -dot3(u, eye), dot3(f, eye), 1,
         ], 0);
 
-        const aspect = width / Math.max(height, 1);
         const fy = 1.0 / Math.tan(this.fovDeg * 0.5 * d2r);
         const fx = fy / aspect;
         const a = this.farPlane / (this.nearPlane - this.farPlane);

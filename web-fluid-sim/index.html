@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>FluidSim WebGPU | 8M-Particle 3D Coupled Fluid & Air Simulation</title>
     <meta name="description" content="Real-time 8,000,000-particle 3D FLIP/PIC water and compressible air-pressure simulation running 100% in WebGPU compute & render shaders." />
     <link rel="canonical" href="https://fluid-sim.demos.linusmixson.net/" />
@@ -41,7 +41,7 @@
                     <span class="hud-dot hud-dot-cyan" aria-hidden="true"></span>
                     <span class="px-label px-title" aria-label="FluidSim WebGPU"><svg width="118" height="10" viewBox="0 0 59 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h3v1h-3zM0 1h1v1h-1zM0 2h2v1h-2zM0 3h1v1h-1zM0 4h1v1h-1zM4 0h1v1h-1zM4 1h1v1h-1zM4 2h1v1h-1zM4 3h1v1h-1zM4 4h3v1h-3zM8 0h1v1h-1zM10 0h1v1h-1zM8 1h1v1h-1zM10 1h1v1h-1zM8 2h1v1h-1zM10 2h1v1h-1zM8 3h1v1h-1zM10 3h1v1h-1zM8 4h3v1h-3zM12 0h3v1h-3zM13 1h1v1h-1zM13 2h1v1h-1zM13 3h1v1h-1zM12 4h3v1h-3zM16 0h2v1h-2zM16 1h1v1h-1zM18 1h1v1h-1zM16 2h1v1h-1zM18 2h1v1h-1zM16 3h1v1h-1zM18 3h1v1h-1zM16 4h2v1h-2zM21 0h2v1h-2zM20 1h1v1h-1zM21 2h1v1h-1zM22 3h1v1h-1zM20 4h2v1h-2zM24 0h3v1h-3zM25 1h1v1h-1zM25 2h1v1h-1zM25 3h1v1h-1zM24 4h3v1h-3zM28 0h1v1h-1zM30 0h1v1h-1zM28 1h3v1h-3zM28 2h3v1h-3zM28 3h1v1h-1zM30 3h1v1h-1zM28 4h1v1h-1zM30 4h1v1h-1zM36 0h1v1h-1zM38 0h1v1h-1zM36 1h1v1h-1zM38 1h1v1h-1zM36 2h3v1h-3zM36 3h3v1h-3zM36 4h1v1h-1zM38 4h1v1h-1zM40 0h3v1h-3zM40 1h1v1h-1zM40 2h2v1h-2zM40 3h1v1h-1zM40 4h3v1h-3zM44 0h2v1h-2zM44 1h1v1h-1zM46 1h1v1h-1zM44 2h2v1h-2zM44 3h1v1h-1zM46 3h1v1h-1zM44 4h2v1h-2zM49 0h2v1h-2zM48 1h1v1h-1zM48 2h1v1h-1zM50 2h1v1h-1zM48 3h1v1h-1zM50 3h1v1h-1zM49 4h2v1h-2zM52 0h2v1h-2zM52 1h1v1h-1zM54 1h1v1h-1zM52 2h2v1h-2zM52 3h1v1h-1zM52 4h1v1h-1zM56 0h1v1h-1zM58 0h1v1h-1zM56 1h1v1h-1zM58 1h1v1h-1zM56 2h1v1h-1zM58 2h1v1h-1zM56 3h1v1h-1zM58 3h1v1h-1zM56 4h3v1h-3z"/></svg></span>
                 </div>
-                <span class="px-label px-lime" aria-label="8.0M"><svg width="30" height="10" viewBox="0 0 15 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h3v1h-3zM0 1h1v1h-1zM2 1h1v1h-1zM0 2h3v1h-3zM0 3h1v1h-1zM2 3h1v1h-1zM0 4h3v1h-3zM5 4h1v1h-1zM8 0h3v1h-3zM8 1h1v1h-1zM10 1h1v1h-1zM8 2h1v1h-1zM10 2h1v1h-1zM8 3h1v1h-1zM10 3h1v1h-1zM8 4h3v1h-3zM12 0h1v1h-1zM14 0h1v1h-1zM12 1h3v1h-3zM12 2h3v1h-3zM12 3h1v1h-1zM14 3h1v1h-1zM12 4h1v1h-1zM14 4h1v1h-1z"/></svg></span>
+                <span id="loading-count-badge" class="px-label px-lime" aria-label="8.0M"><svg width="30" height="10" viewBox="0 0 15 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h3v1h-3zM0 1h1v1h-1zM2 1h1v1h-1zM0 2h3v1h-3zM0 3h1v1h-1zM2 3h1v1h-1zM0 4h3v1h-3zM5 4h1v1h-1zM8 0h3v1h-3zM8 1h1v1h-1zM10 1h1v1h-1zM8 2h1v1h-1zM10 2h1v1h-1zM8 3h1v1h-1zM10 3h1v1h-1zM8 4h3v1h-3zM12 0h1v1h-1zM14 0h1v1h-1zM12 1h3v1h-3zM12 2h3v1h-3zM12 3h1v1h-1zM14 3h1v1h-1zM12 4h1v1h-1zM14 4h1v1h-1z"/></svg></span>
             </div>
 
             <div class="hud-tray">
@@ -77,7 +77,26 @@
                 </div>
             </div>
             <div class="hud-tray hud-tray-error">
-                <p id="error-message" class="hud-error-msg">Unable to start WebGPU simulation.</p>
+                <p id="error-message" class="hud-error-msg">WebGPU is required. Try Safari on iOS 26+, Chrome 121+ on Android 12+, or Chrome/Edge/Safari on desktop.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Consonant Mobile Touch Dock (display:none on desktop; visible ONLY on mobile/touch or ?mobile=1) -->
+    <div id="mobile-dock" role="toolbar" aria-label="Mobile simulation controls">
+        <div class="mobile-dock-bar">
+            <div class="mobile-dock-meta">
+                <span class="mobile-meta-left">
+                    <span class="hud-dot hud-dot-cyan" aria-hidden="true"></span>
+                    <span id="mobile-grade-badge">1.0M · AUTO</span>
+                </span>
+                <span id="mobile-fps-badge">-- FPS</span>
+            </div>
+            <div class="mobile-dock-btns">
+                <button id="mb-hud" type="button" class="mb-btn" aria-pressed="false">HUD</button>
+                <button id="mb-touch" type="button" class="mb-btn mb-btn-active">TOUCH: TOOL</button>
+                <button id="mb-scene" type="button" class="mb-btn">DAM</button>
+                <button id="mb-reset" type="button" class="mb-btn">RESET</button>
             </div>
         </div>
     </div>

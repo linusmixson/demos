@@ -51,6 +51,10 @@ Enable live pass profiling anytime by appending `?profile=1` to the URL and call
   - 2D particle dispatch (`particleGlobalId`) avoids the `65,535` single-dimension workgroup cap for live scaling up to `64M` particles.
   - Workgroup-shared 256-lane Blelloch stream compaction (`portal_compact.wgsl`) for smooth `WATER: PUMP` draining without subgroup intrinsics.
   - Overflow-free pure-`u32` 64-bit `mulDivU32` resampling (`resample_particles.wgsl`) with isotropic 3D Fibonacci-ball jitter for seamless live particle-count scaling.
+- **Mobile WebGPU & Active Closed-Loop Hardware Auto-Grader (`js/hardware_grader.js`)**:
+  - **Mobile Minimum-Limits Hardened**: All **26 Core WGSL shaders** stay within WebGPU's guaranteed mobile floors (`maxComputeWorkgroupStorageSize <= 14,580 B <= 16,384 B`, `<= 6` storage buffers/stage, workgroups `<= 256`, `RENDER_ATTACHMENT`-only canvas fast-path, lossless 4-bit phase packing in `mg_restrict.wgsl`, uniform `3×3×3` quadratic B-spline continuum scatter in `p2g.wgsl` for `< 667K` particles, and continuous Z-stratification in `init_particles.wgsl`).
+  - **Static Startup Tiering + Runtime Closed-Loop Grading**: Desktop keeps the exact `8.0M` default & pure-shader HUD unchanged (`#mobile-dock` strictly hidden); tablets start safely at `2.0M` (cap `8M`) and phones at `1.0M` (cap `4M`, floor `250K`). At runtime, an EMA frame-time controller with hysteresis, `4s` cooldown, and 2-reversal oscillation lock smoothly adapts DPR cap, MG schedule (`w1 ↔ v1`), and live zero-reset GPU particle count (`250K`–`4M+`) without interrupting manual slider overrides.
+  - **Portrait Auto-Framing, Multi-Touch & Consonant Mobile Dock**: Portrait viewports (`aspect < 1`) pull camera distance smoothly so the full tank fits; 1-finger drag toggles `TOUCH: TOOL` ↔ `TOUCH: ORBIT` while 2-finger pinch + drag always zooms and orbits; safe-area bottom touch dock & responsive elevated `AIR PRESSURE` legend match the obsidian 3×5 aesthetic (`?mobile=1` previews mobile UI on desktop).
 - **Full v11.7 Physics & Rendering Parity**:
   - **4-Level Geometric Multigrid W-Cycle** (`mg_smooth`, `mg_restrict`, `mg_prolong`) solving coupled incompressible water + compressible barometric air pressure on `192×128×128`.
   - **3 Built-in Scenarios**: `Dam` (trapped-air baffle compression), `Cannon` (angled supersonic air vortex jet), `Drop` (oscillating barometric cavity).
@@ -89,4 +93,7 @@ node tests/verify_webgpu.mjs --url https://fluid-sim.demos.linusmixson.net
 
 # 3. Per-pass WebGPU timestamp-query GPU profiler (1x & 2x Retina)
 node tests/profile_webgpu.mjs
+
+# 4. Mobile portrait/landscape framing & closed-loop hardware auto-grader verification
+node tests/verify_mobile_grader.mjs --url https://fluid-sim.demos.linusmixson.net
 ```

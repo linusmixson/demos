@@ -13,6 +13,41 @@ struct VsOut {
     @location(0) @interpolate(flat) kind: u32,
 };
 
+struct LegendRect {
+    bmin: vec2<f32>,
+    box_w: f32,
+    box_h: f32,
+    s: f32,
+};
+
+// Shared legend layout between vs_main quad bounds and evalLegend SDF.
+// Wide desktop (>= 760x520 CSS px) is 100% bit-for-bit unchanged;
+// narrow/portrait/mobile-landscape viewports scale cleanly to width and lift above the mobile dock.
+fn legendLayout(vp: vec2<f32>) -> LegendRect {
+    let dpi = max(f32(ren.hud_state.w) * 0.01, 0.5);
+    let vp_log = vp / dpi;
+
+    if (vp_log.x >= 760.0 && vp_log.y >= 520.0) {
+        let s = clamp(vp.y / 720.0, 0.75, 1.8);
+        let box_w = 244.0 * s;
+        let box_h = 56.0  * s;
+        let pad   = 16.0  * s;
+        let bmin  = vec2<f32>(vp.x - pad - box_w, vp.y - pad - box_h);
+        return LegendRect(bmin, box_w, box_h, s);
+    }
+
+    let pad_x = 12.0 * dpi;
+    let pad_y = select(102.0, 116.0, vp_log.y > vp_log.x) * dpi;
+    let s_w = (vp.x * 0.52) / 244.0;
+    let s_h = (vp.y * 0.16) / 56.0;
+    let s_max_fit = max((vp.x - 2.0 * pad_x) / 244.0, 0.35);
+    let s = min(clamp(min(0.84 * dpi, min(s_w, s_h)), 0.56 * dpi, 1.25 * dpi), s_max_fit);
+    let box_w = 244.0 * s;
+    let box_h = 56.0  * s;
+    let bmin  = vec2<f32>(max(pad_x, vp.x - pad_x - box_w), max(pad_x, vp.y - pad_y - box_h));
+    return LegendRect(bmin, box_w, box_h, s);
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
     let vp = max(ren.viewport_viz.xy, vec2<f32>(1.0));
@@ -33,12 +68,9 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         }
     } else {
         if (viz_mode != VIZ_FLUID_ONLY) {
-            let s = clamp(vp.y / 720.0, 0.75, 1.8);
-            let box_w = 244.0 * s;
-            let box_h = 56.0  * s;
-            let pad   = 16.0  * s;
-            rmin = vec2<f32>(vp.x - pad - box_w - 2.0, vp.y - pad - box_h - 2.0);
-            rmax = vec2<f32>(vp.x - pad + 2.0,         vp.y - pad + 2.0);
+            let lr = legendLayout(vp);
+            rmin = lr.bmin - vec2<f32>(2.0);
+            rmax = lr.bmin + vec2<f32>(lr.box_w + 2.0, lr.box_h + 2.0);
             visible = true;
         }
     }
@@ -600,41 +632,74 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
                 }
             }
         } else if (p.x >= 210.0 && p.x < 250.0) {
-            let n_m = max(f32(ren.hud_particles_u.x) * 1.0e-6, 0.05);
+            let disp_n = select(ren.hud_particles_u.x, ren.hud_particles_u.w, ren.hud_particles_u.w > 0u);
             var ch: i32 = 0;
             var x_start: f32 = 218.0;
             var n_chars: i32 = 4;
-            if (n_m >= 9.95 && n_m < 99.95) {
-                x_start = 210.0;
-                n_chars = 5;
-            }
-            if (p.x >= x_start) {
-                let slot = i32(floor((p.x - x_start) / 8.0));
-                let ox = p.x - x_start - f32(slot) * 8.0;
-                if (ox < 6.0 && slot >= 0 && slot < n_chars) {
-                    if (n_m < 9.95) {
-                        let v10 = clamp(i32(round(n_m * 10.0)), 1, 99);
-                        if (slot == 0) { ch = 48 + v10 / 10; }
-                        else if (slot == 1) { ch = 46; }
-                        else if (slot == 2) { ch = 48 + (v10 % 10); }
-                        else { ch = 77; }
-                    } else if (n_m < 99.95) {
-                        let v10 = clamp(i32(round(n_m * 10.0)), 100, 999);
-                        if (slot == 0) { ch = 48 + v10 / 100; }
-                        else if (slot == 1) { ch = 48 + (v10 / 10) % 10; }
-                        else if (slot == 2) { ch = 46; }
-                        else if (slot == 3) { ch = 48 + (v10 % 10); }
-                        else { ch = 77; }
-                    } else {
-                        let v1 = clamp(i32(round(n_m)), 100, 999);
-                        if (slot == 0) { ch = 48 + v1 / 100; }
-                        else if (slot == 1) { ch = 48 + (v1 / 10) % 10; }
-                        else if (slot == 2) { ch = 48 + (v1 % 10); }
-                        else { ch = 77; }
+            if (disp_n < 995000u) {
+                let v_k = clamp(i32(round(f32(disp_n) * 1.0e-3)), 1, 999);
+                if (v_k < 10) {
+                    x_start = 234.0;
+                    n_chars = 2;
+                } else if (v_k < 100) {
+                    x_start = 226.0;
+                    n_chars = 3;
+                }
+                if (p.x >= x_start) {
+                    let slot = i32(floor((p.x - x_start) / 8.0));
+                    let ox = p.x - x_start - f32(slot) * 8.0;
+                    if (ox < 6.0 && slot >= 0 && slot < n_chars) {
+                        if (slot == n_chars - 1) { ch = 75; } // 'K'
+                        else if (n_chars == 4) {
+                            if (slot == 0) { ch = 48 + v_k / 100; }
+                            else if (slot == 1) { ch = 48 + (v_k / 10) % 10; }
+                            else { ch = 48 + (v_k % 10); }
+                        } else if (n_chars == 3) {
+                            if (slot == 0) { ch = 48 + v_k / 10; }
+                            else { ch = 48 + (v_k % 10); }
+                        } else {
+                            ch = 48 + v_k;
+                        }
+                        if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - 242.0) * 0.5))) {
+                            let part_col = mix(vec3<f32>(0.32, 0.96, 0.80), vec3<f32>(1.00, 0.80, 0.34), clamp(ren.hud_particles.x, 0.0, 1.0));
+                            res = overColor(res, part_col, 0.96);
+                        }
                     }
-                    if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - 242.0) * 0.5))) {
-                        let part_col = mix(vec3<f32>(0.32, 0.96, 0.80), vec3<f32>(1.00, 0.80, 0.34), clamp(ren.hud_particles.x, 0.0, 1.0));
-                        res = overColor(res, part_col, 0.96);
+                }
+            } else {
+                let n_m = max(f32(disp_n) * 1.0e-6, 1.0);
+                if (n_m >= 9.95 && n_m < 99.95) {
+                    x_start = 210.0;
+                    n_chars = 5;
+                }
+                if (p.x >= x_start) {
+                    let slot = i32(floor((p.x - x_start) / 8.0));
+                    let ox = p.x - x_start - f32(slot) * 8.0;
+                    if (ox < 6.0 && slot >= 0 && slot < n_chars) {
+                        if (n_m < 9.95) {
+                            let v10 = clamp(i32(round(n_m * 10.0)), 10, 99);
+                            if (slot == 0) { ch = 48 + v10 / 10; }
+                            else if (slot == 1) { ch = 46; }
+                            else if (slot == 2) { ch = 48 + (v10 % 10); }
+                            else { ch = 77; }
+                        } else if (n_m < 99.95) {
+                            let v10 = clamp(i32(round(n_m * 10.0)), 100, 999);
+                            if (slot == 0) { ch = 48 + v10 / 100; }
+                            else if (slot == 1) { ch = 48 + (v10 / 10) % 10; }
+                            else if (slot == 2) { ch = 46; }
+                            else if (slot == 3) { ch = 48 + (v10 % 10); }
+                            else { ch = 77; }
+                        } else {
+                            let v1 = clamp(i32(round(n_m)), 100, 999);
+                            if (slot == 0) { ch = 48 + v1 / 100; }
+                            else if (slot == 1) { ch = 48 + (v1 / 10) % 10; }
+                            else if (slot == 2) { ch = 48 + (v1 % 10); }
+                            else { ch = 77; }
+                        }
+                        if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - 242.0) * 0.5))) {
+                            let part_col = mix(vec3<f32>(0.32, 0.96, 0.80), vec3<f32>(1.00, 0.80, 0.34), clamp(ren.hud_particles.x, 0.0, 1.0));
+                            res = overColor(res, part_col, 0.96);
+                        }
                     }
                 }
             }
@@ -749,13 +814,8 @@ fn evalLegend(frag_xy: vec2<f32>, vp: vec2<f32>, viz_mode: u32) -> Premul {
     var res = Premul(vec3<f32>(0.0), 0.0);
     if (viz_mode == VIZ_FLUID_ONLY) { return res; }
 
-    let s = clamp(vp.y / 720.0, 0.75, 1.8);
-    let box_w = 244.0 * s;
-    let box_h = 56.0  * s;
-    let pad   = 16.0  * s;
-    let bmin = vec2<f32>(vp.x - pad - box_w, vp.y - pad - box_h);
-
-    let local = (frag_xy - bmin) / s;
+    let lr = legendLayout(vp);
+    let local = (frag_xy - lr.bmin) / lr.s;
     let half_sz = vec2<f32>(122.0, 28.0);
     let q = abs(local - half_sz) - (half_sz - vec2<f32>(7.0));
     let sdf = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - 7.0;

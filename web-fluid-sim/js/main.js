@@ -4,6 +4,7 @@
 // =============================================================================
 
 import { GpuContext } from './gpu_context.js';
+import { HardwareGrader } from './hardware_grader.js';
 import {
     SIM,
     OrbitCamera,
@@ -40,6 +41,9 @@ function makeDefaultTool() {
 }
 
 function formatDesktopParticles(n) {
+    if (n < 995_000) {
+        return `${Math.max(1, Math.round(n / 1000))}K`;
+    }
     const m = Math.max(n * 1e-6, 0.05);
     if (m >= 99.95) return `${Math.round(m)}M`;
     return `${m.toFixed(1)}M`;
@@ -133,8 +137,19 @@ class FluidApp {
         this.airOpacity = 1.55;
         this.sliceZ = 0.50;
         this.sorOmega = 1.55;
+        this.mgMode = 'w1';
         this.sortEvery = SIM.DEFAULT_SORT_EVERY;
         this.sortShift = SIM.DEFAULT_SORT_SHIFT;
+        this.dprCap = 2.0;
+        this.maxPixels = 1920 * 1080;
+        this.isMobileUI = false;
+        this.touchMode = 'tool'; // Mobile 1-finger default: 'tool' (instant splash) or 'orbit'
+        this._hudCssScale = 1.0;
+        this._activePointers = new Map();
+        this._pinchPrevDist = 0;
+        this._pinchPrevMidX = 0;
+        this._pinchPrevMidY = 0;
+        this.grader = null;
 
         // Exact 1:1 Desktop HudUiState (rendered directly in fluid_composite.wgsl)
         this.hud = {
@@ -210,7 +225,7 @@ class FluidApp {
             sliceZ: 0.5, blastPosStrength: this._blastPosStrength,
             tool: this._renderToolScratch, hud: this._hudRenderScratch,
         };
-        this._stepParamsScratch = { dt: this.dt, sorOmega: this.sorOmega, bgRaster: null, profiler: null };
+        this._stepParamsScratch = { dt: this.dt, sorOmega: this.sorOmega, mgMode: 'w1', bgRaster: null, profiler: null };
         this._renderCallScratch = { vizMode: 0, alreadyRasterized: true, hasTool: false, swapTextureView: null, profiler: null };
     }
 
@@ -218,6 +233,7 @@ class FluidApp {
         const loadingEl = document.getElementById('loading-overlay');
         const loadingText = document.getElementById('loading-status');
         const loadingBar = document.getElementById('loading-bar');
+        const loadingBadge = document.getElementById('loading-count-badge');
         const errEl = document.getElementById('error-overlay');
         const errMsg = document.getElementById('error-message');
 
@@ -237,6 +253,26 @@ class FluidApp {
             if (qs.get('profile') === '1' && this.gpu.profiler) {
                 this.gpu.profiler.setEnabled(true);
             }
+
+            // Configure hardware auto-grader & static tier BEFORE allocating buffers/textures
+            const profile = this.gpu.hardwareProfile;
+            this.grader = new HardwareGrader(profile);
+            const initTier = this.grader.currentTier();
+            this.isMobileUI = profile.isMobileUI;
+            this.dprCap = initTier.dpr;
+            this.maxPixels = profile.maxPixels;
+            this.mgMode = initTier.mgMode;
+            this.sortEvery = initTier.sortEvery;
+
+            if (this.isMobileUI) {
+                document.body.classList.add('is-mobile');
+                this.hud.showHud = false; // Keep 3D tank unobstructed on phones; tap HUD to open
+            }
+            if (loadingBadge && profile.initialParticles !== SIM.REFERENCE_PARTICLES) {
+                loadingBadge.textContent = formatDesktopParticles(profile.initialParticles);
+                loadingBadge.classList.add('loading-count-text');
+            }
+
             this._resizeCanvasToDisplay();
 
             // Create bind group layouts synchronously so Renderer & SimPipeline compile all 26 shaders in parallel!
@@ -265,7 +301,9 @@ class FluidApp {
             };
 
             this._bindInput();
+            this._bindMobileDock();
             this._updateDocumentTitle();
+            this._updateMobileDock();
             this._exposeDebugApi();
 
             if (previewLoading) {
@@ -287,12 +325,12 @@ class FluidApp {
     }
 
     _resizeCanvasToDisplay() {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, this.dprCap);
         const cssW = Math.max(2, this.canvas.clientWidth || window.innerWidth);
         const cssH = Math.max(2, this.canvas.clientHeight || window.innerHeight);
         let w = Math.round(cssW * dpr);
         let h = Math.round(cssH * dpr);
-        const maxPixels = 1920 * 1080;
+        const maxPixels = this.maxPixels || (1920 * 1080);
         if (w * h > maxPixels) {
             const s = Math.sqrt(maxPixels / (w * h));
             w = Math.max(2, Math.round(w * s));
@@ -307,9 +345,23 @@ class FluidApp {
                 this.renderer.resize(w, h);
             }
         }
-        // Exact shader-pixel to CSS-logical-pixel scale so pure-shader HUD matches mouse coords 1:1
-        const scale = this.canvas.width / Math.max(cssW, 1);
+        // Keep desktop 1:1 (scale = 1.0); gracefully fit pure-shader HUD on narrow portrait mobile screens
+        this._hudCssScale = this.isMobileUI ? clamp((cssW - 24) / 280.0, 0.72, 1.0) : 1.0;
+        const scale = (this.canvas.width / Math.max(cssW, 1)) * this._hudCssScale;
         this.hud.dpiScaleX100 = clamp(Math.round(scale * 100), 50, 400);
+    }
+
+    _applyHardwareTier(tier) {
+        if (!tier) return;
+        this.dprCap = tier.dpr;
+        this.mgMode = tier.mgMode;
+        this.sortEvery = tier.sortEvery;
+        if (!this.grader.userLocked) {
+            this.hud.particles = clamp(tier.particles, SIM.PARTICLES_MIN, this.sim.maxParticles);
+        }
+        this._resizeCanvasToDisplay();
+        this._updateMobileDock();
+        this._updateDocumentTitle();
     }
 
     _makeSimUboParams(tool, massScale, flags = 0) {
@@ -318,7 +370,8 @@ class FluidApp {
         blastPosStrength[0] = 3.0; blastPosStrength[1] = 2.0; blastPosStrength[2] = 2.0; blastPosStrength[3] = 0.0;
         blastDirRadius[0] = 0.0; blastDirRadius[1] = -1.0; blastDirRadius[2] = 0.0; blastDirRadius[3] = 0.75;
         if (this.spaceBlast) {
-            const eye = this.cam.position();
+            const aspect = this.canvas.width / Math.max(this.canvas.height, 1);
+            const eye = this.cam.position(aspect);
             const d = normalize3(this.cam.target[0] - eye[0], this.cam.target[1] - eye[1], this.cam.target[2] - eye[2]);
             blastPosStrength[0] = 3.0 - d[0] * 0.4;
             blastPosStrength[1] = 2.6;
@@ -364,13 +417,15 @@ class FluidApp {
 
         this._resizeCanvasToDisplay();
 
-        const dtWall = clamp((nowTs - this._lastFrameTs) * 0.001, 1 / 240, 0.05);
+        const rawFrameMs = nowTs - this._lastFrameTs;
+        const dtWall = clamp(rawFrameMs * 0.001, 1 / 240, 0.05);
         this._lastFrameTs = nowTs;
 
         const cssW = Math.max(1, this.canvas.clientWidth || window.innerWidth);
         const cssH = Math.max(1, this.canvas.clientHeight || window.innerHeight);
 
-        this.hud.hoverId = hudHitTest(this.mouseX, this.mouseY, this.hud);
+        const invHud = 1.0 / Math.max(this._hudCssScale, 0.25);
+        this.hud.hoverId = hudHitTest(this.mouseX * invHud, this.mouseY * invHud, this.hud);
         this._updateCursorStyle();
 
         const internalMode = internalToolFromUi(this.hud.uiTool, this.hud.hoseAir);
@@ -543,7 +598,8 @@ class FluidApp {
             ? this.sim.massScale * (this.sim.numParticles / resampleTarget)
             : this.sim.massScale;
         const postEmitN = doResampleInCmd ? resampleTarget : (this.sim.numParticles + hoseEmitCount);
-        const flipZ = this.cam.position()[2] >= 0.5 * (SIM.DOMAIN_MIN_Z + SIM.DOMAIN_MAX_Z);
+        const aspect = this.canvas.width / Math.max(this.canvas.height, 1);
+        const flipZ = this.cam.position(aspect)[2] >= 0.5 * (SIM.DOMAIN_MIN_Z + SIM.DOMAIN_MAX_Z);
         const simFlags = (doStep ? SIM.SIM_FLAG_FUSED_RASTER : 0) | (flipZ ? SIM.SIM_FLAG_FLIP_Z_ORDER : 0);
 
         const uboParams = this._makeSimUboParams(tool, effectiveMs, simFlags);
@@ -605,6 +661,7 @@ class FluidApp {
             this.renderer.recordClearRasterBuffers(enc, profiler);
             this._stepParamsScratch.dt = this.dt;
             this._stepParamsScratch.sorOmega = this.sorOmega;
+            this._stepParamsScratch.mgMode = this.mgMode;
             this._stepParamsScratch.bgRaster = this.renderer.bgRaster;
             this._stepParamsScratch.profiler = profiler;
             this.sim.recordStep(enc, this._stepParamsScratch);
@@ -655,6 +712,17 @@ class FluidApp {
             this.frameIdx++;
         }
 
+        // Active closed-loop hardware grading (skips paused/hidden/interactive drag/hose frames!)
+        if (this.grader) {
+            const skipGrade = this.paused || document.hidden || this.orbitDrag || this.toolDrag ||
+                this.hud.draggingParticles || hoseEmitCount > 0 || pumpActive || this.frameIdx < 20;
+            const gpuMs = (profiler && profiler.enabled) ? profiler.getSummary().totalAvgMs : 0;
+            const nextTier = this.grader.observeFrame(rawFrameMs, { nowMs: nowTs, skip: skipGrade, gpuMs });
+            if (nextTier) {
+                this._applyHardwareTier(nextTier);
+            }
+        }
+
         // FPS & titlebar telemetry update (4 Hz — exact desktop FluidSim.app style)
         this._fpsFrames++;
         const elapsed = nowTs - this._fpsLastTs;
@@ -664,6 +732,7 @@ class FluidApp {
             this._fpsFrames = 0;
             this._fpsLastTs = nowTs;
             this._updateDocumentTitle();
+            if (this.isMobileUI) this._updateMobileDock();
         }
 
         if (this._frameWaiters.length > 0) {
@@ -707,12 +776,132 @@ class FluidApp {
         document.title = `FluidSim WebGPU | ${scenarioLabel(this.scenarioId)} | ${vizLabel(this.vizMode)} | ${fpsStr} | ${formatDesktopParticles(this.sim.numParticles)} | Tool: ${titleToolLabel(this.hud.uiTool, this.hud.hoseAir, inv)} | AirOp: ${this.airOpacity.toFixed(2)} | Coupling: ${this.airCoupling.toFixed(1)}`;
     }
 
+    _bindMobileDock() {
+        const btnHud = document.getElementById('mb-hud');
+        const btnTouch = document.getElementById('mb-touch');
+        const btnScene = document.getElementById('mb-scene');
+        const btnReset = document.getElementById('mb-reset');
+
+        if (btnHud) {
+            btnHud.addEventListener('click', () => {
+                this.hud.showHud = !this.hud.showHud;
+                if (!this.hud.showHud) this.hud.dropdownOpen = false;
+                this._updateMobileDock();
+            });
+        }
+        if (btnTouch) {
+            btnTouch.addEventListener('click', () => {
+                this.touchMode = this.touchMode === 'tool' ? 'orbit' : 'tool';
+                this._updateMobileDock();
+            });
+        }
+        if (btnScene) {
+            btnScene.addEventListener('click', () => {
+                this.scenarioId = (this.scenarioId + 1) % 3;
+                this.resetSimulation();
+                this._updateMobileDock();
+            });
+        }
+        if (btnReset) {
+            btnReset.addEventListener('click', () => {
+                this.resetSimulation();
+            });
+        }
+    }
+
+    _updateMobileDock() {
+        if (!this.isMobileUI) return;
+        const badge = document.getElementById('mobile-grade-badge');
+        const fpsEl = document.getElementById('mobile-fps-badge');
+        const btnHud = document.getElementById('mb-hud');
+        const btnTouch = document.getElementById('mb-touch');
+        const btnScene = document.getElementById('mb-scene');
+
+        if (badge && this.sim) {
+            const pStr = formatDesktopParticles(this.sim.numParticles);
+            const gState = this.grader ? (this.grader.userLocked ? 'USER' : (this.grader.enabled ? 'AUTO' : 'FIXED')) : 'AUTO';
+            const mgTag = this.mgMode.toUpperCase();
+            badge.textContent = `${pStr} · ${gState} · ${mgTag}`;
+        }
+        if (fpsEl) {
+            fpsEl.textContent = this.fps > 0 ? `${Math.round(this.fps)} FPS` : '-- FPS';
+        }
+        if (btnHud) {
+            btnHud.classList.toggle('mb-btn-active', !!this.hud.showHud);
+            btnHud.setAttribute('aria-pressed', this.hud.showHud ? 'true' : 'false');
+        }
+        if (btnTouch) {
+            btnTouch.textContent = this.touchMode === 'tool' ? 'TOUCH: TOOL' : 'TOUCH: ORBIT';
+            btnTouch.classList.toggle('mb-btn-active', this.touchMode === 'tool');
+        }
+        if (btnScene) {
+            btnScene.textContent = this.scenarioId === SIM.SCENARIO_AIR_CANNON
+                ? 'CANNON'
+                : (this.scenarioId === SIM.SCENARIO_PRESSURE_DROP ? 'DROP' : 'DAM');
+        }
+    }
+
     // -------------------------------------------------------------------------
-    // Exact 1:1 Desktop Canvas Pointer, HUD Hit-Test, Wheel & Keyboard Input
+    // Desktop Mouse + Mobile Multi-Touch (1-Finger Tool/Orbit, 2-Finger Pinch/Orbit)
     // -------------------------------------------------------------------------
     _bindInput() {
         const c = this.canvas;
         c.addEventListener('contextmenu', (e) => e.preventDefault());
+
+        const hudCoords = (mx, my) => {
+            const inv = 1.0 / Math.max(this._hudCssScale, 0.25);
+            return [mx * inv, my * inv];
+        };
+
+        const handleHudDown = (hx, hy) => {
+            const hit = hudHitTest(hx, hy, this.hud);
+            if (hit === SIM.HUD_HOVER_DROPDOWN) {
+                this.hud.dropdownOpen = !this.hud.dropdownOpen;
+                return true;
+            }
+            if (hit >= SIM.HUD_HOVER_ITEM_0 && hit <= SIM.HUD_HOVER_ITEM_3) {
+                this.hud.uiTool = hit - SIM.HUD_HOVER_ITEM_0;
+                this.hud.dropdownOpen = false;
+                this._updateDocumentTitle();
+                return true;
+            }
+            if (hit === SIM.HUD_HOVER_STRENGTH) {
+                this.hud.draggingStrength = true;
+                const t = hudSliderNormFromX(hx);
+                this.hud.strength = SIM.TOOL_STRENGTH_MIN + t * (SIM.TOOL_STRENGTH_MAX - SIM.TOOL_STRENGTH_MIN);
+                return true;
+            }
+            if (hit === SIM.HUD_HOVER_RADIUS) {
+                this.hud.draggingRadius = true;
+                const t = hudSliderNormFromX(hx);
+                this.hud.radius = SIM.TOOL_RADIUS_MIN + t * (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN);
+                return true;
+            }
+            if (hit === SIM.HUD_HOVER_INVERT) {
+                this.hud.invertLatched = !this.hud.invertLatched;
+                this._updateDocumentTitle();
+                return true;
+            }
+            if (hit === SIM.HUD_HOVER_MEDIUM) {
+                this.hud.hoseAir = !this.hud.hoseAir;
+                this._updateDocumentTitle();
+                return true;
+            }
+            if (hit === SIM.HUD_HOVER_PARTICLES) {
+                this.hud.draggingParticles = true;
+                const t = hudSliderNormFromX(hx);
+                this.hud.particles = particleCountFromNorm(t, this.sim.maxParticles);
+                this.lastParticleDragMs = performance.now();
+                if (this.grader) this.grader.lockByUser();
+                this._updateMobileDock();
+                return true;
+            }
+            if (this.hud.dropdownOpen) {
+                this.hud.dropdownOpen = false;
+                return true;
+            }
+            return hudInPanel(hx, hy, this.hud);
+        };
 
         c.addEventListener('pointerdown', (e) => {
             const rect = c.getBoundingClientRect();
@@ -722,36 +911,41 @@ class FluidApp {
             this.altHeld = e.altKey;
             try { c.setPointerCapture(e.pointerId); } catch {}
 
+            if (e.pointerType === 'touch') {
+                this._activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                if (this._activePointers.size >= 2) {
+                    // 2-finger gesture ALWAYS performs Pinch-to-Zoom + 2-finger Orbit
+                    this.toolDrag = false;
+                    this.orbitDrag = false;
+                    this.hud.draggingStrength = false;
+                    this.hud.draggingRadius = false;
+                    this.hud.draggingParticles = false;
+                    const pts = Array.from(this._activePointers.values());
+                    this._pinchPrevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+                    this._pinchPrevMidX = 0.5 * (pts[0].x + pts[1].x);
+                    this._pinchPrevMidY = 0.5 * (pts[0].y + pts[1].y);
+                    return;
+                }
+                const [hx, hy] = hudCoords(this.mouseX, this.mouseY);
+                if (!handleHudDown(hx, hy)) {
+                    if (this.touchMode === 'tool') {
+                        this.toolDrag = true;
+                        this.toolJustStarted = true;
+                    } else {
+                        this.orbitDrag = true;
+                        this.prevOrbitX = e.clientX;
+                        this.prevOrbitY = e.clientY;
+                    }
+                }
+                this.hud.hoverId = hudHitTest(hx, hy, this.hud);
+                this._updateCursorStyle();
+                return;
+            }
+
+            // Desktop mouse pointer (100% unchanged!)
+            const [hx, hy] = hudCoords(this.mouseX, this.mouseY);
             if (e.button === 0 && !e.shiftKey) {
-                const hit = hudHitTest(this.mouseX, this.mouseY, this.hud);
-                if (hit === SIM.HUD_HOVER_DROPDOWN) {
-                    this.hud.dropdownOpen = !this.hud.dropdownOpen;
-                } else if (hit >= SIM.HUD_HOVER_ITEM_0 && hit <= SIM.HUD_HOVER_ITEM_3) {
-                    this.hud.uiTool = hit - SIM.HUD_HOVER_ITEM_0;
-                    this.hud.dropdownOpen = false;
-                    this._updateDocumentTitle();
-                } else if (hit === SIM.HUD_HOVER_STRENGTH) {
-                    this.hud.draggingStrength = true;
-                    const t = hudSliderNormFromX(this.mouseX);
-                    this.hud.strength = SIM.TOOL_STRENGTH_MIN + t * (SIM.TOOL_STRENGTH_MAX - SIM.TOOL_STRENGTH_MIN);
-                } else if (hit === SIM.HUD_HOVER_RADIUS) {
-                    this.hud.draggingRadius = true;
-                    const t = hudSliderNormFromX(this.mouseX);
-                    this.hud.radius = SIM.TOOL_RADIUS_MIN + t * (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN);
-                } else if (hit === SIM.HUD_HOVER_INVERT) {
-                    this.hud.invertLatched = !this.hud.invertLatched;
-                    this._updateDocumentTitle();
-                } else if (hit === SIM.HUD_HOVER_MEDIUM) {
-                    this.hud.hoseAir = !this.hud.hoseAir;
-                    this._updateDocumentTitle();
-                } else if (hit === SIM.HUD_HOVER_PARTICLES) {
-                    this.hud.draggingParticles = true;
-                    const t = hudSliderNormFromX(this.mouseX);
-                    this.hud.particles = particleCountFromNorm(t, this.sim.maxParticles);
-                    this.lastParticleDragMs = performance.now();
-                } else if (this.hud.dropdownOpen) {
-                    this.hud.dropdownOpen = false;
-                } else if (!hudInPanel(this.mouseX, this.mouseY, this.hud)) {
+                if (!handleHudDown(hx, hy)) {
                     this.orbitDrag = true;
                     this.prevOrbitX = e.clientX;
                     this.prevOrbitY = e.clientY;
@@ -761,7 +955,7 @@ class FluidApp {
                 this.toolDrag = true;
                 this.toolJustStarted = true;
             }
-            this.hud.hoverId = hudHitTest(this.mouseX, this.mouseY, this.hud);
+            this.hud.hoverId = hudHitTest(hx, hy, this.hud);
             this._updateCursorStyle();
         });
 
@@ -772,16 +966,40 @@ class FluidApp {
             this.shiftHeld = e.shiftKey;
             this.altHeld = e.altKey;
 
+            if (e.pointerType === 'touch' && this._activePointers.has(e.pointerId)) {
+                this._activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                if (this._activePointers.size >= 2) {
+                    const pts = Array.from(this._activePointers.values());
+                    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+                    const midX = 0.5 * (pts[0].x + pts[1].x);
+                    const midY = 0.5 * (pts[0].y + pts[1].y);
+                    if (this._pinchPrevDist > 10 && dist > 10) {
+                        const ratio = this._pinchPrevDist / dist;
+                        this.cam.distance = clamp(this.cam.distance * ratio, 3.0, 24.0);
+                    }
+                    const dx = midX - this._pinchPrevMidX;
+                    const dy = midY - this._pinchPrevMidY;
+                    this.cam.yawDeg -= dx * 0.32;
+                    this.cam.pitchDeg = clamp(this.cam.pitchDeg + dy * 0.32, -80.0, 80.0);
+                    this._pinchPrevDist = dist;
+                    this._pinchPrevMidX = midX;
+                    this._pinchPrevMidY = midY;
+                    return;
+                }
+            }
+
+            const [hx, hy] = hudCoords(this.mouseX, this.mouseY);
             if (this.hud.draggingStrength) {
-                const t = hudSliderNormFromX(this.mouseX);
+                const t = hudSliderNormFromX(hx);
                 this.hud.strength = SIM.TOOL_STRENGTH_MIN + t * (SIM.TOOL_STRENGTH_MAX - SIM.TOOL_STRENGTH_MIN);
             } else if (this.hud.draggingRadius) {
-                const t = hudSliderNormFromX(this.mouseX);
+                const t = hudSliderNormFromX(hx);
                 this.hud.radius = SIM.TOOL_RADIUS_MIN + t * (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN);
             } else if (this.hud.draggingParticles) {
-                const t = hudSliderNormFromX(this.mouseX);
+                const t = hudSliderNormFromX(hx);
                 this.hud.particles = particleCountFromNorm(t, this.sim.maxParticles);
                 this.lastParticleDragMs = performance.now();
+                if (this.grader) this.grader.lockByUser();
             } else if (this.orbitDrag) {
                 const dx = e.clientX - this.prevOrbitX;
                 const dy = e.clientY - this.prevOrbitY;
@@ -790,11 +1008,21 @@ class FluidApp {
                 this.cam.yawDeg -= dx * 0.35;
                 this.cam.pitchDeg = clamp(this.cam.pitchDeg + dy * 0.35, -80.0, 80.0);
             }
-            this.hud.hoverId = hudHitTest(this.mouseX, this.mouseY, this.hud);
+            this.hud.hoverId = hudHitTest(hx, hy, this.hud);
             this._updateCursorStyle();
         });
 
-        const endPointer = () => {
+        const endPointer = (e) => {
+            if (e && e.pointerType === 'touch') {
+                this._activePointers.delete(e.pointerId);
+                if (this._activePointers.size >= 2) {
+                    const pts = Array.from(this._activePointers.values());
+                    this._pinchPrevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+                    this._pinchPrevMidX = 0.5 * (pts[0].x + pts[1].x);
+                    this._pinchPrevMidY = 0.5 * (pts[0].y + pts[1].y);
+                    return;
+                }
+            }
             this.orbitDrag = false;
             this.toolDrag = false;
             this.hud.draggingStrength = false;
@@ -957,6 +1185,12 @@ class FluidApp {
                     width: this.canvas.width,
                     height: this.canvas.height,
                     dpr: window.devicePixelRatio || 1,
+                    dprCap: this.dprCap,
+                    mgMode: this.mgMode,
+                    sortEvery: this.sortEvery,
+                    deviceClass: this.grader ? this.grader.profile.deviceClass : 'desktop',
+                    isMobileUI: this.isMobileUI,
+                    touchMode: this.touchMode,
                     adapterInfo: this.gpu.adapterInfo,
                     gpuFeatures: {
                         timestampQuery: this.gpu.hasTimestampQuery,
@@ -967,6 +1201,25 @@ class FluidApp {
                     startupTimings: this.startupTimings,
                     webgpuErrors: [...(window.__webgpuErrors || [])],
                 };
+            },
+            getHardwareGrade: () => (this.grader ? this.grader.getState() : null),
+            setAutoGrade: (on) => {
+                if (this.grader) {
+                    this.grader.setEnabled(!!on);
+                    this._updateMobileDock();
+                }
+            },
+            simulateFrameTime: (ms, steps = 36) => {
+                if (!this.grader) return null;
+                const res = this.grader.simulateFrameTime(ms, steps);
+                if (res.transitioned) {
+                    this._applyHardwareTier(res.tier);
+                }
+                return res;
+            },
+            setTouchMode: (m) => {
+                this.touchMode = m === 'orbit' ? 'orbit' : 'tool';
+                this._updateMobileDock();
             },
             getPassTimings: () => (this.gpu.profiler ? this.gpu.profiler.getSummary() : { supported: false, enabled: false }),
             setProfiling: (on, reset = true) => {
@@ -1003,6 +1256,8 @@ class FluidApp {
             setParticles: (n) => {
                 this.hud.particles = clamp(n | 0, SIM.PARTICLES_MIN, this.sim.maxParticles);
                 this.hud.draggingParticles = false;
+                if (this.grader) this.grader.lockByUser();
+                this._updateMobileDock();
             },
             setPaused: (p) => {
                 this.paused = !!p;
