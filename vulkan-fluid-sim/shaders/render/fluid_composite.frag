@@ -229,34 +229,37 @@ vec3 shadeFloor(vec3 p, vec3 rd, uint viz_mode) {
     base += vec3(0.034, 0.068, 0.112) * maj_line * 0.58 * grid_fade;
 
     if (p.x >= -1.2 && p.x <= 7.2 && p.z >= -1.2 && p.z <= 5.2) {
-        bool in_tank_xz = (p.x >= DOMAIN_MIN.x - 0.08 && p.x <= DOMAIN_MAX.x + 0.08 &&
-                           p.z >= DOMAIN_MIN.z - 0.08 && p.z <= DOMAIN_MAX.z + 0.08);
-        float fluid_occ = 0.0;
-        float caust_acc = 0.0;
+        // v11.7 Strict interior tank footprint mask: zero cyan caustic or air-glow bleed outside glass walls!
+        vec2  edge_d      = min(p.xz - DOMAIN_MIN.xz, DOMAIN_MAX.xz - p.xz);
+        float inside_tank = smoothstep(0.005, 0.045, min(edge_d.x, edge_d.y));
+        float fluid_occ   = 0.0;
+        float caust_acc   = 0.0;
         for (int i = 1; i <= 4; ++i) {
             vec3 sp = p + SUN_DIR * (float(i) * 0.52);
             if (all(greaterThanEqual(sp, DOMAIN_MIN)) && all(lessThanEqual(sp, DOMAIN_MAX))) {
                 vec3 uvw = (sp - DOMAIN_MIN) / (DOMAIN_MAX - DOMAIN_MIN);
                 float phi = texture(tex_aux_vol, uvw).r;
                 fluid_occ += phi * 0.36;
-                float iface = phi * (1.0 - phi) * 4.0;
-                float wave = sin(sp.x * 11.0 + ren.domain_max.w * 4.0) *
-                             cos(sp.z * 11.0 - ren.domain_max.w * 3.2);
-                caust_acc += iface * (0.5 + 0.5 * wave);
+                if (inside_tank > 0.0) {
+                    float iface = phi * (1.0 - phi) * 4.0;
+                    float wave = sin(sp.x * 11.0 + ren.domain_max.w * 4.0) *
+                                 cos(sp.z * 11.0 - ren.domain_max.w * 3.2);
+                    caust_acc += iface * (0.5 + 0.5 * wave);
+                }
             }
         }
         base *= mix(0.38, 1.0, exp(-fluid_occ * 1.1));
 
-        if (in_tank_xz && viz_mode != VIZ_AIR_VOLUME && caust_acc > 0.01) {
+        if (inside_tank > 0.0 && viz_mode != VIZ_AIR_VOLUME && caust_acc > 0.01) {
             float n_c = noise3(vec3(p.xz * 4.5, ren.domain_max.w * 1.4));
             float caust = clamp(caust_acc * 0.65, 0.0, 1.0) * pow(n_c, 1.5);
-            base += vec3(0.05, 0.38, 0.56) * caust * 0.90;
+            base += vec3(0.05, 0.38, 0.56) * caust * 0.90 * inside_tank;
         }
 
-        if (in_tank_xz && viz_mode != VIZ_FLUID_ONLY) {
+        if (inside_tank > 0.0 && viz_mode != VIZ_FLUID_ONLY) {
             vec3 uvw_low = clamp((vec3(p.x, 0.35, p.z) - DOMAIN_MIN) / (DOMAIN_MAX - DOMAIN_MIN), 0.0, 1.0);
             float dp_low = texture(tex_air_vol, uvw_low).r / max(ren.render_params.x, 0.25);
-            base += airPressureColor(dp_low) * smoothstep(0.10, 0.85, abs(dp_low)) * 0.075;
+            base += airPressureColor(dp_low) * smoothstep(0.10, 0.85, abs(dp_low)) * 0.075 * inside_tank;
         }
     }
 
@@ -309,11 +312,11 @@ vec3 reconstructViewPos(vec2 uv, float lin_depth) {
                 -lin_depth);
 }
 
-vec3 computeFluidNormalView(vec2 uv, vec2 texel, float center_rel_d, float ref_depth, vec3 center_vpos, vec3 view_ray) {
-    float d_l = texture(tex_fluid_smooth, uv - vec2(texel.x, 0.0)).r;
-    float d_r = texture(tex_fluid_smooth, uv + vec2(texel.x, 0.0)).r;
-    float d_u = texture(tex_fluid_smooth, uv - vec2(0.0, texel.y)).r;
-    float d_d = texture(tex_fluid_smooth, uv + vec2(0.0, texel.y)).r;
+vec3 computeFluidNormalView(ivec2 pix, ivec2 max_pix, vec2 uv, vec2 texel, float center_rel_d, float ref_depth, vec3 center_vpos, vec3 view_ray) {
+    float d_l = texelFetch(tex_fluid_smooth, clamp(pix - ivec2(1, 0), ivec2(0), max_pix), 0).r;
+    float d_r = texelFetch(tex_fluid_smooth, clamp(pix + ivec2(1, 0), ivec2(0), max_pix), 0).r;
+    float d_u = texelFetch(tex_fluid_smooth, clamp(pix - ivec2(0, 1), ivec2(0), max_pix), 0).r;
+    float d_d = texelFetch(tex_fluid_smooth, clamp(pix + ivec2(0, 1), ivec2(0), max_pix), 0).r;
 
     float max_jump = 0.20;
     bool use_r = isFluidDepth(d_r) && abs(d_r - center_rel_d) < max_jump;
@@ -1905,9 +1908,11 @@ void main() {
         hit_nozzle = intersectNozzle(ray_orig, ray_dir, t_nozzle, n_nozzle, nozzle_ring);
     }
 
-    // 1. Sample smoothed fluid buffer FIRST so opaque bulk fluid skips redundant background trace!
-    vec4 fluid_smooth = texture(tex_fluid_smooth, v_uv);
-    bool has_fluid = isFluidDepth(fluid_smooth.r);
+    // 1. Sample smoothed fluid buffer via exact texelFetch (strictly clipped to glass tank box!)
+    ivec2 max_pix = ivec2(max(W - 1, 0), max(H - 1, 0));
+    ivec2 pix     = clamp(ivec2(gl_FragCoord.xy), ivec2(0), max_pix);
+    vec4 fluid_smooth = hit_box ? texelFetch(tex_fluid_smooth, pix, 0) : vec4(1.0e4, 0.0, 0.0, 0.0);
+    bool has_fluid = hit_box && isFluidDepth(fluid_smooth.r);
     float t_fluid = 1e5;
     vec3 fluid_world_pos = vec3(0.0);
     vec3 fluid_N_world   = vec3(0.0, 1.0, 0.0);
@@ -1921,10 +1926,15 @@ void main() {
                          ndc.y * ren.inv_proj[1][1] * lin_d,
                          -lin_d);
         t_fluid = length(vpos);
-        fluid_world_pos = ray_orig + ray_dir * t_fluid;
-        if (t_fluid < t_floor_fast + 0.05 || viz_mode == VIZ_AIR_VOLUME) {
-            vec3 N_view = computeFluidNormalView(v_uv, texel, fluid_smooth.r, ref_depth, vpos, view_ray);
-            fluid_N_world = normalize((ren.inv_view * vec4(N_view, 0.0)).xyz);
+        if (t_fluid < max(box_t.x - 0.04, 0.0) || t_fluid > box_t.y + 0.04) {
+            has_fluid = false;
+            t_fluid = 1e5;
+        } else {
+            fluid_world_pos = ray_orig + ray_dir * t_fluid;
+            if (t_fluid < t_floor_fast + 0.05 || viz_mode == VIZ_AIR_VOLUME) {
+                vec3 N_view = computeFluidNormalView(pix, max_pix, v_uv, texel, fluid_smooth.r, ref_depth, vpos, view_ray);
+                fluid_N_world = normalize((ren.inv_view * vec4(N_view, 0.0)).xyz);
+            }
         }
     }
 
@@ -1960,7 +1970,6 @@ void main() {
                 fluid_smooth, fluid_thick, color, viz_mode
             );
         } else if (viz_mode == VIZ_PRESSURE_PARTICLES) {
-            ivec2 pix = clamp(ivec2(gl_FragCoord.xy), ivec2(0), ivec2(W - 1, H - 1));
             uint raw_u = raster_vis[uint(pix.y * W + pix.x)];
             vec4 fluid_raw = unpackRasterVis(raw_u, ren.depth_bounds);
             bool has_raw = (raw_u != RASTER_EMPTY_U32);
