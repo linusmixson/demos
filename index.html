@@ -84,22 +84,61 @@
           </div>
         </a>
 
-        <a href="https://github.com/linusmixson/demos/tree/main/vulkan-fluid-sim" class="qca-panel qca-card-link group block p-5 no-underline flex flex-wrap items-center justify-between gap-4">
+        <a href="./web-fluid-sim/" class="qca-panel qca-card-link group block p-6 no-underline flex flex-col md:flex-row items-stretch justify-between gap-6">
+          <div class="md:w-[42%] shrink-0 h-40 md:h-auto rounded-xl border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-center overflow-hidden px-4">
+            <svg viewBox="0 0 340 120" class="w-full h-full max-w-[320px]" fill="none" aria-hidden="true">
+              <rect x="26" y="14" width="288" height="92" rx="8" stroke="var(--card-border)" stroke-width="1.4" />
+              <line x1="210" y1="14" x2="210" y2="66" stroke="var(--muted-foreground)" stroke-width="2" stroke-opacity="0.55" />
+              <path d="M 27 72 C 74 52, 118 88, 174 68 C 224 50, 266 78, 313 64 L 313 105 L 27 105 Z" fill="var(--primary)" fill-opacity="0.18" />
+              <path d="M 27 72 C 74 52, 118 88, 174 68 C 224 50, 266 78, 313 64" stroke="var(--primary)" stroke-width="2" stroke-opacity="0.88" />
+              <path d="M 27 84 C 82 68, 134 98, 192 80 C 242 66, 278 88, 313 78" stroke="var(--primary)" stroke-width="1.2" stroke-opacity="0.45" />
+              <circle cx="262" cy="40" r="18" stroke="var(--accent)" stroke-width="1.5" stroke-opacity="0.78" stroke-dasharray="4 3" />
+              <circle cx="262" cy="40" r="10" fill="var(--accent)" fill-opacity="0.22" stroke="var(--accent)" stroke-width="1.4" />
+              <path d="M 164 14 C 156 36, 130 42, 118 54" stroke="var(--muted-foreground)" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.72" />
+              <circle cx="116" cy="57" r="4.5" fill="var(--accent)" />
+            </svg>
+          </div>
+          <div class="flex-1 flex flex-col justify-between gap-4">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between gap-2 text-xs font-mono text-[var(--muted-foreground)]">
+                <span>02 · WEBGPU FLUID + AIR LAB</span>
+                <span>25 WGSL Shaders · 0.5M&ndash;64M Particles</span>
+              </div>
+              <h2 class="text-lg font-medium tracking-tight text-[var(--foreground)]">
+                WebGPU 8M+ Coupled Fluid &amp; Air Pressure Simulator
+              </h2>
+              <p class="text-xs leading-relaxed text-[var(--muted-foreground)]">
+                100% pure-WebGPU 3D FLIP/PIC water &amp; compressible air pressure simulation in the browser with zero extensions:
+                4-level geometric multigrid W-cycle, volumetric air pressure raymarching, live zero-reset GPU particle scaling,
+                and interactive 3D tools including the physical Aperture Hose (Water Pour/Pump &amp; Air Blow/Suck).
+              </p>
+            </div>
+            <div class="pt-3 border-t border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs text-[var(--muted-foreground)]">Dam · Air Cannon · Pressure Drop · Zero-Extension WGSL</span>
+              <span class="qca-cta shrink-0">Launch WebGPU Sim &rarr;</span>
+            </div>
+          </div>
+        </a>
+
+        <div class="qca-panel p-5 flex flex-wrap items-center justify-between gap-4">
           <div class="space-y-1 min-w-0 flex-1">
             <div class="flex items-center gap-2 text-xs font-mono text-[var(--muted-foreground)]">
-              <span>02 · NATIVE VULKAN DEMO</span>
+              <span>03 · NATIVE VULKAN APP</span>
               <span>&middot;</span>
-              <span>macOS / Apple Silicon · 25 SPIR-V Shaders</span>
+              <span>macOS Apple Silicon · Signed &amp; Apple-Notarized · 25 SPIR-V Shaders</span>
             </div>
             <h2 class="text-base font-medium tracking-tight text-[var(--foreground)]">
               Vulkan 8M&ndash;500M Coupled Fluid + Air Pressure Simulation
             </h2>
             <p class="text-xs leading-relaxed text-[var(--muted-foreground)]">
-              Pure-GPU FLIP/PIC fluid &amp; compressible air pressure simulation with 4-level geometric multigrid, volumetric air raymarching, live 0.5M&ndash;500M particle resampling, and interactive 3D fluid/air tools.
+              Native MoltenVK / Vulkan 1.3 edition scaling up to 500M particles (~170 FPS at 8M on Apple M5 Pro) with standalone signed &amp; notarized macOS <code>FluidSim.app</code> installer.
             </p>
           </div>
-          <span class="qca-icon-btn px-3 shrink-0">View Source &rarr;</span>
-        </a>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <a href="https://github.com/linusmixson/demos/releases/tag/vulkan-fluid-sim-v1.0" class="qca-cta no-underline">Download macOS DMG &rarr;</a>
+            <a href="https://github.com/linusmixson/demos/tree/main/vulkan-fluid-sim" class="qca-icon-btn px-3 no-underline">View Source</a>
+          </div>
+        </div>
       </main>
 
       <footer class="pt-4 border-t border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--muted-foreground)]">
