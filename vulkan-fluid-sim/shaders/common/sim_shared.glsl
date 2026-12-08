@@ -1,0 +1,321 @@
+// =============================================================================
+// Shared GPU/CPU ABI v3 (Hardware-Roofline 100+ FPS Pure-Vulkan Edition)
+// 8,000,000-Particle Coupled Fluid + Air Pressure Simulation
+// Must stay 100% layout-identical to include/sim_shared.h
+// Include via: #include "sim_shared.glsl"
+// =============================================================================
+
+#ifndef SIM_SHARED_GLSL
+#define SIM_SHARED_GLSL
+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// 3D Eulerian Grid & World Domain (exact cubic voxels: dx = dy = dz = 0.03125)
+const uint GRID_X = 192u;
+const uint GRID_Y = 128u;
+const uint GRID_Z = 128u;
+const uint GRID_CELLS = 3145728u; // 192 * 128 * 128
+
+// Downsampled 3D render volume dimensions (8x smaller, SLC-resident)
+const uint  VOL_X = 96u;
+const uint  VOL_Y = 64u;
+const uint  VOL_Z = 64u;
+const ivec3 VOL_DIM = ivec3(96, 64, 64);
+
+// 4-Level Geometric Multigrid dimensions & packed coarse offsets
+const ivec3 MG_DIM_L0 = ivec3(192, 128, 128);
+const ivec3 MG_DIM_L1 = ivec3(96,  64,  64);
+const ivec3 MG_DIM_L2 = ivec3(48,  32,  32);
+const ivec3 MG_DIM_L3 = ivec3(24,  16,  16);
+
+const uint MG_OFF_L1 = 0u;
+const uint MG_OFF_L2 = 393216u;
+const uint MG_OFF_L3 = 442368u;
+const uint MG_COARSE_CELLS = 448512u;
+
+const ivec3 GRID_DIM = ivec3(192, 128, 128);
+const vec3  DOMAIN_MIN = vec3(0.0, 0.0, 0.0);
+const vec3  DOMAIN_MAX = vec3(6.0, 4.0, 4.0);
+const float CELL_SIZE = 0.03125;
+const float INV_CELL_SIZE = 32.0;
+
+// Workgroup sizes
+const uint WG_PARTICLE_X = 256u;
+const uint WG_GRID_X = 8u;
+const uint WG_GRID_Y = 8u;
+const uint WG_GRID_Z = 4u;
+const uint WG_IMAGE_X = 16u;
+const uint WG_IMAGE_Y = 16u;
+
+// Scenario IDs
+const uint SCENARIO_DAM_CHAMBER   = 0u;
+const uint SCENARIO_AIR_CANNON    = 1u;
+const uint SCENARIO_PRESSURE_DROP = 2u;
+
+// Visualization modes
+const uint VIZ_COMBINED           = 0u;
+const uint VIZ_FLUID_ONLY         = 1u;
+const uint VIZ_AIR_VOLUME         = 2u;
+const uint VIZ_PRESSURE_PARTICLES = 3u;
+
+// v3.2 Interactive 3D Tool Modes
+const uint TOOL_STIR   = 0u; // Spherical velocity-coupling wave paddle
+const uint TOOL_AIRJET = 1u; // Aimed pneumatic jet along mouse ray
+const uint TOOL_VORTEX = 2u; // Swirling whirlpool + low-pressure core
+const uint TOOL_BLAST  = 3u; // Radial pressure shockwave (or suction when invert=1)
+
+// SimUBO.flags bitmask
+const uint SIM_FLAG_STATS        = 1u << 0u; // Reset stats & run fused pass-0 particle stats in g2p_advect
+const uint SIM_FLAG_FUSED_RASTER = 1u << 1u; // Fuse particle rasterization inside g2p_advect
+const uint SIM_FLAG_FLIP_Z_ORDER = 1u << 2u; // Traverse particles front-to-back for early-Z rejection
+
+// Cell types stored in grid_mac_old.w
+const float CELL_AIR   = 0.0;
+const float CELL_FLUID = 1.0;
+const float CELL_SOLID = 2.0;
+
+// Stats fixed-point scales (match include/sim_shared.h)
+const float STATS_SPEED_SCALE    = 10000.0;
+const float STATS_SUM_SCALE      = 1000.0;
+const float STATS_KE_SCALE       = 100.0;
+const float STATS_PRESSURE_SCALE = 1000.0;
+
+// Scenario 0: dam_chamber geometry (water flush with floor & walls)
+const vec3 DAM_BAFFLE_MIN = vec3(3.65,  1.15,  0.0);
+const vec3 DAM_BAFFLE_MAX = vec3(3.85,  4.00,  4.0);
+const vec3 DAM_WATER_MIN  = vec3(0.036, 0.036, 0.036);
+const vec3 DAM_WATER_MAX  = vec3(2.25,  3.45,  3.964);
+
+// Scenario 1: air_cannon geometry
+const vec3  CANNON_POOL_MIN      = vec3(0.036, 0.036, 0.036);
+const vec3  CANNON_POOL_MAX      = vec3(5.964, 1.55,  3.964);
+const vec3  CANNON_NOZZLE_POS    = vec3(2.35,  3.55,  2.00);
+const vec3  CANNON_NOZZLE_DIR    = vec3(0.3192252, -0.9476789, 0.0);
+const float CANNON_NOZZLE_RADIUS = 0.38;
+
+// Scenario 2: pressure_drop geometry
+const vec3  DROP_POOL_MIN      = vec3(0.036, 0.036, 0.036);
+const vec3  DROP_POOL_MAX      = vec3(5.964, 2.15,  3.964);
+const vec3  DROP_CAVITY_CENTER = vec3(3.00,  0.95,  2.00);
+const float DROP_CAVITY_RADIUS = 0.62;
+
+// Grid indexing helpers
+uint gridIdx(ivec3 c) {
+    return uint(c.x) + GRID_X * (uint(c.y) + GRID_Y * uint(c.z));
+}
+
+ivec3 mgDim(int level) {
+    if (level == 0) return MG_DIM_L0;
+    if (level == 1) return MG_DIM_L1;
+    if (level == 2) return MG_DIM_L2;
+    return MG_DIM_L3;
+}
+
+uint mgOffset(int level) {
+    if (level == 1) return MG_OFF_L1;
+    if (level == 2) return MG_OFF_L2;
+    return MG_OFF_L3;
+}
+
+uint mgIdx(int level, ivec3 c) {
+    ivec3 d = mgDim(level);
+    return mgOffset(level) + uint(c.x) + uint(d.x) * (uint(c.y) + uint(d.y) * uint(c.z));
+}
+
+bool inGrid(ivec3 c) {
+    return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, GRID_DIM));
+}
+
+vec3 cellCenter(ivec3 c) {
+    return DOMAIN_MIN + (vec3(c) + 0.5) * CELL_SIZE;
+}
+
+bool isScenarioSolid(vec3 p, uint scenario_id) {
+    if (scenario_id == SCENARIO_DAM_CHAMBER) {
+        return all(greaterThanEqual(p, DAM_BAFFLE_MIN)) &&
+               all(lessThanEqual(p, DAM_BAFFLE_MAX));
+    }
+    return false;
+}
+
+bool isBoundaryCell(ivec3 c) {
+    return c.x <= 0 || c.x >= int(GRID_X) - 1 ||
+           c.y <= 0 || c.y >= int(GRID_Y) - 1 ||
+           c.z <= 0 || c.z >= int(GRID_Z) - 1;
+}
+
+// =============================================================================
+// 32-bit Compute Rasterizer Visibility Packing (100% shared across sim & render)
+// Layout: [31:16] depth_u16 (0..65534, 65535=empty)
+//         [15:10] speed_u6  (0..63  -> [0, 12] m/s)
+//         [9:5]   foam_u5   (0..31  -> [0, 1])
+//         [4:0]   press_u5  (0..31  -> [-8, +23] kPa)
+// =============================================================================
+const uint  RASTER_EMPTY_U32   = 0xFFFFFFFFu;
+const float RASTER_SPEED_MAX   = 12.0;
+const float RASTER_PRESS_MIN   = -8.0;
+const float RASTER_PRESS_SPAN  = 31.0;
+const float RASTER_THICK_SCALE = 1024.0;
+
+uint packRasterVis(float linear_depth, float speed, float foam, float local_p, vec4 depth_bounds) {
+    float dn = clamp((linear_depth - depth_bounds.x) * depth_bounds.z, 0.0, 1.0);
+    uint d16 = uint(round(dn * 65534.0));
+    uint s6  = uint(round(clamp(speed / RASTER_SPEED_MAX, 0.0, 1.0) * 63.0));
+    uint f5  = uint(round(clamp(foam, 0.0, 1.0) * 31.0));
+    uint p5  = uint(round(clamp((local_p - RASTER_PRESS_MIN) / RASTER_PRESS_SPAN, 0.0, 1.0) * 31.0));
+    return (d16 << 16u) | (s6 << 10u) | (f5 << 5u) | p5;
+}
+
+vec4 unpackRasterVis(uint packed, vec4 depth_bounds) {
+    if (packed == RASTER_EMPTY_U32) {
+        return vec4(1.0e4, 0.0, 0.0, 0.0);
+    }
+    uint d16 = packed >> 16u;
+    uint s6  = (packed >> 10u) & 63u;
+    uint f5  = (packed >> 5u) & 31u;
+    uint p5  = packed & 31u;
+    float linear_depth = depth_bounds.x + (float(d16) / 65534.0) * (depth_bounds.y - depth_bounds.x);
+    float rel_depth    = linear_depth - depth_bounds.w;
+    float speed        = (float(s6) / 63.0) * RASTER_SPEED_MAX;
+    float foam         = float(f5) / 31.0;
+    float local_p      = RASTER_PRESS_MIN + (float(p5) / 31.0) * RASTER_PRESS_SPAN;
+    return vec4(rel_depth, speed, foam, local_p);
+}
+
+// =============================================================================
+// Descriptor Set 0: Simulation Buffers (std140/std430, FP16 vel + FP16 grid)
+// Define USE_SIM_SET0 before including this file to declare Set 0 bindings.
+// =============================================================================
+
+struct SimStatsData {
+    uint active_particles;
+    uint nan_count;
+    uint inf_count;
+    uint oob_count;
+
+    int  min_speed_fp;
+    int  max_speed_fp;
+    uint speed_sum_lo;
+    uint speed_sum_hi;
+
+    uint ke_sum_lo;
+    uint ke_sum_hi;
+    uint com_x_lo;
+    uint com_x_hi;
+
+    uint com_y_lo;
+    uint com_y_hi;
+    uint com_z_lo;
+    uint com_z_hi;
+
+    uint air_cell_count;
+    uint fluid_cell_count;
+    int  min_air_pressure_fp;
+    int  max_air_pressure_fp;
+
+    uint air_p_pos_lo;
+    uint air_p_pos_hi;
+    uint air_p_neg_lo;
+    uint air_p_neg_hi;
+
+    uint air_p_abs_lo;
+    uint air_p_abs_hi;
+    int  max_air_speed_fp;
+    int  max_air_compression_fp;
+
+    uint air_ke_lo;
+    uint air_ke_hi;
+    uint pad0;
+    uint pad1;
+};
+
+#ifdef USE_SIM_SET0
+layout(std140, set = 0, binding = 0) uniform SimUBO {
+    uint  num_particles;
+    uint  frame_idx;
+    uint  scenario_id;
+    uint  flags; // SIM_FLAG_STATS | SIM_FLAG_FUSED_RASTER | SIM_FLAG_FLIP_Z_ORDER
+
+    float dt;
+    float sim_time;
+    float air_coupling_strength;
+    float gravity;
+
+    vec4  blast_pos_strength; // xyz = world pos, w = blast strength (>0 active)
+    vec4  blast_dir_radius;   // xyz = unit dir, w = blast radius
+
+    // v3.2 Interactive 3D fluid & air tool
+    vec4  tool_pos_radius;    // xyz = 3D world pos inside tank, w = brush radius (default 0.55m)
+    vec4  tool_vel_strength;  // xyz = 3D drag vel (Stir) or ray dir (AirJet), w = strength (>0 active)
+    uvec4 tool_params;        // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
+} sim;
+
+// Particle SoA buffers:
+// pos_aux (FP32, 128 MB): xyz = world pos, w = foam [0..1]
+// vel_aux (FP16,  64 MB): xyz = velocity,  w = local pressure (delta_p kPa)
+layout(std430, set = 0, binding = 1)  buffer PosAuxBuf          { vec4    pos_aux[]; };
+layout(std430, set = 0, binding = 2)  buffer VelAuxBuf          { f16vec4 vel_aux[]; };
+// P2G fixed-point accumulator: 4 ints per cell [mass, px, py, pz]
+layout(std430, set = 0, binding = 3)  buffer P2GAccumBuf        { int     p2g_accum[]; };
+// Fluid grid velocity/dv + volume fraction (FP16): (vel_or_dv.xyz, phi)
+layout(std430, set = 0, binding = 4)  buffer GridFluidVelBuf    { f16vec4 grid_fluid_vel[]; };
+// Air grid ping-pong (FP16): (air_vx, air_vy, air_vz, delta_p)
+layout(std430, set = 0, binding = 5)  buffer GridAirPrevBuf     { f16vec4 grid_air_prev[]; };
+layout(std430, set = 0, binding = 6)  buffer GridAirCurrBuf     { f16vec4 grid_air_curr[]; };
+// MAC / coupled velocity & classification (FP16)
+layout(std430, set = 0, binding = 7)  buffer GridMacOldBuf      { f16vec4 grid_mac_old[]; };
+layout(std430, set = 0, binding = 8)  buffer GridMacNewBuf      { f16vec4 grid_mac_new[]; };
+// Pressure field L0 (FP32)
+layout(std430, set = 0, binding = 9)  buffer GridPressureBuf    { float   grid_pressure[]; };
+// Pressure RHS & inv_rho L0 (FP16): (rhs, inv_rho)
+layout(std430, set = 0, binding = 10) buffer GridPressureRhsBuf { f16vec2 grid_pressure_rhs[]; };
+// GPU-reduced telemetry buffer
+layout(std430, set = 0, binding = 11) buffer SimStatsBuf        { SimStatsData stats; };
+// 4-Level Geometric Multigrid coarse levels L1/L2/L3
+layout(std430, set = 0, binding = 12) buffer MgPCoarseBuf       { float   mg_p_coarse[]; };
+layout(std430, set = 0, binding = 13) buffer MgRhsCoarseBuf     { f16vec2 mg_rhs_coarse[]; };
+#endif
+
+#ifdef USE_SIM_PUSH
+layout(push_constant) uniform SimPush {
+    int   pass_param; // mg_smooth: level(0..3); mg_restrict: coarse_level(1..3); mg_prolong: fine_level(0..2); stats: 0/1
+    int   iter_idx;   // mg_smooth: num_sweeps in LDS
+    float sor_omega;  // mg_smooth: RB-SOR relaxation omega
+    float param_f;    // auxiliary float
+} pc;
+#endif
+
+// =============================================================================
+// Descriptor Set 1: Render UBO & Shared Compute Rasterizer Set 1
+// =============================================================================
+
+#if defined(USE_RENDER_UBO) || defined(USE_RASTER_SET1)
+layout(std140, set = 1, binding = 0) uniform RenderUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 inv_view;
+    mat4 inv_proj;
+
+    vec4 cam_pos;       // xyz = camera world pos, w = focal_y_px
+    vec4 domain_min;    // xyz = (0,0,0), w = particle_radius
+    vec4 domain_max;    // xyz = (6,4,4), w = sim_time
+    vec4 viewport_viz;  // x = width, y = height, z = viz_mode, w = scenario_id
+    vec4 render_params; // x = pressure_scale, y = air_opacity, z = output_is_srgb, w = slice_z_norm
+    vec4 blast_info;    // xyz = blast_pos, w = blast_strength
+    vec4 depth_bounds;  // x = z_min, y = z_max, z = inv_z_span, w = tank_center_depth
+
+    // v3.2 Interactive 3D tool cursor state (mirrors SimUBO)
+    vec4  tool_pos_radius;   // xyz = 3D world pos inside tank, w = brush radius
+    vec4  tool_vel_strength; // xyz = 3D drag vel or aim ray dir, w = strength
+    uvec4 tool_params;       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
+} ren;
+#endif
+
+// Shared Set 1 bindings for both fused g2p_advect.comp and standalone particle_raster.comp
+#ifdef USE_RASTER_SET1
+layout(std430, set = 1, binding = 1) buffer RasterVisBuf   { uint raster_vis[]; };
+layout(std430, set = 1, binding = 2) buffer RasterThickBuf { uint raster_thick[]; };
+#endif
+
+#endif // SIM_SHARED_GLSL

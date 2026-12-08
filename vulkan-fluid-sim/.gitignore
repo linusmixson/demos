@@ -1,0 +1,20 @@
+# Build output & compiled shaders
+build/
+*.spv
+
+# Test outputs, screenshots, and telemetry artifacts
+tests/artifacts/
+tests/out/
+*.png
+*.json
+*.log
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# macOS & editor clutter
+.DS_Store
+.vscode/
+.idea/
+*.swp

@@ -1,0 +1,184 @@
+#version 450
+#define USE_SIM_SET0
+#include "sim_physics.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+// Project a single MAC face connecting cell ca (minus side) and cb (plus side).
+// Returns whether the face is open (non-solid) via out is_open.
+float projectFace(ivec3 ca, ivec3 cb, float u_old, bool for_air_cell, out bool is_open) {
+    is_open = false;
+    if (!inGrid(ca) || !inGrid(cb)) return 0.0;
+    uint ia = gridIdx(ca);
+    uint ib = gridIdx(cb);
+
+    float ira = float(grid_pressure_rhs[ia].y);
+    float irb = float(grid_pressure_rhs[ib].y);
+    float ira_abs = abs(ira);
+    float irb_abs = abs(irb);
+    if (ira_abs <= 0.0 || irb_abs <= 0.0) return 0.0; // solid wall / baffle no-penetration
+
+    is_open = true;
+    float ir_f = (2.0 * ira_abs * irb_abs) / (ira_abs + irb_abs);
+    float pa = (ira < 0.0) ? 0.0 : grid_pressure[ia];
+    float pb = (irb < 0.0) ? 0.0 : grid_pressure[ib];
+
+    bool a_air = (ira_abs > 10.0);
+    bool b_air = (irb_abs > 10.0);
+    float coup = clamp(sim.air_coupling_strength, 0.0, 2.0);
+    if (a_air != b_air) {
+        if (for_air_cell) {
+            if (!a_air && b_air) pa *= coup; // scale water pressure seen by air
+            if (a_air && !b_air) pb *= coup;
+        } else {
+            if (!a_air && b_air) pb *= coup; // scale air pressure seen by water
+            if (a_air && !b_air) pa *= coup;
+        }
+    }
+
+    float u_new = u_old - (sim.dt * INV_CELL_SIZE * ir_f) * (pb - pa);
+    return clamp(u_new, -MAX_PARTICLE_SPEED, MAX_PARTICLE_SPEED);
+}
+
+// Average face velocity delta dv = u_new - u_old over OPEN faces only, so solid wall faces
+// (where u_old=u_new=0) don't halve the pressure acceleration at floor/wall/baffle cells!
+float openFaceDelta(float dv_m, bool open_m, float dv_p, bool open_p) {
+    if (open_m && open_p) return 0.5 * (dv_m + dv_p);
+    if (open_m) return dv_m;
+    if (open_p) return dv_p;
+    return 0.0;
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!inGrid(c)) return;
+
+    uint idx = gridIdx(c);
+    float inv_rho = float(grid_pressure_rhs[idx].y);
+    float inv_rho_abs = abs(inv_rho);
+
+    if (inv_rho_abs <= 0.0) {
+        grid_mac_new[idx]   = f16vec4(0.0);
+        grid_fluid_vel[idx] = f16vec4(0.0);
+        grid_air_curr[idx]  = f16vec4(0.0);
+        return;
+    }
+
+    bool self_air = (inv_rho_abs > 10.0);
+    bool vented   = (inv_rho < 0.0);
+    float coup    = clamp(sim.air_coupling_strength, 0.0, 2.0);
+
+    vec4 mac_old = vec4(grid_mac_old[idx]);
+    float raw_phi = float(grid_fluid_vel[idx].w);
+    float phi = clamp(raw_phi, 0.0, 1.0);
+
+    // 1. Project minus MAC faces (u_{i-1/2}, v_{j-1/2}, w_{k-1/2})
+    vec3 u_minus_old = mac_old.xyz;
+    bool open_xm, open_ym, open_zm;
+    vec3 u_minus_proj = vec3(
+        projectFace(c - ivec3(1, 0, 0), c, u_minus_old.x, self_air, open_xm),
+        projectFace(c - ivec3(0, 1, 0), c, u_minus_old.y, self_air, open_ym),
+        projectFace(c - ivec3(0, 0, 1), c, u_minus_old.z, self_air, open_zm)
+    );
+
+    // 2. Project plus MAC faces inline (race-free from read-only grid_mac_old)
+    vec3 u_plus_old = vec3(
+        inGrid(c + ivec3(1, 0, 0)) ? float(grid_mac_old[gridIdx(c + ivec3(1, 0, 0))].x) : 0.0,
+        inGrid(c + ivec3(0, 1, 0)) ? float(grid_mac_old[gridIdx(c + ivec3(0, 1, 0))].y) : 0.0,
+        inGrid(c + ivec3(0, 0, 1)) ? float(grid_mac_old[gridIdx(c + ivec3(0, 0, 1))].z) : 0.0
+    );
+    bool open_xp, open_yp, open_zp;
+    vec3 u_plus_proj = vec3(
+        projectFace(c, c + ivec3(1, 0, 0), u_plus_old.x, self_air, open_xp),
+        projectFace(c, c + ivec3(0, 1, 0), u_plus_old.y, self_air, open_yp),
+        projectFace(c, c + ivec3(0, 0, 1), u_plus_old.z, self_air, open_zp)
+    );
+
+    vec3 u_center_new = 0.5 * (u_minus_proj + u_plus_proj);
+
+    // Exact pressure-projection delta (unhalved at solid walls/floor/baffle!)
+    vec3 dv_m = u_minus_proj - u_minus_old;
+    vec3 dv_p = u_plus_proj  - u_plus_old;
+    vec3 dv_center = vec3(
+        openFaceDelta(dv_m.x, open_xm, dv_p.x, open_xp),
+        openFaceDelta(dv_m.y, open_ym, dv_p.y, open_yp),
+        openFaceDelta(dv_m.z, open_zm, dv_p.z, open_zp)
+    );
+
+    // 3. Semi-implicit, strictly dissipative interfacial aerodynamic shear drag (air <-> surface water)
+    if (!self_air && coup > 1e-4) {
+        vec3 air_vel_sum = vec3(0.0);
+        float air_cnt = 0.0;
+        const ivec3 offs[6] = ivec3[6](
+            ivec3(-1, 0, 0), ivec3(1, 0, 0),
+            ivec3(0, -1, 0), ivec3(0, 1, 0),
+            ivec3(0, 0, -1), ivec3(0, 0, 1)
+        );
+        for (int k = 0; k < 6; ++k) {
+            ivec3 nb = c + offs[k];
+            if (inGrid(nb)) {
+                uint ni = gridIdx(nb);
+                // Only couple drag with open (non-pinhole/non-vented) interior air cells (inv_rho > 10.0)
+                if (float(grid_pressure_rhs[ni].y) > 10.0) {
+                    air_vel_sum += clampSpeed(vec3(grid_mac_old[ni].xyz), MAX_AIR_SPEED);
+                    air_cnt += 1.0;
+                }
+            }
+        }
+        if (air_cnt > 0.0) {
+            vec3 u_air_nb = air_vel_sum / air_cnt;
+            vec3 du = u_air_nb - u_center_new;
+            // Semi-implicit blend k in [0, 0.22]: guaranteed dissipative, never overshoots air velocity!
+            float k_drag = clamp(0.075 * coup * min(length(du), 30.0) * sim.dt, 0.0, 0.22);
+            vec3 dv_drag = clampSpeed(k_drag * du, 3.0);
+            if (dv_drag.x < 0.0 && !open_xm) dv_drag.x = 0.0;
+            if (dv_drag.x > 0.0 && !open_xp) dv_drag.x = 0.0;
+            if (dv_drag.y < 0.0 && !open_ym) dv_drag.y = 0.0;
+            if (dv_drag.y > 0.0 && !open_yp) dv_drag.y = 0.0;
+            if (dv_drag.z < 0.0 && !open_zm) dv_drag.z = 0.0;
+            if (dv_drag.z > 0.0 && !open_zp) dv_drag.z = 0.0;
+            u_center_new += dv_drag;
+            dv_center    += dv_drag;
+        }
+    } else if (self_air && !vented && coup > 1e-4) {
+        // Equal-and-opposite interfacial drag on air adjacent to water (Newton's 3rd law!)
+        vec3 fl_vel_sum = vec3(0.0);
+        float fl_cnt = 0.0;
+        const ivec3 offs[6] = ivec3[6](
+            ivec3(-1, 0, 0), ivec3(1, 0, 0),
+            ivec3(0, -1, 0), ivec3(0, 1, 0),
+            ivec3(0, 0, -1), ivec3(0, 0, 1)
+        );
+        for (int k = 0; k < 6; ++k) {
+            ivec3 nb = c + offs[k];
+            if (inGrid(nb)) {
+                uint ni = gridIdx(nb);
+                float nir = float(grid_pressure_rhs[ni].y);
+                if (nir > 0.0 && nir <= 10.0) {
+                    fl_vel_sum += vec3(grid_mac_old[ni].xyz);
+                    fl_cnt += 1.0;
+                }
+            }
+        }
+        if (fl_cnt > 0.0) {
+            vec3 u_fl_nb = fl_vel_sum / fl_cnt;
+            u_center_new = mix(u_center_new, u_fl_nb, clamp(0.18 * coup, 0.0, 0.30));
+        }
+    }
+
+    u_center_new = clampSpeed(u_center_new, self_air ? MAX_AIR_SPEED : MAX_PARTICLE_SPEED);
+    dv_center    = clampSpeed(dv_center, MAX_PARTICLE_SPEED);
+
+    float p_self = vented ? 0.0 : clamp(grid_pressure[idx], -MAX_PRESSURE, MAX_PRESSURE);
+
+    // 4. Write compact FP16 cell-center G2P & render buffers:
+    //    grid_mac_new   = (u_center_new.xyz, p_local)
+    //    grid_fluid_vel = (dv_center.xyz,    phi [0..1] for pack_volume)
+    //    grid_air_curr  = (u_center_new.xyz, delta_p for air cells, 0.0 inside fluid)
+    grid_mac_new[idx]   = f16vec4(u_center_new, p_self);
+    grid_fluid_vel[idx] = f16vec4(dv_center, phi);
+    grid_air_curr[idx]  = f16vec4(
+        clampSpeed(u_center_new, MAX_AIR_SPEED),
+        self_air ? p_self : 0.0
+    );
+}

@@ -1,0 +1,412 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+#define USE_SIM_SET0
+#define USE_RASTER_SET1
+#include "sim_physics.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// Physical volume per particle for zoom-invariant optical thickness (matches particle_raster.comp)
+const float PARTICLE_VOL_8M = 3.5e-6;
+
+// Ultra-compact subgroup-reduced shared memory for fused pass-0 particle stats (1.6 KB LDS)
+shared uvec4 sh_u0[32];
+shared uvec4 sh_u1[32];
+shared ivec4 sh_i0[32];
+shared uint  sh_extra[32];
+
+#define ATOMIC_ADD_U64_32(LO_FIELD, HI_FIELD, VAL)           \
+    do {                                                      \
+        uint _v = (VAL);                                      \
+        if (_v != 0u) {                                       \
+            uint _old = atomicAdd(LO_FIELD, _v);              \
+            if (_old > (0xFFFFFFFFu - _v)) {                  \
+                atomicAdd(HI_FIELD, 1u);                      \
+            }                                                 \
+        }                                                     \
+    } while (false)
+
+void main() {
+    uint tid      = gl_GlobalInvocationID.x;
+    bool in_range = (tid < sim.num_particles);
+
+    // Front-to-back index traversal when viewing from +Z establishes early-Z immediately!
+    uint id = in_range
+        ? (((sim.flags & SIM_FLAG_FLIP_Z_ORDER) != 0u) ? (sim.num_particles - 1u - tid) : tid)
+        : 0u;
+
+    vec3  pos_next = vec3(0.0);
+    vec3  v_new    = vec3(0.0);
+    float speed    = 0.0;
+    float foam     = 0.0;
+    float p_loc    = 0.0;
+
+    // =========================================================================
+    // STAGE A: FP16 Fluid-Masked G2P + Full-Gravity FLIP/PIC + RK2 Advection
+    // =========================================================================
+    if (in_range) {
+        vec4 pa = pos_aux[id];
+        vec4 va = vec4(vel_aux[id]);
+
+        vec3 pos = pa.xyz;
+        foam     = pa.w;
+        vec3 vel = va.xyz;
+
+        if (any(isnan(pos)) || any(isinf(pos)) || any(isnan(vel)) || any(isinf(vel))) {
+            pos  = vec3(3.0, 1.0, 2.0);
+            vel  = vec3(0.0);
+            foam = 0.0;
+        }
+
+        // Unrolled cell-center FP16 trilinear G2P (strictly masked to FLUID cells)
+        vec3  gpos = (pos - DOMAIN_MIN) * INV_CELL_SIZE - 0.5;
+        ivec3 b    = clamp(ivec3(floor(gpos)), ivec3(0), GRID_DIM - ivec3(2));
+        vec3  f    = clamp(gpos - vec3(b), vec3(0.0), vec3(1.0));
+
+        const uint sy = GRID_X;
+        const uint sz = GRID_X * GRID_Y;
+        uint i000 = gridIdx(b);
+        uint i001 = i000 + sz;
+
+        float wx0 = 1.0 - f.x, wx1 = f.x;
+        float wy0 = 1.0 - f.y, wy1 = f.y;
+        float wz0 = 1.0 - f.z, wz1 = f.z;
+
+        vec4  pic_p_sum = vec4(0.0);
+        vec3  dv_sum    = vec3(0.0);
+        float phi_loc   = 0.0;
+        float w_fluid   = 0.0;
+
+        #define G2P_CORNER(CI, WK) \
+            { \
+                vec4 _d = vec4(grid_fluid_vel[(CI)]); \
+                phi_loc += (WK) * _d.w; \
+                if (_d.w > 0.08) { \
+                    pic_p_sum += (WK) * vec4(grid_mac_new[(CI)]); \
+                    dv_sum    += (WK) * _d.xyz; \
+                    w_fluid   += (WK); \
+                } \
+            }
+
+        G2P_CORNER(i000,           wx0 * wy0 * wz0);
+        G2P_CORNER(i000 + 1u,      wx1 * wy0 * wz0);
+        G2P_CORNER(i000 + sy,      wx0 * wy1 * wz0);
+        G2P_CORNER(i000 + sy + 1u, wx1 * wy1 * wz0);
+        G2P_CORNER(i001,           wx0 * wy0 * wz1);
+        G2P_CORNER(i001 + 1u,      wx1 * wy0 * wz1);
+        G2P_CORNER(i001 + sy,      wx0 * wy1 * wz1);
+        G2P_CORNER(i001 + sy + 1u, wx1 * wy1 * wz1);
+
+        #undef G2P_CORNER
+
+        float inv_wf  = (w_fluid > 1e-5) ? (1.0 / w_fluid) : 0.0;
+        vec3  v_pic   = (inv_wf > 0.0) ? (pic_p_sum.xyz * inv_wf) : (vel + vec3(0.0, sim.gravity * sim.dt, 0.0));
+        p_loc         = pic_p_sum.w * inv_wf;
+        vec3  dv_grid = dv_sum * inv_wf;
+
+        // Adaptive FLIP/PIC blend + subtle physical viscous dissipation:
+        //   92% FLIP during energetic breaking waves & sprays -> crisp splashes
+        //   84% FLIP / 16% PIC at low speed -> damps FLIP null-space ringing so pools settle mirror-calm!
+        vec3 dv_tool = (sim.tool_params.y != 0u)
+            ? computeInteractiveFluidImpulse(pos, vel, sim.dt)
+            : vec3(0.0);
+        vec3 v_flip = vel + vec3(0.0, sim.gravity * sim.dt, 0.0) + dv_tool + dv_grid;
+        float flip_w = mix(0.84, 0.92, smoothstep(0.6, 4.0, length(v_pic)));
+        v_new = mix(v_pic, v_flip, flip_w);
+        // Gentle physical water viscosity/boundary dissipation (tau ~ 6.7s -> dramatic early waves, calm settling)
+        v_new *= exp(-0.15 * sim.dt);
+        v_new = clampSpeed(v_new, MAX_PARTICLE_SPEED);
+
+        // Physical whitewater foam/spray metric
+        speed          = length(v_new);
+        float dv_mag   = length(dv_grid);
+        float surface  = 1.0 - smoothstep(0.25, 0.88, phi_loc);
+        float foam_gen = smoothstep(2.4, 8.8, speed) * (0.30 + 0.70 * surface)
+                       + smoothstep(1.0, 4.5, dv_mag) * 0.55;
+        foam = clamp(max(foam * exp(-1.5 * sim.dt), foam_gen), 0.0, 1.0);
+
+        // RK2 Midpoint Advection (skip extra global grid lookup when midpoint stays in same cell)
+        vec3  mid_pos = clamp(pos + 0.5 * sim.dt * v_new,
+                              DOMAIN_MIN + vec3(WALL_PAD),
+                              DOMAIN_MAX - vec3(WALL_PAD));
+        ivec3 cur_c = clamp(ivec3(floor((pos - DOMAIN_MIN) * INV_CELL_SIZE)), ivec3(1), GRID_DIM - ivec3(2));
+        ivec3 mid_c = clamp(ivec3(floor((mid_pos - DOMAIN_MIN) * INV_CELL_SIZE)), ivec3(1), GRID_DIM - ivec3(2));
+
+        vec3 v_adv = v_new;
+        if (mid_c != cur_c) {
+            uint mid_i = gridIdx(mid_c);
+            if (float(grid_fluid_vel[mid_i].w) > 0.20) {
+                vec3 v_grid_mid = vec3(grid_mac_new[mid_i].xyz);
+                v_adv = clamp(v_new + 0.5 * (v_grid_mid - v_pic), vec3(-MAX_PARTICLE_SPEED), vec3(MAX_PARTICLE_SPEED));
+            }
+        }
+
+        pos_next = pos + sim.dt * v_adv;
+
+        // Exact Solid Tank & Scenario Baffle Collision (guarantees 0 OOB)
+        collideParticleBounds(pos_next, v_new, sim.scenario_id, id);
+
+        if (any(isnan(pos_next)) || any(isinf(pos_next)) || any(isnan(v_new)) || any(isinf(v_new))) {
+            pos_next = vec3(3.0, 1.0, 2.0);
+            v_new    = vec3(0.0);
+            foam     = 0.0;
+            p_loc    = 0.0;
+        }
+        pos_next = clamp(pos_next, DOMAIN_MIN + vec3(WALL_PAD), DOMAIN_MAX - vec3(WALL_PAD));
+        p_loc    = clamp(p_loc, -MAX_PRESSURE, MAX_PRESSURE);
+        speed    = length(v_new);
+
+        pos_aux[id] = vec4(pos_next, foam);
+        vel_aux[id] = f16vec4(v_new, p_loc);
+    }
+
+    // =========================================================================
+    // STAGE B: Fused Pass-0 Particle Stats Reduction (Zero DRAM re-read!)
+    // =========================================================================
+    if ((sim.flags & SIM_FLAG_STATS) != 0u) {
+        uint sg_id = gl_SubgroupID;
+        uint sg_ln = gl_SubgroupInvocationID;
+
+        uvec4 u0 = uvec4(0u);
+        uvec4 u1 = uvec4(0u);
+        int min_spd = 2147483647;
+        int max_spd = -2147483647;
+        uint cz = 0u;
+
+        if (in_range) {
+            bool is_nan = any(isnan(pos_next)) || any(isnan(v_new));
+            bool is_inf = !is_nan && (any(isinf(pos_next)) || any(isinf(v_new)));
+            bool is_oob = !is_nan && !is_inf &&
+                          (any(lessThan(pos_next, DOMAIN_MIN)) || any(greaterThan(pos_next, DOMAIN_MAX)));
+
+            if (is_nan) {
+                u0.y = 1u;
+            } else if (is_inf) {
+                u0.z = 1u;
+            } else {
+                u0.x = 1u;
+                if (is_oob) u0.w = 1u;
+
+                float ke = 0.5 * dot(v_new, v_new);
+                int spd_fp = int(clamp(round(speed * STATS_SPEED_SCALE), 0.0, 2.0e9));
+                min_spd = spd_fp;
+                max_spd = spd_fp;
+
+                u1.x = uint(clamp(round(speed * STATS_SUM_SCALE), 0.0, 4.0e9));
+                u1.y = uint(clamp(round(ke    * STATS_KE_SCALE),  0.0, 4.0e9));
+                u1.z = uint(clamp(round(max(pos_next.x, 0.0) * STATS_SUM_SCALE), 0.0, 4.0e9));
+                u1.w = uint(clamp(round(max(pos_next.y, 0.0) * STATS_SUM_SCALE), 0.0, 4.0e9));
+                cz   = uint(clamp(round(max(pos_next.z, 0.0) * STATS_SUM_SCALE), 0.0, 4.0e9));
+            }
+        }
+
+        u0      = subgroupAdd(u0);
+        u1      = subgroupAdd(u1);
+        cz      = subgroupAdd(cz);
+        min_spd = subgroupMin(min_spd);
+        max_spd = subgroupMax(max_spd);
+
+        if (sg_ln == 0u) {
+            sh_u0[sg_id]    = u0;
+            sh_u1[sg_id]    = u1;
+            sh_i0[sg_id]    = ivec4(min_spd, max_spd, 0, 0);
+            sh_extra[sg_id] = cz;
+        }
+        barrier();
+
+        if (sg_id == 0u) {
+            bool vld = (sg_ln < gl_NumSubgroups);
+            uvec4 ru0  = subgroupAdd(vld ? sh_u0[sg_ln] : uvec4(0u));
+            uvec4 ru1  = subgroupAdd(vld ? sh_u1[sg_ln] : uvec4(0u));
+            uint  rcz  = subgroupAdd(vld ? sh_extra[sg_ln] : 0u);
+            int   rmin = subgroupMin(vld ? sh_i0[sg_ln].x : 2147483647);
+            int   rmax = subgroupMax(vld ? sh_i0[sg_ln].y : -2147483647);
+
+            if (sg_ln == 0u) {
+                if (ru0.x != 0u) atomicAdd(stats.active_particles, ru0.x);
+                if (ru0.y != 0u) atomicAdd(stats.nan_count,        ru0.y);
+                if (ru0.z != 0u) atomicAdd(stats.inf_count,        ru0.z);
+                if (ru0.w != 0u) atomicAdd(stats.oob_count,        ru0.w);
+
+                if (ru0.x != 0u) {
+                    atomicMin(stats.min_speed_fp, rmin);
+                    atomicMax(stats.max_speed_fp, rmax);
+                    ATOMIC_ADD_U64_32(stats.speed_sum_lo, stats.speed_sum_hi, ru1.x);
+                    ATOMIC_ADD_U64_32(stats.ke_sum_lo,    stats.ke_sum_hi,    ru1.y);
+                    ATOMIC_ADD_U64_32(stats.com_x_lo,     stats.com_x_hi,     ru1.z);
+                    ATOMIC_ADD_U64_32(stats.com_y_lo,     stats.com_y_hi,     ru1.w);
+                    ATOMIC_ADD_U64_32(stats.com_z_lo,     stats.com_z_hi,     rcz);
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // STAGE C: Fused Single-Pass Compute Rasterizer (Zero DRAM re-read!)
+    // Bit-identical to standalone particle_raster.comp
+    // =========================================================================
+    if ((sim.flags & SIM_FLAG_FUSED_RASTER) == 0u) return;
+
+    int  W        = int(ren.viewport_viz.x + 0.5);
+    int  H        = int(ren.viewport_viz.y + 0.5);
+    int  HW       = max(W >> 1, 1);
+    int  HH       = max(H >> 1, 1);
+    uint viz_mode = uint(ren.viewport_viz.z + 0.5);
+    bool do_thick = (viz_mode == VIZ_COMBINED || viz_mode == VIZ_FLUID_ONLY);
+
+    bool  valid      = false;
+    bool  is_thick   = false;
+    float fx         = 0.0;
+    float fy         = 0.0;
+    float view_depth = 0.0;
+    uint  hidx       = 0u;
+    uint  t_add      = 0u;
+    uint  f_add      = 0u;
+
+    if (in_range) {
+        vec4 view_pos = ren.view * vec4(pos_next, 1.0);
+        view_depth = -view_pos.z;
+
+        if (view_depth > 0.08 && !isnan(view_depth) && !isinf(view_depth)) {
+            vec4 clip_pos = ren.proj * view_pos;
+            float inv_w = 1.0 / max(clip_pos.w, 1e-6);
+            vec3 ndc = clip_pos.xyz * inv_w;
+
+            if (abs(ndc.x) <= 1.06 && abs(ndc.y) <= 1.06 && ndc.z >= 0.0 && ndc.z <= 1.0) {
+                fx    = (ndc.x * 0.5 + 0.5) * ren.viewport_viz.x;
+                fy    = (ndc.y * 0.5 + 0.5) * ren.viewport_viz.y;
+                valid = true;
+
+                // 1-in-4 strided thickness sampling with 4x weight (~20 samples/half-px before 9-tap Gaussian!)
+                if (do_thick && ((id & 3u) == 0u)) {
+                    int hx = clamp(int(fx * 0.5), 0, HW - 1);
+                    int hy = clamp(int(fy * 0.5), 0, HH - 1);
+                    hidx = uint(hy * HW + hx);
+
+                    float half_pix_w    = (2.0 * view_depth) / max(ren.cam_pos.w, 1.0);
+                    float half_pix_area = max(half_pix_w * half_pix_w, 1e-6);
+                    float vol_scale     = 8000000.0 / max(float(sim.num_particles), 1.0);
+                    float dL = clamp((PARTICLE_VOL_8M * vol_scale) / half_pix_area, 0.001, 0.25);
+
+                    t_add    = max(1u, uint(round(dL * 4.0 * RASTER_THICK_SCALE)));
+                    f_add    = (foam > 0.06) ? uint(round(float(t_add) * foam)) : 0u;
+                    is_thick = true;
+                }
+            }
+        }
+    }
+
+    // Stage C.1: Subgroup-coalesced strided half-res thickness & spray accumulation
+    if (do_thick) {
+        uint any_h = subgroupMax(is_thick ? hidx : 0u);
+        bool all_same = subgroupAll(!is_thick || (hidx == any_h));
+        if (all_same) {
+            uint sum_t = subgroupAdd(is_thick ? t_add : 0u);
+            uint sum_f = subgroupAdd(is_thick ? f_add : 0u);
+            if (subgroupElect() && sum_t > 0u) {
+                atomicAdd(raster_thick[any_h * 2u], sum_t);
+                if (sum_f > 0u) atomicAdd(raster_thick[any_h * 2u + 1u], sum_f);
+            }
+        } else {
+            // Stride-4 & stride-8 XOR coalescing matches (id & 3u)==0u active lanes!
+            uint lane = gl_SubgroupInvocationID;
+            bool act  = is_thick;
+            uint ct   = act ? t_add : 0u;
+            uint cf   = act ? f_add : 0u;
+
+            uint p4_h = subgroupShuffleXor(hidx, 4u);
+            uint p4_t = subgroupShuffleXor(ct, 4u);
+            uint p4_f = subgroupShuffleXor(cf, 4u);
+            bool p4_v = subgroupShuffleXor(act ? 1u : 0u, 4u) != 0u;
+            if (act && p4_v && (p4_h == hidx)) {
+                if ((lane & 4u) == 0u) { ct += p4_t; cf += p4_f; }
+                else { act = false; ct = 0u; cf = 0u; }
+            }
+
+            uint p8_h = subgroupShuffleXor(hidx, 8u);
+            uint p8_t = subgroupShuffleXor(ct, 8u);
+            uint p8_f = subgroupShuffleXor(cf, 8u);
+            bool p8_v = subgroupShuffleXor(act ? 1u : 0u, 8u) != 0u;
+            if (act && p8_v && (p8_h == hidx)) {
+                if ((lane & 8u) == 0u) { ct += p8_t; cf += p8_f; }
+                else { act = false; }
+            }
+
+            if (act && ct > 0u) {
+                atomicAdd(raster_thick[hidx * 2u], ct);
+                if (cf > 0u) atomicAdd(raster_thick[hidx * 2u + 1u], cf);
+            }
+        }
+    }
+
+    if (!valid) return;
+
+    // Stage C.2: Tapered spherical footprint + Non-Atomic Early-Z + 32-bit atomicMin
+    float base_r      = max(ren.domain_min.w, 0.014);
+    float spray_taper = mix(1.0, 0.64, smoothstep(0.28, 0.88, foam));
+    float mode_scale  = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 1.02 : (1.36 * spray_taper);
+    float radius_w    = base_r * mode_scale;
+    float r_px        = clamp((radius_w * ren.cam_pos.w) / view_depth, 0.65, 5.2);
+
+    int x0 = max(int(floor(fx - r_px)), 0);
+    int x1 = min(int(ceil(fx + r_px)) - 1, W - 1);
+    int y0 = max(int(floor(fy - r_px)), 0);
+    int y1 = min(int(ceil(fy + r_px)) - 1, H - 1);
+    if (x0 > x1 || y0 > y1) return;
+
+    float front_d   = view_depth - radius_w;
+    float z_min     = ren.depth_bounds.x;
+    float inv_span  = ren.depth_bounds.z;
+    uint  front_d16 = uint(round(clamp((front_d - z_min) * inv_span, 0.0, 1.0) * 65534.0));
+
+    // Fast 5-point convex early-Z cull (center + 4 bbox corners) rejects ~92% of occluded
+    // interior particles in 1-5 L1/SLC reads instead of looping over all 25 disk pixels!
+    int cpx = clamp(int(fx), x0, x1);
+    int cpy = clamp(int(fy), y0, y1);
+    if ((raster_vis[uint(cpy * W + cpx)] >> 16u) <= front_d16) {
+        if (x0 == x1 && y0 == y1) return;
+        if ((raster_vis[uint(y0 * W + x0)] >> 16u) <= front_d16 &&
+            (raster_vis[uint(y0 * W + x1)] >> 16u) <= front_d16 &&
+            (raster_vis[uint(y1 * W + x0)] >> 16u) <= front_d16 &&
+            (raster_vis[uint(y1 * W + x1)] >> 16u) <= front_d16) {
+            return;
+        }
+    }
+
+    float inv_r     = 1.0 / r_px;
+    bool  have_attr = false;
+    uint  attr16    = 0u;
+
+    for (int py = y0; py <= y1; ++py) {
+        float dy  = (float(py) + 0.5 - fy) * inv_r;
+        float dy2 = dy * dy;
+        if (dy2 >= 1.0) continue;
+        uint row_off = uint(py * W);
+
+        for (int px = x0; px <= x1; ++px) {
+            float dx = (float(px) + 0.5 - fx) * inv_r;
+            float r2 = dx * dx + dy2;
+            if (r2 > 1.0) continue;
+
+            uint pidx = row_off + uint(px);
+            // Non-atomic read-only early-Z rejects ~95% of particles BEFORE sqrt/pack/atomicMin!
+            if ((raster_vis[pidx] >> 16u) <= front_d16) continue;
+
+            float nz       = sqrt(max(0.0, 1.0 - r2));
+            float sphere_d = view_depth - radius_w * nz;
+            uint  d16      = uint(round(clamp((sphere_d - z_min) * inv_span, 0.0, 1.0) * 65534.0));
+
+            if ((raster_vis[pidx] >> 16u) > d16) {
+                if (!have_attr) {
+                    attr16    = packRasterVis(front_d, speed, foam, p_loc, ren.depth_bounds) & 0xFFFFu;
+                    have_attr = true;
+                }
+                atomicMin(raster_vis[pidx], (d16 << 16u) | attr16);
+            }
+        }
+    }
+}

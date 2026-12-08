@@ -1,0 +1,232 @@
+#pragma once
+
+#include <cstdint>
+
+// =============================================================================
+// Shared CPU/GPU ABI v3 (Hardware-Roofline 100+ FPS Pure-Vulkan Edition)
+// 8,000,000-Particle Coupled Fluid + Air Pressure Simulation
+// Must stay 100% layout-identical to shaders/common/sim_shared.glsl
+// =============================================================================
+
+namespace sim_abi {
+
+// 3D Eulerian Grid & World Domain (exact cubic voxels: dx = dy = dz = 0.03125)
+constexpr uint32_t GRID_X = 192;
+constexpr uint32_t GRID_Y = 128;
+constexpr uint32_t GRID_Z = 128;
+constexpr uint32_t GRID_CELLS = GRID_X * GRID_Y * GRID_Z; // 3,145,728
+
+// Downsampled 3D render volume dimensions (8x smaller, SLC-resident)
+constexpr uint32_t VOL_X = 96;
+constexpr uint32_t VOL_Y = 64;
+constexpr uint32_t VOL_Z = 64;
+
+// 4-Level Geometric Multigrid coarse levels (packed in mg_p_coarse / mg_rhs_coarse)
+constexpr uint32_t MG_L1_X = 96,  MG_L1_Y = 64, MG_L1_Z = 64; // 393,216
+constexpr uint32_t MG_L2_X = 48,  MG_L2_Y = 32, MG_L2_Z = 32; //  49,152
+constexpr uint32_t MG_L3_X = 24,  MG_L3_Y = 16, MG_L3_Z = 16; //   6,144
+
+constexpr uint32_t MG_L1_CELLS = MG_L1_X * MG_L1_Y * MG_L1_Z;
+constexpr uint32_t MG_L2_CELLS = MG_L2_X * MG_L2_Y * MG_L2_Z;
+constexpr uint32_t MG_L3_CELLS = MG_L3_X * MG_L3_Y * MG_L3_Z;
+
+constexpr uint32_t MG_OFF_L1 = 0;
+constexpr uint32_t MG_OFF_L2 = MG_OFF_L1 + MG_L1_CELLS;          // 393,216
+constexpr uint32_t MG_OFF_L3 = MG_OFF_L2 + MG_L2_CELLS;          // 442,368
+constexpr uint32_t MG_COARSE_CELLS = MG_OFF_L3 + MG_L3_CELLS;    // 448,512
+
+constexpr float DOMAIN_MIN_X = 0.0f;
+constexpr float DOMAIN_MIN_Y = 0.0f;
+constexpr float DOMAIN_MIN_Z = 0.0f;
+constexpr float DOMAIN_MAX_X = 6.0f;
+constexpr float DOMAIN_MAX_Y = 4.0f;
+constexpr float DOMAIN_MAX_Z = 4.0f;
+constexpr float CELL_SIZE = 0.03125f;     // 1.0 / 32.0
+constexpr float INV_CELL_SIZE = 32.0f;
+
+constexpr uint32_t DEFAULT_PARTICLES = 8000000;
+constexpr uint32_t DEFAULT_MG_CYCLES = 2;
+
+// Compute workgroup dimensions
+constexpr uint32_t WG_PARTICLE_X = 256;
+constexpr uint32_t WG_GRID_X = 8;
+constexpr uint32_t WG_GRID_Y = 8;
+constexpr uint32_t WG_GRID_Z = 4;
+constexpr uint32_t WG_IMAGE_X = 16;
+constexpr uint32_t WG_IMAGE_Y = 16;
+
+// Scenario IDs
+constexpr uint32_t SCENARIO_DAM_CHAMBER   = 0;
+constexpr uint32_t SCENARIO_AIR_CANNON    = 1;
+constexpr uint32_t SCENARIO_PRESSURE_DROP = 2;
+
+// Visualization Modes
+constexpr uint32_t VIZ_COMBINED           = 0;
+constexpr uint32_t VIZ_FLUID_ONLY         = 1;
+constexpr uint32_t VIZ_AIR_VOLUME         = 2;
+constexpr uint32_t VIZ_PRESSURE_PARTICLES = 3;
+
+// v3.2 Interactive 3D Tool Modes
+constexpr uint32_t TOOL_STIR   = 0; // Spherical velocity-coupling wave paddle
+constexpr uint32_t TOOL_AIRJET = 1; // Aimed pneumatic jet along mouse ray
+constexpr uint32_t TOOL_VORTEX = 2; // Swirling whirlpool + low-pressure core
+constexpr uint32_t TOOL_BLAST  = 3; // Radial pressure shockwave (or suction when invert=1)
+
+// SimUBO.flags bitmask
+constexpr uint32_t SIM_FLAG_STATS        = 1u << 0; // Reset stats & accumulate pass-0 particle stats in g2p_advect
+constexpr uint32_t SIM_FLAG_FUSED_RASTER = 1u << 1; // Fuse particle rasterization directly inside g2p_advect
+constexpr uint32_t SIM_FLAG_FLIP_Z_ORDER = 1u << 2; // Traverse particles front-to-back for early-Z rejection
+
+// Fixed-point scaling constants for GPU stats reduction (must match GLSL)
+constexpr float STATS_SPEED_SCALE    = 10000.0f;
+constexpr float STATS_SUM_SCALE      = 1000.0f;
+constexpr float STATS_KE_SCALE       = 100.0f;
+constexpr float STATS_PRESSURE_SCALE = 1000.0f;
+
+// Scenario 0: dam_chamber geometry (water flush with floor & walls)
+constexpr float DAM_BAFFLE_MIN[3] = {3.65f, 1.15f, 0.0f};
+constexpr float DAM_BAFFLE_MAX[3] = {3.85f, 4.00f, 4.0f};
+constexpr float DAM_WATER_MIN[3]  = {0.036f, 0.036f, 0.036f};
+constexpr float DAM_WATER_MAX[3]  = {2.25f,  3.45f,  3.964f};
+
+// Scenario 1: air_cannon geometry
+constexpr float CANNON_POOL_MIN[3]   = {0.036f, 0.036f, 0.036f};
+constexpr float CANNON_POOL_MAX[3]   = {5.964f, 1.55f,  3.964f};
+constexpr float CANNON_NOZZLE_POS[3] = {2.35f,  3.55f,  2.00f};
+constexpr float CANNON_NOZZLE_DIR[3] = {0.3192252f, -0.9476789f, 0.0f};
+constexpr float CANNON_NOZZLE_RADIUS = 0.38f;
+
+// Scenario 2: pressure_drop geometry
+constexpr float DROP_POOL_MIN[3]      = {0.036f, 0.036f, 0.036f};
+constexpr float DROP_POOL_MAX[3]      = {5.964f, 2.15f,  3.964f};
+constexpr float DROP_CAVITY_CENTER[3] = {3.00f,  0.95f,  2.00f};
+constexpr float DROP_CAVITY_RADIUS    = 0.62f;
+
+// Descriptor Set 0 bindings (14 bindings: Simulation buffers, shared with render shaders)
+constexpr uint32_t BIND_SIM_UBO          = 0;
+constexpr uint32_t BIND_POS_AUX          = 1;  // vec4[N] (FP32, 128 MB)
+constexpr uint32_t BIND_VEL_AUX          = 2;  // f16vec4[N] (FP16, 64 MB — v3 2x bandwidth cut!)
+constexpr uint32_t BIND_P2G_ACCUM        = 3;  // int[4*GRID_CELLS]
+constexpr uint32_t BIND_GRID_FLUID_VEL   = 4;  // f16vec4[GRID_CELLS]
+constexpr uint32_t BIND_GRID_AIR_PREV    = 5;  // f16vec4[GRID_CELLS]
+constexpr uint32_t BIND_GRID_AIR_CURR    = 6;  // f16vec4[GRID_CELLS]
+constexpr uint32_t BIND_GRID_MAC_OLD     = 7;  // f16vec4[GRID_CELLS]
+constexpr uint32_t BIND_GRID_MAC_NEW     = 8;  // f16vec4[GRID_CELLS]
+constexpr uint32_t BIND_GRID_PRESSURE    = 9;  // float[GRID_CELLS] (FP32)
+constexpr uint32_t BIND_GRID_PRESSURE_RHS= 10; // f16vec2[GRID_CELLS]
+constexpr uint32_t BIND_SIM_STATS        = 11; // SimStats (128B)
+constexpr uint32_t BIND_MG_P_COARSE      = 12; // float[MG_COARSE_CELLS] (FP32)
+constexpr uint32_t BIND_MG_RHS_COARSE    = 13; // f16vec2[MG_COARSE_CELLS]
+
+// Set 0, Binding 0: Simulation uniform buffer (std140, 112 bytes)
+struct alignas(16) SimUBO {
+    uint32_t num_particles;
+    uint32_t frame_idx;
+    uint32_t scenario_id;
+    uint32_t flags; // SIM_FLAG_STATS | SIM_FLAG_FUSED_RASTER | SIM_FLAG_FLIP_Z_ORDER
+
+    float dt;
+    float sim_time;
+    float air_coupling_strength;
+    float gravity;
+
+    float blast_pos_strength[4]; // xyz = world pos, w = blast strength (>0 active)
+    float blast_dir_radius[4];   // xyz = unit dir, w = blast radius
+
+    // v3.2 Interactive 3D fluid & air tool
+    float    tool_pos_radius[4];   // xyz = 3D world pos inside tank, w = brush radius (default 0.55m)
+    float    tool_vel_strength[4]; // xyz = 3D drag vel (Stir) or ray dir (AirJet), w = strength (>0 active)
+    uint32_t tool_params[4];       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
+};
+static_assert(sizeof(SimUBO) == 112, "SimUBO size mismatch");
+
+// Compute push constants for simulation passes (16 bytes)
+struct SimPushConstants {
+    int32_t pass_param; // mg_smooth: level(0..3); mg_restrict: coarse_level(1..3); mg_prolong: fine_level(0..2); stats: 0/1
+    int32_t iter_idx;   // mg_smooth: num_sweeps in LDS (e.g. 2..4)
+    float   sor_omega;  // mg_smooth: RB-SOR relaxation omega (e.g. 1.55)
+    float   param_f;    // auxiliary float
+};
+static_assert(sizeof(SimPushConstants) == 16, "SimPushConstants size mismatch");
+
+// Set 0, Binding 11: GPU-reduced physics telemetry (std430, 128 bytes)
+struct alignas(16) SimStats {
+    uint32_t active_particles;
+    uint32_t nan_count;
+    uint32_t inf_count;
+    uint32_t oob_count;
+
+    int32_t  min_speed_fp; // scale STATS_SPEED_SCALE
+    int32_t  max_speed_fp; // scale STATS_SPEED_SCALE
+    uint32_t speed_sum_lo; // uint64 sum(speed * STATS_SUM_SCALE)
+    uint32_t speed_sum_hi;
+
+    uint32_t ke_sum_lo;    // uint64 sum(0.5 * v^2 * STATS_KE_SCALE)
+    uint32_t ke_sum_hi;
+    uint32_t com_x_lo;     // uint64 sum(pos.x * STATS_SUM_SCALE)
+    uint32_t com_x_hi;
+
+    uint32_t com_y_lo;     // uint64 sum(pos.y * STATS_SUM_SCALE)
+    uint32_t com_y_hi;
+    uint32_t com_z_lo;     // uint64 sum(pos.z * STATS_SUM_SCALE)
+    uint32_t com_z_hi;
+
+    uint32_t air_cell_count;
+    uint32_t fluid_cell_count;
+    int32_t  min_air_pressure_fp; // scale STATS_PRESSURE_SCALE
+    int32_t  max_air_pressure_fp; // scale STATS_PRESSURE_SCALE
+
+    uint32_t air_p_pos_lo; // uint64 sum(max(dp, 0) * STATS_PRESSURE_SCALE)
+    uint32_t air_p_pos_hi;
+    uint32_t air_p_neg_lo; // uint64 sum(max(-dp, 0) * STATS_PRESSURE_SCALE)
+    uint32_t air_p_neg_hi;
+
+    uint32_t air_p_abs_lo; // uint64 sum(abs(dp) * STATS_PRESSURE_SCALE)
+    uint32_t air_p_abs_hi;
+    int32_t  max_air_speed_fp;       // scale STATS_SUM_SCALE
+    int32_t  max_air_compression_fp; // scale STATS_PRESSURE_SCALE (peak positive delta_p)
+
+    uint32_t air_ke_lo;    // uint64 sum(0.5 * |u_air|^2 * STATS_KE_SCALE)
+    uint32_t air_ke_hi;
+    uint32_t pad0;
+    uint32_t pad1;
+};
+static_assert(sizeof(SimStats) == 128, "SimStats size mismatch");
+
+// Set 1, Binding 0: Render uniform buffer (std140, 416 bytes)
+struct alignas(16) RenderUBO {
+    float view[16];
+    float proj[16];
+    float inv_view[16];
+    float inv_proj[16];
+
+    float cam_pos[4];       // xyz = camera world pos, w = focal_y_px
+    float domain_min[4];    // xyz = (0,0,0), w = particle_radius
+    float domain_max[4];    // xyz = (6,4,4), w = sim_time
+    float viewport_viz[4];  // x = width, y = height, z = viz_mode, w = scenario_id
+    float render_params[4]; // x = pressure_scale, y = air_opacity, z = output_is_srgb, w = slice_z_norm
+    float blast_info[4];    // xyz = blast_pos, w = blast_strength
+    float depth_bounds[4];  // x = z_min, y = z_max, z = inv_z_span, w = tank_center_depth
+
+    // v3.2 Interactive 3D tool cursor state (mirrors SimUBO)
+    float    tool_pos_radius[4];   // xyz = 3D world pos inside tank, w = brush radius
+    float    tool_vel_strength[4]; // xyz = 3D drag vel or aim ray dir, w = strength
+    uint32_t tool_params[4];       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
+};
+static_assert(sizeof(RenderUBO) == 416, "RenderUBO size mismatch");
+
+// Push constants for depth_smooth.comp (16 bytes)
+struct SmoothPushConstants {
+    int32_t dir_x;
+    int32_t dir_y;
+    int32_t filter_radius;
+    int32_t pass_idx; // 0 = H pass reading raster_vis SSBO, 1 = V pass reading tex_smooth_in
+};
+static_assert(sizeof(SmoothPushConstants) == 16, "SmoothPushConstants size mismatch");
+
+// Helper to decode split uint64 from SimStats
+inline double decode_u64(uint32_t lo, uint32_t hi) {
+    return static_cast<double>(lo) + static_cast<double>(hi) * 4294967296.0;
+}
+
+} // namespace sim_abi

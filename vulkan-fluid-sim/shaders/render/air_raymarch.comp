@@ -1,0 +1,207 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#define USE_RENDER_UBO
+#include "sim_shared.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+// Half-resolution (W/2 x H/2) volumetric 3D air pressure raymarch pass (~4x fewer rays, SLC-resident 96x64x64 volumes!)
+layout(set = 1, binding = 1) uniform sampler2D tex_fluid_smooth;
+layout(set = 1, binding = 2) uniform sampler3D tex_air_vol;
+layout(set = 1, binding = 3) uniform sampler3D tex_aux_vol;
+layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D img_air_ray;
+
+bool isFluidDepth(float rel_d) {
+    return (abs(rel_d) < 50.0) && !isnan(rel_d) && !isinf(rel_d);
+}
+
+float ign(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = hash31(i + vec3(0, 0, 0));
+    float n100 = hash31(i + vec3(1, 0, 0));
+    float n010 = hash31(i + vec3(0, 1, 0));
+    float n110 = hash31(i + vec3(1, 1, 0));
+    float n001 = hash31(i + vec3(0, 0, 1));
+    float n101 = hash31(i + vec3(1, 0, 1));
+    float n011 = hash31(i + vec3(0, 1, 1));
+    float n111 = hash31(i + vec3(1, 1, 1));
+    return mix(
+        mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+        mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
+        f.z
+    );
+}
+
+vec2 intersectBox(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
+    vec3 inv_d = 1.0 / (rd + vec3(1e-8) * (1.0 - step(1e-7, abs(rd))));
+    vec3 t0 = (bmin - ro) * inv_d;
+    vec3 t1 = (bmax - ro) * inv_d;
+    vec3 tmin = min(t0, t1);
+    vec3 tmax = max(t0, t1);
+    return vec2(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
+}
+
+vec3 airPressureColor(float p_norm) {
+    float a = clamp(abs(p_norm), 0.0, 1.0);
+    if (p_norm >= 0.0) {
+        vec3 c0 = vec3(1.00, 0.68, 0.08);
+        vec3 c1 = vec3(1.00, 0.30, 0.04);
+        vec3 c2 = vec3(0.96, 0.10, 0.14);
+        vec3 c3 = vec3(1.00, 0.28, 0.12);
+        if (a < 0.38) return mix(c0, c1, a / 0.38);
+        if (a < 0.78) return mix(c1, c2, (a - 0.38) / 0.40);
+        return mix(c2, c3, (a - 0.78) / 0.22);
+    } else {
+        vec3 c0 = vec3(0.04, 0.84, 1.00);
+        vec3 c1 = vec3(0.10, 0.42, 1.00);
+        vec3 c2 = vec3(0.48, 0.16, 1.00);
+        vec3 c3 = vec3(0.68, 0.28, 1.00);
+        if (a < 0.38) return mix(c0, c1, a / 0.38);
+        if (a < 0.78) return mix(c1, c2, (a - 0.38) / 0.40);
+        return mix(c2, c3, (a - 0.78) / 0.22);
+    }
+}
+
+void main() {
+    ivec2 hpix = ivec2(gl_GlobalInvocationID.xy);
+    int W  = int(ren.viewport_viz.x + 0.5);
+    int H  = int(ren.viewport_viz.y + 0.5);
+    int HW = max(W >> 1, 1);
+    int HH = max(H >> 1, 1);
+    if (hpix.x >= HW || hpix.y >= HH) return;
+
+    uint viz_mode    = uint(ren.viewport_viz.z + 0.5);
+    uint scenario_id = uint(ren.viewport_viz.w + 0.5);
+
+    // Fluid-only mode skips volumetric air march completely!
+    if (viz_mode == VIZ_FLUID_ONLY) {
+        imageStore(img_air_ray, hpix, vec4(0.0));
+        return;
+    }
+
+    vec2 uv = (vec2(hpix) + 0.5) / vec2(float(HW), float(HH));
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec4 view_h = ren.inv_proj * vec4(ndc, 0.5, 1.0);
+    vec3 view_ray = normalize(view_h.xyz / view_h.w);
+    vec3 ro = ren.cam_pos.xyz;
+    vec3 rd = normalize((ren.inv_view * vec4(view_ray, 0.0)).xyz);
+
+    vec2 box_t = intersectBox(ro, rd, DOMAIN_MIN, DOMAIN_MAX);
+    if (box_t.y <= max(box_t.x, 0.0)) {
+        imageStore(img_air_ray, hpix, vec4(0.0));
+        return;
+    }
+
+    float t_start = max(box_t.x, 0.0);
+    float t_end   = box_t.y;
+
+    // In modes 0 & 3, clip ray cleanly to nearest fluid surface across the 2x2 full-res quad
+    if (viz_mode != VIZ_AIR_VOLUME) {
+        ivec2 fbase = hpix * 2;
+        float ref_d = ren.depth_bounds.w;
+        float min_lin_d = 1e5;
+        for (int dy = 0; dy < 2; ++dy) {
+            for (int dx = 0; dx < 2; ++dx) {
+                ivec2 q = min(fbase + ivec2(dx, dy), ivec2(W - 1, H - 1));
+                float rd_val = texelFetch(tex_fluid_smooth, q, 0).r;
+                if (isFluidDepth(rd_val)) {
+                    min_lin_d = min(min_lin_d, max(rd_val + ref_d, 0.05));
+                }
+            }
+        }
+        if (min_lin_d < 1e4) {
+            float t_fluid = min_lin_d / max(-view_ray.z, 1e-4);
+            t_end = min(t_end, t_fluid);
+        }
+    }
+
+    float seg_len = t_end - t_start;
+    if (seg_len <= 0.01) {
+        imageStore(img_air_ray, hpix, vec4(0.0));
+        return;
+    }
+
+    int   n_steps      = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 28 : ((viz_mode == VIZ_AIR_VOLUME) ? 44 : 40);
+    float opacity_mult = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 0.50 : ((viz_mode == VIZ_AIR_VOLUME) ? 1.08 : 1.0);
+    float max_alpha    = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 0.62 : 0.82;
+
+    float dt      = seg_len / float(n_steps);
+    float p_scale = max(ren.render_params.x, 0.20);
+    float air_op  = max(ren.render_params.y, 0.0) * opacity_mult;
+    float sim_t   = ren.domain_max.w;
+    float jitter  = ign(vec2(hpix));
+
+    vec3  accum_col   = vec3(0.0);
+    float accum_alpha = 0.0;
+
+    for (int i = 0; i < n_steps; ++i) {
+        if (accum_alpha >= max_alpha) break;
+
+        float t = t_start + (float(i) + jitter) * dt;
+        vec3 p_w = ro + rd * t;
+        if (isScenarioSolid(p_w, scenario_id)) continue;
+
+        vec3 uvw = (p_w - DOMAIN_MIN) / (DOMAIN_MAX - DOMAIN_MIN);
+        vec4 air = texture(tex_air_vol, uvw);
+        vec2 aux = texture(tex_aux_vol, uvw).rg;
+
+        float air_mask = 1.0 - smoothstep(0.28, 0.76, aux.r);
+        if (air_mask <= 0.01) continue;
+
+        // Perceptual asinh transfer curve: makes subtle 0.2-3.0 kPa pressure waves & wakes vivid
+        // while compressing 15-50+ kPa peaks smoothly with zero milky washout!
+        float p_raw   = air.r / p_scale;
+        float abs_p   = abs(p_raw);
+        float abs_log = asinh(abs_p * 2.6) / 2.6;
+        float p_vis   = sign(p_raw) * clamp(abs_log / 1.45, 0.0, 1.0);
+
+        // Clean ambient deadzone (< ~0.07 kPa stays transparent) + boosted low-to-mid response
+        float p_gate = smoothstep(0.035, 0.115, abs_p);
+        float p_dens = 0.76 * (1.0 - exp(-abs_log * 1.65)) * p_gate;
+
+        // Crisp log-spaced 3D iso-pressure contour shells / wavefront highlights
+        float iso_phase = fract(abs_log * 3.8 + 0.5) - 0.5;
+        float iso_shell = exp(-iso_phase * iso_phase * 95.0) * smoothstep(0.075, 0.20, abs_log) * 0.40;
+
+        // Velocity-aligned flowing air wisps & luminous vortex-ring highlights
+        vec3 air_vel = air.gba;
+        float air_spd = length(air_vel);
+        float wisp = 0.0;
+        if (air_spd > 0.75) {
+            vec3 u_dir = air_vel / air_spd;
+            float n1 = noise3(p_w * 3.4 - u_dir * (sim_t * 4.0));
+            wisp = smoothstep(0.54, 0.86, n1) * smoothstep(0.75, 5.2, air_spd) * 0.30;
+        }
+        float vort_glow = smoothstep(2.2, 12.5, aux.g) * 0.28;
+
+        float total_sigma = (p_dens + iso_shell + wisp + vort_glow) * air_mask;
+        if (total_sigma <= 0.002) continue;
+
+        vec3 p_col = airPressureColor(p_vis);
+        // Bounded chroma-preserving emission (<= 1.40) so ACES keeps amber-crimson & cyan-violet vivid
+        vec3 emit_col = p_col * (1.02 + 0.38 * abs(p_vis));
+        emit_col = mix(emit_col, vec3(1.0, 0.95, 0.84) * 1.24, clamp(iso_shell / (total_sigma + 1e-4) * 0.48, 0.0, 0.48));
+        emit_col += vec3(0.38, 0.85, 1.00) * (wisp * 0.62 + vort_glow * 0.90);
+
+        float alpha = 1.0 - exp(-total_sigma * dt * air_op * 0.58);
+        float remain = max(max_alpha - accum_alpha, 0.0);
+        float step_a = min((1.0 - accum_alpha) * alpha, remain);
+        accum_col   += emit_col * step_a;
+        accum_alpha += step_a;
+    }
+
+    imageStore(img_air_ray, hpix, vec4(accum_col, accum_alpha));
+}

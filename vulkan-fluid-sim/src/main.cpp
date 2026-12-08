@@ -1,0 +1,1334 @@
+#include "renderer.hpp"
+#include "sim_pipeline.hpp"
+#include "sim_shared.h"
+#include "vk_context.hpp"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Vec3 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+
+float dot3(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+Vec3 cross3(Vec3 a, Vec3 b) {
+    return {
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x
+    };
+}
+
+Vec3 normalize3(Vec3 v) {
+    float len = std::sqrt(dot3(v, v));
+    if (len < 1e-8f) return {0.0f, 0.0f, -1.0f};
+    return v * (1.0f / len);
+}
+
+struct ToolState {
+    float pos[3] = {3.0f, 1.45f, 2.0f};
+    float radius = 0.55f;
+    float vel[3] = {0.0f, 0.0f, 0.0f};
+    float strength = 0.0f;
+    uint32_t mode = sim_abi::TOOL_STIR;
+    uint32_t active = 0;
+    uint32_t invert = 0;
+    uint32_t preview = 0;
+};
+
+struct OrbitCamera {
+    Vec3 target{3.0f, 1.80f, 2.0f};
+    float yaw_deg = -22.0f;
+    float pitch_deg = 16.0f;
+    float distance = 9.2f;
+    float fov_deg = 42.0f;
+    float near_plane = 0.1f;
+    float far_plane = 80.0f;
+
+    Vec3 position() const {
+        constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
+        float yaw = yaw_deg * kDeg2Rad;
+        float pitch = std::clamp(pitch_deg, -82.0f, 82.0f) * kDeg2Rad;
+        float cp = std::cos(pitch);
+        return {
+            target.x + distance * cp * std::sin(yaw),
+            target.y + distance * std::sin(pitch),
+            target.z + distance * cp * std::cos(yaw)
+        };
+    }
+
+    // Raycast logical window mouse coords onto camera-facing plane through fluid tank center
+    bool raycast_tank_plane(float mx, float my, float win_w, float win_h,
+                            Vec3& out_hit, Vec3& out_ray_dir) const {
+        constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
+        const Vec3 eye = position();
+        const Vec3 f = normalize3(target - eye);
+        const Vec3 s = normalize3(cross3(f, {0.0f, 1.0f, 0.0f}));
+        const Vec3 u = cross3(s, f);
+
+        const float aspect = std::max(win_w, 1.0f) / std::max(win_h, 1.0f);
+        const float fy = 1.0f / std::tan(fov_deg * 0.5f * kDeg2Rad);
+        const float fx = fy / aspect;
+
+        const float ndc_x = (mx / std::max(win_w, 1.0f)) * 2.0f - 1.0f;
+        const float ndc_y = (my / std::max(win_h, 1.0f)) * 2.0f - 1.0f;
+
+        const float vx = ndc_x / fx;
+        const float vy = -ndc_y / fy; // Vulkan/SDL Y-down -> +Y_view up
+        out_ray_dir = normalize3({
+            s.x * vx + u.x * vy + f.x,
+            s.y * vx + u.y * vy + f.y,
+            s.z * vx + u.z * vy + f.z
+        });
+
+        const Vec3 plane_center{3.0f, 1.45f, 2.0f};
+        const float denom = std::max(dot3(out_ray_dir, f), 1.0e-4f);
+        const float t = dot3(plane_center - eye, f) / denom;
+        const Vec3 raw_hit{
+            eye.x + out_ray_dir.x * t,
+            eye.y + out_ray_dir.y * t,
+            eye.z + out_ray_dir.z * t
+        };
+
+        const bool near_tank =
+            raw_hit.x >= sim_abi::DOMAIN_MIN_X - 0.6f && raw_hit.x <= sim_abi::DOMAIN_MAX_X + 0.6f &&
+            raw_hit.y >= sim_abi::DOMAIN_MIN_Y - 0.6f && raw_hit.y <= sim_abi::DOMAIN_MAX_Y + 0.6f &&
+            raw_hit.z >= sim_abi::DOMAIN_MIN_Z - 0.6f && raw_hit.z <= sim_abi::DOMAIN_MAX_Z + 0.6f;
+
+        out_hit.x = std::clamp(raw_hit.x, sim_abi::DOMAIN_MIN_X + 0.22f, sim_abi::DOMAIN_MAX_X - 0.22f);
+        out_hit.y = std::clamp(raw_hit.y, sim_abi::DOMAIN_MIN_Y + 0.22f, sim_abi::DOMAIN_MAX_Y - 0.22f);
+        out_hit.z = std::clamp(raw_hit.z, sim_abi::DOMAIN_MIN_Z + 0.22f, sim_abi::DOMAIN_MAX_Z - 0.22f);
+        return near_tank;
+    }
+
+    void fill_render_ubo(sim_abi::RenderUBO& ubo, uint32_t width, uint32_t height,
+                         uint32_t viz_mode, uint32_t scenario_id, uint32_t num_particles,
+                         float sim_time, float pressure_scale, float air_opacity,
+                         bool output_is_srgb, float slice_z_norm,
+                         const float blast_pos_strength[4],
+                         const ToolState& tool) const {
+        constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
+        const Vec3 eye = position();
+        const Vec3 f = normalize3(target - eye);
+        const Vec3 s = normalize3(cross3(f, {0.0f, 1.0f, 0.0f}));
+        const Vec3 u = cross3(s, f);
+
+        // Column-major view matrix
+        float v[16] = {
+            s.x,  u.x, -f.x, 0.0f,
+            s.y,  u.y, -f.y, 0.0f,
+            s.z,  u.z, -f.z, 0.0f,
+            -dot3(s, eye), -dot3(u, eye), dot3(f, eye), 1.0f
+        };
+        float iv[16] = {
+             s.x,  s.y,  s.z, 0.0f,
+             u.x,  u.y,  u.z, 0.0f,
+            -f.x, -f.y, -f.z, 0.0f,
+            eye.x, eye.y, eye.z, 1.0f
+        };
+
+        const float aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1u));
+        const float fy = 1.0f / std::tan(fov_deg * 0.5f * kDeg2Rad);
+        const float fx = fy / aspect;
+        const float a = far_plane / (near_plane - far_plane);
+        const float b = (near_plane * far_plane) / (near_plane - far_plane);
+
+        // Vulkan perspective (Y-flipped, Z in [0, 1])
+        float p[16] = {
+            fx,   0.0f, 0.0f,  0.0f,
+            0.0f, -fy,  0.0f,  0.0f,
+            0.0f, 0.0f, a,    -1.0f,
+            0.0f, 0.0f, b,     0.0f
+        };
+        float ip[16] = {
+            1.0f / fx, 0.0f,       0.0f,  0.0f,
+            0.0f,     -1.0f / fy,  0.0f,  0.0f,
+            0.0f,      0.0f,       0.0f,  1.0f / b,
+            0.0f,      0.0f,      -1.0f,  a / b
+        };
+
+        std::memcpy(ubo.view, v, sizeof(v));
+        std::memcpy(ubo.proj, p, sizeof(p));
+        std::memcpy(ubo.inv_view, iv, sizeof(iv));
+        std::memcpy(ubo.inv_proj, ip, sizeof(ip));
+
+        const float focal_y_px = 0.5f * static_cast<float>(height) * fy;
+        const float p_scale = std::cbrt(8000000.0f / static_cast<float>(std::max(num_particles, 1u)));
+        const float particle_radius = std::clamp(0.0165f * p_scale, 0.012f, 0.045f);
+
+        ubo.cam_pos[0] = eye.x;
+        ubo.cam_pos[1] = eye.y;
+        ubo.cam_pos[2] = eye.z;
+        ubo.cam_pos[3] = focal_y_px;
+
+        ubo.domain_min[0] = sim_abi::DOMAIN_MIN_X;
+        ubo.domain_min[1] = sim_abi::DOMAIN_MIN_Y;
+        ubo.domain_min[2] = sim_abi::DOMAIN_MIN_Z;
+        ubo.domain_min[3] = particle_radius;
+
+        ubo.domain_max[0] = sim_abi::DOMAIN_MAX_X;
+        ubo.domain_max[1] = sim_abi::DOMAIN_MAX_Y;
+        ubo.domain_max[2] = sim_abi::DOMAIN_MAX_Z;
+        ubo.domain_max[3] = sim_time;
+
+        ubo.viewport_viz[0] = static_cast<float>(width);
+        ubo.viewport_viz[1] = static_cast<float>(height);
+        ubo.viewport_viz[2] = static_cast<float>(viz_mode);
+        ubo.viewport_viz[3] = static_cast<float>(scenario_id);
+
+        ubo.render_params[0] = pressure_scale;
+        ubo.render_params[1] = air_opacity;
+        ubo.render_params[2] = output_is_srgb ? 1.0f : 0.0f;
+        ubo.render_params[3] = slice_z_norm;
+
+        for (int i = 0; i < 4; ++i) {
+            ubo.blast_info[i] = blast_pos_strength[i];
+        }
+
+        // Exact tight view-space linear depth bounds of the 6x4x4 tank for 16-bit raster packing
+        float z_min = 1.0e9f;
+        float z_max = 0.0f;
+        const float xs[2] = {sim_abi::DOMAIN_MIN_X, sim_abi::DOMAIN_MAX_X};
+        const float ys[2] = {sim_abi::DOMAIN_MIN_Y, sim_abi::DOMAIN_MAX_Y};
+        const float zs[2] = {sim_abi::DOMAIN_MIN_Z, sim_abi::DOMAIN_MAX_Z};
+        for (int ix = 0; ix < 2; ++ix) {
+            for (int iy = 0; iy < 2; ++iy) {
+                for (int iz = 0; iz < 2; ++iz) {
+                    Vec3 c{xs[ix], ys[iy], zs[iz]};
+                    float d = dot3(f, c - eye);
+                    z_min = std::min(z_min, d);
+                    z_max = std::max(z_max, d);
+                }
+            }
+        }
+        z_min = std::max(near_plane, z_min - 0.30f);
+        z_max = std::max(z_min + 0.50f, z_max + 0.30f);
+        const Vec3 tank_center{
+            0.5f * (sim_abi::DOMAIN_MIN_X + sim_abi::DOMAIN_MAX_X),
+            0.5f * (sim_abi::DOMAIN_MIN_Y + sim_abi::DOMAIN_MAX_Y),
+            0.5f * (sim_abi::DOMAIN_MIN_Z + sim_abi::DOMAIN_MAX_Z)
+        };
+        ubo.depth_bounds[0] = z_min;
+        ubo.depth_bounds[1] = z_max;
+        ubo.depth_bounds[2] = 1.0f / (z_max - z_min);
+        ubo.depth_bounds[3] = std::max(near_plane, dot3(f, tank_center - eye));
+
+        ubo.tool_pos_radius[0] = tool.pos[0];
+        ubo.tool_pos_radius[1] = tool.pos[1];
+        ubo.tool_pos_radius[2] = tool.pos[2];
+        ubo.tool_pos_radius[3] = tool.radius;
+        ubo.tool_vel_strength[0] = tool.vel[0];
+        ubo.tool_vel_strength[1] = tool.vel[1];
+        ubo.tool_vel_strength[2] = tool.vel[2];
+        ubo.tool_vel_strength[3] = tool.strength;
+        ubo.tool_params[0] = tool.mode;
+        ubo.tool_params[1] = tool.active;
+        ubo.tool_params[2] = tool.invert;
+        ubo.tool_params[3] = tool.preview;
+    }
+};
+
+struct AppConfig {
+    bool headless = false;
+    uint32_t scenario_id = sim_abi::SCENARIO_DAM_CHAMBER;
+    uint32_t particles = sim_abi::DEFAULT_PARTICLES;
+    uint32_t frames = 120;
+    uint32_t width = 1280;
+    uint32_t height = 720;
+    uint32_t viz_mode = sim_abi::VIZ_COMBINED;
+    uint32_t pressure_iters = sim_abi::DEFAULT_MG_CYCLES;
+    uint32_t screenshot_every = 0;
+    uint32_t stats_every = 1;
+    float air_coupling = 1.0f;
+    float dt = 1.0f / 120.0f;
+    float sor_omega = 1.55f;
+    float pressure_scale = 2.0f;
+    float air_opacity = 1.55f;
+    float slice_z = 0.5f;
+    float camera_yaw = -22.0f;
+    float camera_pitch = 16.0f;
+    float camera_dist = 9.2f;
+
+    // v3.2 Interactive / Headless 3D tool CLI parameters
+    uint32_t tool_mode = sim_abi::TOOL_STIR;
+    float tool_pos[3] = {3.0f, 1.45f, 2.0f};
+    float tool_vel[3] = {0.0f, 0.0f, 0.0f};
+    float tool_radius = 0.55f;
+    float tool_strength = 0.0f;
+    uint32_t tool_invert = 0;
+    uint32_t tool_end_frame = 0; // 0 = active all frames; >0 = release tool at frame N
+    bool tool_cli_set = false;
+    bool tool_vel_set = false;
+    bool tool_strength_set = false;
+
+    std::string out_dir;
+    std::string stats_json;
+};
+
+const char* scenario_name(uint32_t id) {
+    switch (id) {
+        case sim_abi::SCENARIO_DAM_CHAMBER:   return "dam_chamber";
+        case sim_abi::SCENARIO_AIR_CANNON:    return "air_cannon";
+        case sim_abi::SCENARIO_PRESSURE_DROP: return "pressure_drop";
+        default:                              return "unknown";
+    }
+}
+
+const char* viz_name(uint32_t id) {
+    switch (id) {
+        case sim_abi::VIZ_COMBINED:           return "Combined";
+        case sim_abi::VIZ_FLUID_ONLY:         return "Fluid";
+        case sim_abi::VIZ_AIR_VOLUME:         return "AirVolume";
+        case sim_abi::VIZ_PRESSURE_PARTICLES: return "PressureParticles";
+        default:                              return "Unknown";
+    }
+}
+
+const char* tool_name(uint32_t id, uint32_t invert = 0) {
+    switch (id) {
+        case sim_abi::TOOL_STIR:   return "Stir";
+        case sim_abi::TOOL_AIRJET: return "AirJet";
+        case sim_abi::TOOL_VORTEX: return invert ? "Vortex(CCW)" : "Vortex";
+        case sim_abi::TOOL_BLAST:  return invert ? "Suction" : "Blast";
+        default:                   return "Unknown";
+    }
+}
+
+uint32_t parse_tool(const std::string& s) {
+    if (s == "0" || s == "stir" || s == "paddle")     return sim_abi::TOOL_STIR;
+    if (s == "1" || s == "airjet" || s == "jet")      return sim_abi::TOOL_AIRJET;
+    if (s == "2" || s == "vortex" || s == "spin")     return sim_abi::TOOL_VORTEX;
+    if (s == "3" || s == "blast" || s == "suction")   return sim_abi::TOOL_BLAST;
+    throw std::runtime_error("Unknown tool mode: " + s);
+}
+
+void parse_vec3_csv(const std::string& s, float out[3]) {
+    std::stringstream ss(s);
+    std::string tok;
+    for (int i = 0; i < 3; ++i) {
+        if (!std::getline(ss, tok, ',')) {
+            throw std::runtime_error("Expected x,y,z vector, got: " + s);
+        }
+        out[i] = std::stof(tok);
+    }
+}
+
+uint32_t parse_scenario(const std::string& s) {
+    if (s == "0" || s == "dam_chamber")   return sim_abi::SCENARIO_DAM_CHAMBER;
+    if (s == "1" || s == "air_cannon")    return sim_abi::SCENARIO_AIR_CANNON;
+    if (s == "2" || s == "pressure_drop") return sim_abi::SCENARIO_PRESSURE_DROP;
+    throw std::runtime_error("Unknown scenario: " + s);
+}
+
+void print_usage(const char* prog) {
+    std::cout
+        << "Usage: " << prog << " [options]\n"
+        << "  --headless                       Run offscreen without window\n"
+        << "  --scenario <name|0|1|2>          dam_chamber | air_cannon | pressure_drop\n"
+        << "  --particles <N>                  Particle count (default 8000000)\n"
+        << "  --frames <N>                     Number of frames in headless mode (default 120)\n"
+        << "  --width <W> --height <H>         Resolution (default 1280x720)\n"
+        << "  --viz <0|1|2|3>                  0:Combined 1:Fluid 2:AirVolume 3:PressureParticles\n"
+        << "  --air-coupling <float>           Fluid-air coupling strength (default 1.0)\n"
+        << "  --pressure-iters <int>           Multigrid V-cycles per step (default 2)\n"
+        << "  --stats-every <K>                Run GPU stats_reduce every K frames (0=off, default 1)\n"
+        << "  --dt <float>                     Simulation timestep in seconds (default 0.008333)\n"
+        << "  --screenshot-every <K>           Save PNG every K frames (headless)\n"
+        << "  --out-dir <dir>                  Output directory for PNG screenshots\n"
+        << "  --stats-json <path>              Write per-frame telemetry & GPU timings JSON\n"
+        << "  --camera-yaw <deg>               Initial camera yaw degrees\n"
+        << "  --camera-pitch <deg>             Initial camera pitch degrees\n"
+        << "  --camera-dist <float>            Initial camera orbit distance\n"
+        << "  --slice-z <0..1>                 Midplane cross-section Z for viz 2 (default 0.5)\n"
+        << "  --pressure-scale <float>         Air pressure visualization scale kPa (default 2.0)\n"
+        << "  --air-opacity <float>            Air volume visualization opacity (default 1.55)\n"
+        << "  --tool <0..3|stir|airjet|vortex|blast>  Interactive 3D tool mode\n"
+        << "  --tool-pos <x,y,z>               3D tool world position inside tank\n"
+        << "  --tool-vel <vx,vy,vz>            3D tool velocity (stir) or ray dir (airjet)\n"
+        << "  --tool-radius <float>            3D tool brush radius in meters (default 0.55)\n"
+        << "  --tool-strength <float>          3D tool strength (0=inactive, default 1.0 if --tool set)\n"
+        << "  --tool-invert <0|1>              Invert tool (Suction for Blast / reverse Vortex)\n"
+        << "  --tool-end-frame <N>             Release headless tool at frame N (0=all frames)\n";
+}
+
+AppConfig parse_args(int argc, char** argv) {
+    AppConfig cfg;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        auto need = [&](const char* flag) -> std::string {
+            if (i + 1 >= argc) throw std::runtime_error(std::string("Missing value for ") + flag);
+            return argv[++i];
+        };
+        if (a == "--help" || a == "-h") {
+            print_usage(argv[0]);
+            std::exit(0);
+        } else if (a == "--headless") {
+            cfg.headless = true;
+        } else if (a == "--scenario") {
+            cfg.scenario_id = parse_scenario(need("--scenario"));
+        } else if (a == "--particles") {
+            cfg.particles = static_cast<uint32_t>(std::stoul(need("--particles")));
+        } else if (a == "--frames") {
+            cfg.frames = static_cast<uint32_t>(std::stoul(need("--frames")));
+        } else if (a == "--width") {
+            cfg.width = static_cast<uint32_t>(std::stoul(need("--width")));
+        } else if (a == "--height") {
+            cfg.height = static_cast<uint32_t>(std::stoul(need("--height")));
+        } else if (a == "--viz") {
+            cfg.viz_mode = static_cast<uint32_t>(std::stoul(need("--viz"))) % 4u;
+        } else if (a == "--air-coupling") {
+            cfg.air_coupling = std::stof(need("--air-coupling"));
+        } else if (a == "--pressure-iters") {
+            cfg.pressure_iters = static_cast<uint32_t>(std::stoul(need("--pressure-iters")));
+        } else if (a == "--stats-every") {
+            cfg.stats_every = static_cast<uint32_t>(std::stoul(need("--stats-every")));
+        } else if (a == "--dt") {
+            cfg.dt = std::stof(need("--dt"));
+        } else if (a == "--sor-omega") {
+            cfg.sor_omega = std::stof(need("--sor-omega"));
+        } else if (a == "--screenshot-every") {
+            cfg.screenshot_every = static_cast<uint32_t>(std::stoul(need("--screenshot-every")));
+        } else if (a == "--out-dir") {
+            cfg.out_dir = need("--out-dir");
+        } else if (a == "--stats-json") {
+            cfg.stats_json = need("--stats-json");
+        } else if (a == "--camera-yaw") {
+            cfg.camera_yaw = std::stof(need("--camera-yaw"));
+        } else if (a == "--camera-pitch") {
+            cfg.camera_pitch = std::stof(need("--camera-pitch"));
+        } else if (a == "--camera-dist") {
+            cfg.camera_dist = std::stof(need("--camera-dist"));
+        } else if (a == "--slice-z") {
+            cfg.slice_z = std::clamp(std::stof(need("--slice-z")), 0.02f, 0.98f);
+        } else if (a == "--pressure-scale") {
+            cfg.pressure_scale = std::stof(need("--pressure-scale"));
+        } else if (a == "--air-opacity") {
+            cfg.air_opacity = std::stof(need("--air-opacity"));
+        } else if (a == "--tool") {
+            cfg.tool_mode = parse_tool(need("--tool"));
+            cfg.tool_cli_set = true;
+        } else if (a == "--tool-pos") {
+            parse_vec3_csv(need("--tool-pos"), cfg.tool_pos);
+        } else if (a == "--tool-vel") {
+            parse_vec3_csv(need("--tool-vel"), cfg.tool_vel);
+            cfg.tool_vel_set = true;
+        } else if (a == "--tool-radius") {
+            cfg.tool_radius = std::clamp(std::stof(need("--tool-radius")), 0.15f, 2.0f);
+        } else if (a == "--tool-strength") {
+            cfg.tool_strength = std::max(0.0f, std::stof(need("--tool-strength")));
+            cfg.tool_strength_set = true;
+        } else if (a == "--tool-invert") {
+            cfg.tool_invert = static_cast<uint32_t>(std::stoul(need("--tool-invert"))) != 0u ? 1u : 0u;
+        } else if (a == "--tool-end-frame") {
+            cfg.tool_end_frame = static_cast<uint32_t>(std::stoul(need("--tool-end-frame")));
+        } else {
+            throw std::runtime_error("Unknown CLI argument: " + a);
+        }
+    }
+    if (cfg.tool_cli_set && !cfg.tool_strength_set) {
+        cfg.tool_strength = 1.0f;
+    }
+    if (cfg.tool_cli_set && !cfg.tool_vel_set) {
+        if (cfg.tool_mode == sim_abi::TOOL_STIR) {
+            cfg.tool_vel[0] = 6.0f; cfg.tool_vel[1] = 0.0f; cfg.tool_vel[2] = 0.0f;
+        } else if (cfg.tool_mode == sim_abi::TOOL_AIRJET) {
+            cfg.tool_vel[0] = 0.3192252f; cfg.tool_vel[1] = -0.9476789f; cfg.tool_vel[2] = 0.0f;
+        }
+    }
+    return cfg;
+}
+
+struct FrameTelemetry {
+    uint32_t frame = 0;
+    double sim_time = 0.0;
+    uint32_t active_particles = 0;
+    uint32_t nan_count = 0;
+    uint32_t inf_count = 0;
+    uint32_t oob_count = 0;
+    double min_speed = 0.0;
+    double max_speed = 0.0;
+    double avg_speed = 0.0;
+    double total_ke = 0.0;
+    double mean_ke = 0.0;
+    double com[3] = {0.0, 0.0, 0.0};
+
+    uint32_t air_cell_count = 0;
+    uint32_t fluid_cell_count = 0;
+    double min_air_pressure = 0.0;
+    double max_air_pressure = 0.0;
+    double mean_air_pressure = 0.0;
+    double mean_abs_air_pressure = 0.0;
+    double max_air_compression = 0.0;
+    double max_air_speed = 0.0;
+    double air_ke = 0.0;
+
+    GpuPassTimingsMs gpu_ms{};
+};
+
+FrameTelemetry decode_telemetry(uint32_t frame, double sim_time,
+                                const sim_abi::SimStats& s, const GpuPassTimingsMs& t) {
+    FrameTelemetry ft{};
+    ft.frame = frame;
+    ft.sim_time = sim_time;
+    ft.active_particles = s.active_particles;
+    ft.nan_count = s.nan_count;
+    ft.inf_count = s.inf_count;
+    ft.oob_count = s.oob_count;
+
+    const double n_p = std::max(1.0, static_cast<double>(s.active_particles));
+    ft.min_speed = (s.active_particles > 0 && s.min_speed_fp != 0x7FFFFFFF)
+                       ? static_cast<double>(s.min_speed_fp) / sim_abi::STATS_SPEED_SCALE
+                       : 0.0;
+    ft.max_speed = static_cast<double>(s.max_speed_fp) / sim_abi::STATS_SPEED_SCALE;
+    ft.avg_speed = sim_abi::decode_u64(s.speed_sum_lo, s.speed_sum_hi) / (sim_abi::STATS_SUM_SCALE * n_p);
+    ft.total_ke  = sim_abi::decode_u64(s.ke_sum_lo, s.ke_sum_hi) / sim_abi::STATS_KE_SCALE;
+    ft.mean_ke   = ft.total_ke / n_p;
+    ft.com[0]    = sim_abi::decode_u64(s.com_x_lo, s.com_x_hi) / (sim_abi::STATS_SUM_SCALE * n_p);
+    ft.com[1]    = sim_abi::decode_u64(s.com_y_lo, s.com_y_hi) / (sim_abi::STATS_SUM_SCALE * n_p);
+    ft.com[2]    = sim_abi::decode_u64(s.com_z_lo, s.com_z_hi) / (sim_abi::STATS_SUM_SCALE * n_p);
+
+    ft.air_cell_count = s.air_cell_count;
+    ft.fluid_cell_count = s.fluid_cell_count;
+    const double n_air = std::max(1.0, static_cast<double>(s.air_cell_count));
+    ft.min_air_pressure = (s.air_cell_count > 0 && s.min_air_pressure_fp != 0x7FFFFFFF)
+                              ? static_cast<double>(s.min_air_pressure_fp) / sim_abi::STATS_PRESSURE_SCALE
+                              : 0.0;
+    ft.max_air_pressure = (s.air_cell_count > 0 && s.max_air_pressure_fp != -0x7FFFFFFF)
+                              ? static_cast<double>(s.max_air_pressure_fp) / sim_abi::STATS_PRESSURE_SCALE
+                              : 0.0;
+    const double p_pos = sim_abi::decode_u64(s.air_p_pos_lo, s.air_p_pos_hi);
+    const double p_neg = sim_abi::decode_u64(s.air_p_neg_lo, s.air_p_neg_hi);
+    const double p_abs = sim_abi::decode_u64(s.air_p_abs_lo, s.air_p_abs_hi);
+    ft.mean_air_pressure     = (p_pos - p_neg) / (sim_abi::STATS_PRESSURE_SCALE * n_air);
+    ft.mean_abs_air_pressure = p_abs / (sim_abi::STATS_PRESSURE_SCALE * n_air);
+    ft.max_air_compression   = (s.max_air_compression_fp != -0x7FFFFFFF)
+                                   ? static_cast<double>(s.max_air_compression_fp) / sim_abi::STATS_PRESSURE_SCALE
+                                   : 0.0;
+    ft.max_air_speed = static_cast<double>(s.max_air_speed_fp) / sim_abi::STATS_SUM_SCALE;
+    ft.air_ke        = sim_abi::decode_u64(s.air_ke_lo, s.air_ke_hi) / sim_abi::STATS_KE_SCALE;
+    ft.gpu_ms = t;
+    return ft;
+}
+
+void write_stats_json(const std::string& path, const VkContext& ctx,
+                      const AppConfig& cfg, const std::vector<FrameTelemetry>& history,
+                      double wall_total_ms) {
+    std::filesystem::path p(path);
+    if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path());
+    }
+    std::ofstream f(path);
+    if (!f) {
+        throw std::runtime_error("Failed to open stats JSON path: " + path);
+    }
+
+    double sum_sim = 0.0, sum_ren = 0.0, sum_tot = 0.0;
+    for (const auto& ft : history) {
+        sum_sim += ft.gpu_ms.sim_total;
+        sum_ren += ft.gpu_ms.render_total;
+        sum_tot += ft.gpu_ms.frame_total;
+    }
+    const double cnt = std::max(1.0, static_cast<double>(history.size()));
+    const double avg_sim = sum_sim / cnt;
+    const double avg_ren = sum_ren / cnt;
+    const double avg_tot = sum_tot / cnt;
+    const double fps = (avg_tot > 1e-6) ? (1000.0 / avg_tot) : 0.0;
+    const double wall_avg_ms = wall_total_ms / cnt;
+    const double wall_fps = (wall_avg_ms > 1e-6) ? (1000.0 / wall_avg_ms) : 0.0;
+
+    f << std::fixed << std::setprecision(6);
+    f << "{\n";
+    f << "  \"device\": \"" << ctx.device_name() << "\",\n";
+    f << "  \"driver\": \"" << ctx.driver_info() << "\",\n";
+    f << "  \"scenario\": \"" << scenario_name(cfg.scenario_id) << "\",\n";
+    f << "  \"scenario_id\": " << cfg.scenario_id << ",\n";
+    f << "  \"particles\": " << cfg.particles << ",\n";
+    f << "  \"grid\": [" << sim_abi::GRID_X << ", " << sim_abi::GRID_Y << ", " << sim_abi::GRID_Z << "],\n";
+    f << "  \"width\": " << cfg.width << ",\n";
+    f << "  \"height\": " << cfg.height << ",\n";
+    f << "  \"viz_mode\": " << cfg.viz_mode << ",\n";
+    f << "  \"air_coupling\": " << cfg.air_coupling << ",\n";
+    f << "  \"dt\": " << cfg.dt << ",\n";
+    f << "  \"pressure_iters\": " << cfg.pressure_iters << ",\n";
+    f << "  \"frames\": [\n";
+    for (size_t i = 0; i < history.size(); ++i) {
+        const auto& ft = history[i];
+        f << "    {\n";
+        f << "      \"frame\": " << ft.frame << ",\n";
+        f << "      \"sim_time\": " << ft.sim_time << ",\n";
+        f << "      \"active_particles\": " << ft.active_particles << ",\n";
+        f << "      \"nan_count\": " << ft.nan_count << ",\n";
+        f << "      \"inf_count\": " << ft.inf_count << ",\n";
+        f << "      \"oob_count\": " << ft.oob_count << ",\n";
+        f << "      \"min_speed\": " << ft.min_speed << ",\n";
+        f << "      \"max_speed\": " << ft.max_speed << ",\n";
+        f << "      \"avg_speed\": " << ft.avg_speed << ",\n";
+        f << "      \"total_kinetic_energy\": " << ft.total_ke << ",\n";
+        f << "      \"mean_kinetic_energy\": " << ft.mean_ke << ",\n";
+        f << "      \"com\": [" << ft.com[0] << ", " << ft.com[1] << ", " << ft.com[2] << "],\n";
+        f << "      \"air_cell_count\": " << ft.air_cell_count << ",\n";
+        f << "      \"fluid_cell_count\": " << ft.fluid_cell_count << ",\n";
+        f << "      \"min_air_pressure\": " << ft.min_air_pressure << ",\n";
+        f << "      \"max_air_pressure\": " << ft.max_air_pressure << ",\n";
+        f << "      \"mean_air_pressure\": " << ft.mean_air_pressure << ",\n";
+        f << "      \"mean_abs_air_pressure\": " << ft.mean_abs_air_pressure << ",\n";
+        f << "      \"max_air_compression\": " << ft.max_air_compression << ",\n";
+        f << "      \"max_air_speed\": " << ft.max_air_speed << ",\n";
+        f << "      \"air_kinetic_energy\": " << ft.air_ke << ",\n";
+        f << "      \"gpu_ms\": {\n";
+        f << "        \"grid_clear\": " << ft.gpu_ms.grid_clear << ",\n";
+        f << "        \"p2g\": " << ft.gpu_ms.p2g << ",\n";
+        f << "        \"grid_normalize_air\": " << ft.gpu_ms.grid_normalize_air << ",\n";
+        f << "        \"pressure_divergence\": " << ft.gpu_ms.pressure_divergence << ",\n";
+        f << "        \"pressure_solve\": " << ft.gpu_ms.pressure_solve << ",\n";
+        f << "        \"grid_project_couple\": " << ft.gpu_ms.grid_project_couple << ",\n";
+        f << "        \"g2p_advect\": " << ft.gpu_ms.g2p_advect << ",\n";
+        f << "        \"stats_reduce\": " << ft.gpu_ms.stats_reduce << ",\n";
+        f << "        \"sim_total\": " << ft.gpu_ms.sim_total << ",\n";
+        f << "        \"pack_volume\": " << ft.gpu_ms.pack_volume << ",\n";
+        f << "        \"particle_splat\": " << ft.gpu_ms.particle_splat << ",\n";
+        f << "        \"particle_thickness\": " << ft.gpu_ms.particle_thickness << ",\n";
+        f << "        \"depth_smooth\": " << ft.gpu_ms.depth_smooth << ",\n";
+        f << "        \"air_raymarch\": " << ft.gpu_ms.air_raymarch << ",\n";
+        f << "        \"fluid_composite\": " << ft.gpu_ms.fluid_composite << ",\n";
+        f << "        \"render_total\": " << ft.gpu_ms.render_total << ",\n";
+        f << "        \"frame_total\": " << ft.gpu_ms.frame_total << "\n";
+        f << "      }\n";
+        f << "    }" << (i + 1 < history.size() ? "," : "") << "\n";
+    }
+    f << "  ],\n";
+    f << "  \"summary\": {\n";
+    f << "    \"total_frames\": " << history.size() << ",\n";
+    f << "    \"avg_sim_ms\": " << avg_sim << ",\n";
+    f << "    \"avg_render_ms\": " << avg_ren << ",\n";
+    f << "    \"avg_frame_ms\": " << avg_tot << ",\n";
+    f << "    \"sustained_fps\": " << fps << ",\n";
+    f << "    \"wall_avg_frame_ms\": " << wall_avg_ms << ",\n";
+    f << "    \"wall_fps\": " << wall_fps << "\n";
+    f << "  }\n";
+    f << "}\n";
+}
+
+sim_abi::SimUBO make_sim_ubo(const AppConfig& cfg, uint32_t frame_idx, float sim_time,
+                             bool interactive_blast, const OrbitCamera& cam,
+                             const ToolState& tool) {
+    sim_abi::SimUBO ubo{};
+    ubo.num_particles = cfg.particles;
+    ubo.frame_idx = frame_idx;
+    ubo.scenario_id = cfg.scenario_id;
+    ubo.flags = 1u;
+    ubo.dt = cfg.dt;
+    ubo.sim_time = sim_time;
+    ubo.air_coupling_strength = cfg.air_coupling;
+    ubo.gravity = -9.81f;
+
+    if (interactive_blast) {
+        // Aim interactive pneumatic blast from above/front toward tank center
+        const Vec3 eye = cam.position();
+        const Vec3 aim_dir = normalize3(cam.target - eye);
+        ubo.blast_pos_strength[0] = std::clamp(cam.target.x - aim_dir.x * 1.4f, 0.4f, 5.6f);
+        ubo.blast_pos_strength[1] = 3.55f;
+        ubo.blast_pos_strength[2] = std::clamp(cam.target.z - aim_dir.z * 0.8f, 0.4f, 3.6f);
+        ubo.blast_pos_strength[3] = 1.0f;
+
+        Vec3 dir = normalize3({aim_dir.x * 0.35f, -0.92f, aim_dir.z * 0.35f});
+        ubo.blast_dir_radius[0] = dir.x;
+        ubo.blast_dir_radius[1] = dir.y;
+        ubo.blast_dir_radius[2] = dir.z;
+        ubo.blast_dir_radius[3] = 0.48f;
+    } else {
+        ubo.blast_pos_strength[0] = sim_abi::CANNON_NOZZLE_POS[0];
+        ubo.blast_pos_strength[1] = sim_abi::CANNON_NOZZLE_POS[1];
+        ubo.blast_pos_strength[2] = sim_abi::CANNON_NOZZLE_POS[2];
+        ubo.blast_pos_strength[3] = 0.0f;
+        ubo.blast_dir_radius[0] = sim_abi::CANNON_NOZZLE_DIR[0];
+        ubo.blast_dir_radius[1] = sim_abi::CANNON_NOZZLE_DIR[1];
+        ubo.blast_dir_radius[2] = sim_abi::CANNON_NOZZLE_DIR[2];
+        ubo.blast_dir_radius[3] = sim_abi::CANNON_NOZZLE_RADIUS;
+    }
+
+    ubo.tool_pos_radius[0] = tool.pos[0];
+    ubo.tool_pos_radius[1] = tool.pos[1];
+    ubo.tool_pos_radius[2] = tool.pos[2];
+    ubo.tool_pos_radius[3] = tool.radius;
+    ubo.tool_vel_strength[0] = tool.vel[0];
+    ubo.tool_vel_strength[1] = tool.vel[1];
+    ubo.tool_vel_strength[2] = tool.vel[2];
+    ubo.tool_vel_strength[3] = tool.strength;
+    ubo.tool_params[0] = tool.mode;
+    ubo.tool_params[1] = tool.active;
+    ubo.tool_params[2] = tool.invert;
+    ubo.tool_params[3] = tool.preview;
+    return ubo;
+}
+
+int run_headless(const AppConfig& cfg) {
+    VkContext ctx;
+    ctx.init(true, {});
+
+    std::cout << "[Vulkan] Device: " << ctx.device_name()
+              << " (" << ctx.driver_info() << ")"
+              << " | N=" << cfg.particles
+              << " | Grid=" << sim_abi::GRID_X << "x" << sim_abi::GRID_Y << "x" << sim_abi::GRID_Z
+              << " | Scenario=" << scenario_name(cfg.scenario_id)
+              << " | Viz=" << cfg.viz_mode
+              << " | AirCoupling=" << cfg.air_coupling << "\n";
+
+    SimPipeline sim;
+    sim.init(ctx, cfg.particles);
+
+    Renderer renderer;
+    renderer.init_headless(ctx, sim.sim_set_layout(), cfg.width, cfg.height);
+    sim.init_g2p_pipeline(renderer.raster_set_layout());
+
+    OrbitCamera cam;
+    cam.yaw_deg = cfg.camera_yaw;
+    cam.pitch_deg = cfg.camera_pitch;
+    cam.distance = cfg.camera_dist;
+
+    if (!cfg.out_dir.empty()) {
+        std::filesystem::create_directories(cfg.out_dir);
+    }
+
+    ToolState idle_tool{};
+    sim_abi::SimUBO init_ubo = make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool);
+    sim.reset(init_ubo);
+
+    // 2-frame-in-flight double-buffered command buffers & fences (zero CPU-GPU submission bubble)
+    VkCommandBufferAllocateInfo cb_ai{};
+    cb_ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cb_ai.commandPool = ctx.command_pool();
+    cb_ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cb_ai.commandBufferCount = 2;
+    VkCommandBuffer cmds[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    vk_check(vkAllocateCommandBuffers(ctx.device(), &cb_ai, cmds), "alloc cmds");
+
+    VkFenceCreateInfo fence_ci{};
+    fence_ci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    VkFence fences[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    for (uint32_t i = 0; i < 2; ++i) {
+        vk_check(vkCreateFence(ctx.device(), &fence_ci, nullptr, &fences[i]), "create fence");
+    }
+
+    struct PendingSlot {
+        bool in_flight = false;
+        uint32_t frame = 0;
+        float sim_time = 0.0f;
+        bool want_png = false;
+        std::string png_path;
+    };
+    PendingSlot pending[2]{};
+
+    std::vector<FrameTelemetry> history(cfg.frames);
+    double png_write_ms = 0.0;
+
+    auto retire_slot = [&](uint32_t slot) {
+        if (!pending[slot].in_flight) return;
+        vk_check(vkWaitForFences(ctx.device(), 1, &fences[slot], VK_TRUE, UINT64_MAX), "wait fence");
+        pending[slot].in_flight = false;
+
+        const uint32_t f_idx = pending[slot].frame;
+        const sim_abi::SimStats stats = sim.read_stats(slot);
+        const GpuPassTimingsMs timings = ctx.read_timings_ms(slot);
+        const FrameTelemetry ft = decode_telemetry(f_idx, pending[slot].sim_time, stats, timings);
+        history[f_idx] = ft;
+
+        if (pending[slot].want_png) {
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!renderer.save_captured_png(pending[slot].png_path)) {
+                std::cerr << "Warning: failed to write PNG " << pending[slot].png_path << "\n";
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            png_write_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        }
+
+        if (f_idx == 0 || (f_idx + 1) % 20 == 0 || f_idx + 1 == cfg.frames) {
+            std::cout << "[Frame " << std::setw(4) << f_idx << "] "
+                      << "active=" << ft.active_particles
+                      << " nan=" << ft.nan_count
+                      << " inf=" << ft.inf_count
+                      << " oob=" << ft.oob_count
+                      << " avgV=" << std::fixed << std::setprecision(2) << ft.avg_speed
+                      << " maxV=" << ft.max_speed
+                      << " airP=[" << ft.min_air_pressure << "," << ft.max_air_pressure << "]"
+                      << " gpu=" << ft.gpu_ms.frame_total << "ms"
+                      << " (sim=" << ft.gpu_ms.sim_total << "ms ren=" << ft.gpu_ms.render_total << "ms)\n";
+        }
+    };
+
+    const Vec3 cam_eye = cam.position();
+    const bool flip_z = (cam_eye.z >= 0.5f * (sim_abi::DOMAIN_MIN_Z + sim_abi::DOMAIN_MAX_Z));
+
+    const auto wall_start = std::chrono::steady_clock::now();
+    float sim_time = 0.0f;
+    for (uint32_t frame = 0; frame < cfg.frames; ++frame) {
+        const uint32_t slot = sim.current_set_idx();
+        retire_slot(slot);
+
+        sim_time += cfg.dt;
+
+        ToolState tool{};
+        const bool tool_on = (cfg.tool_strength > 0.0f) &&
+                             (cfg.tool_end_frame == 0u || frame < cfg.tool_end_frame);
+        if (tool_on) {
+            tool.pos[0] = cfg.tool_pos[0];
+            tool.pos[1] = cfg.tool_pos[1];
+            tool.pos[2] = cfg.tool_pos[2];
+            tool.radius = cfg.tool_radius;
+            tool.vel[0] = cfg.tool_vel[0];
+            tool.vel[1] = cfg.tool_vel[1];
+            tool.vel[2] = cfg.tool_vel[2];
+            tool.strength = cfg.tool_strength;
+            tool.mode = cfg.tool_mode;
+            tool.active = 1u;
+            tool.invert = cfg.tool_invert;
+            tool.preview = 0u;
+        }
+
+        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame, sim_time, false, cam, tool);
+        sim_abi::RenderUBO ren_ubo{};
+        cam.fill_render_ubo(ren_ubo, renderer.width(), renderer.height(),
+                            cfg.viz_mode, cfg.scenario_id, cfg.particles, sim_time,
+                            cfg.pressure_scale, cfg.air_opacity, renderer.output_is_srgb(),
+                            cfg.slice_z, sim_ubo.blast_pos_strength, tool);
+
+        const bool want_png = !cfg.out_dir.empty() && cfg.screenshot_every > 0 &&
+                              (frame % cfg.screenshot_every == 0 || frame + 1 == cfg.frames);
+        const bool run_stats = (cfg.stats_every > 0) &&
+                               (frame % cfg.stats_every == 0 || frame + 1 == cfg.frames);
+
+        renderer.upload_ubo(slot, ren_ubo);
+
+        VkCommandBuffer cmd = cmds[slot];
+        vk_check(vkResetCommandBuffer(cmd, 0), "reset cmd");
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vk_check(vkBeginCommandBuffer(cmd, &bi), "begin cmd");
+
+        ctx.reset_query_pool(cmd, slot);
+        renderer.record_prepare_raster(cmd);
+        ctx.write_timestamp(cmd, slot, TS_SIM_START);
+        renderer.record_clear_raster_buffers(cmd);
+        sim.record_step(cmd, slot, sim_ubo, cfg.pressure_iters, cfg.sor_omega, run_stats,
+                        renderer.raster_set(slot), true, flip_z);
+        renderer.record_render(cmd, slot, sim.current_sim_set(), cfg.particles, 0, true, want_png);
+
+        vk_check(vkEndCommandBuffer(cmd), "end cmd");
+
+        vk_check(vkResetFences(ctx.device(), 1, &fences[slot]), "reset fence");
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        vk_check(vkQueueSubmit(ctx.queue(), 1, &si, fences[slot]), "queue submit");
+
+        pending[slot].in_flight = true;
+        pending[slot].frame = frame;
+        pending[slot].sim_time = sim_time;
+        pending[slot].want_png = want_png;
+        if (want_png) {
+            std::ostringstream oss;
+            oss << cfg.out_dir << "/" << scenario_name(cfg.scenario_id)
+                << "_viz" << cfg.viz_mode
+                << "_frame" << std::setw(4) << std::setfill('0') << frame << ".png";
+            pending[slot].png_path = oss.str();
+            // Retire immediately on PNG frames so readback staging buffer isn't overwritten
+            retire_slot(slot);
+        }
+
+        sim.advance_ping_pong();
+    }
+
+    // Drain remaining in-flight frames in chronological order
+    const uint32_t oldest_slot = sim.current_set_idx();
+    retire_slot(oldest_slot);
+    retire_slot(oldest_slot ^ 1u);
+
+    const auto wall_end = std::chrono::steady_clock::now();
+    const double wall_total_ms = std::max(0.001,
+        std::chrono::duration<double, std::milli>(wall_end - wall_start).count() - png_write_ms);
+    const double wall_avg_ms = wall_total_ms / std::max(1u, cfg.frames);
+    std::cout << "[Wall] " << cfg.frames << " frames in " << std::fixed << std::setprecision(2)
+              << wall_total_ms << " ms (" << wall_avg_ms << " ms/frame, "
+              << (1000.0 / wall_avg_ms) << " wall FPS)\n";
+
+    if (!cfg.stats_json.empty()) {
+        write_stats_json(cfg.stats_json, ctx, cfg, history, wall_total_ms);
+        std::cout << "[Stats] Wrote telemetry JSON -> " << cfg.stats_json << "\n";
+    }
+
+    for (uint32_t i = 0; i < 2; ++i) {
+        vkDestroyFence(ctx.device(), fences[i], nullptr);
+    }
+    vkFreeCommandBuffers(ctx.device(), ctx.command_pool(), 2, cmds);
+    renderer.destroy();
+    sim.destroy();
+    ctx.destroy();
+    return 0;
+}
+
+int run_interactive(AppConfig cfg) {
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        throw std::runtime_error(std::string("SDL_Init failed: ") + SDL_GetError());
+    }
+
+    SDL_Window* window = SDL_CreateWindow(
+        "Vulkan 8M Coupled Fluid + Air Pressure",
+        static_cast<int>(cfg.width), static_cast<int>(cfg.height),
+        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!window) {
+        SDL_Quit();
+        throw std::runtime_error(std::string("SDL_CreateWindow failed: ") + SDL_GetError());
+    }
+
+    uint32_t sdl_ext_count = 0;
+    const char* const* sdl_exts = SDL_Vulkan_GetInstanceExtensions(&sdl_ext_count);
+    std::vector<const char*> exts(sdl_exts, sdl_exts + sdl_ext_count);
+
+    VkContext ctx;
+    ctx.init(false, exts);
+
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    if (!SDL_Vulkan_CreateSurface(window, ctx.instance(), nullptr, &surface)) {
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        throw std::runtime_error(std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
+    }
+
+    int pix_w = static_cast<int>(cfg.width);
+    int pix_h = static_cast<int>(cfg.height);
+    SDL_GetWindowSizeInPixels(window, &pix_w, &pix_h);
+
+    SimPipeline sim;
+    sim.init(ctx, cfg.particles);
+
+    Renderer renderer;
+    renderer.init_interactive(ctx, sim.sim_set_layout(), surface,
+                              static_cast<uint32_t>(pix_w), static_cast<uint32_t>(pix_h));
+    sim.init_g2p_pipeline(renderer.raster_set_layout());
+
+    OrbitCamera cam;
+    cam.yaw_deg = cfg.camera_yaw;
+    cam.pitch_deg = cfg.camera_pitch;
+    cam.distance = cfg.camera_dist;
+
+    uint32_t frame_idx = 0;
+    float sim_time = 0.0f;
+    ToolState idle_tool{};
+    sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+
+    VkCommandBufferAllocateInfo cb_ai{};
+    cb_ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cb_ai.commandPool = ctx.command_pool();
+    cb_ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cb_ai.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    vk_check(vkAllocateCommandBuffers(ctx.device(), &cb_ai, &cmd), "alloc cmd");
+
+    VkSemaphoreCreateInfo sem_ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+    VkSemaphore sem_avail = VK_NULL_HANDLE;
+    VkSemaphore sem_done = VK_NULL_HANDLE;
+    vk_check(vkCreateSemaphore(ctx.device(), &sem_ci, nullptr, &sem_avail), "sem_avail");
+    vk_check(vkCreateSemaphore(ctx.device(), &sem_ci, nullptr, &sem_done), "sem_done");
+
+    VkFenceCreateInfo fence_ci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
+    VkFence fence = VK_NULL_HANDLE;
+    vk_check(vkCreateFence(ctx.device(), &fence_ci, nullptr, &fence), "fence");
+
+    bool running = true;
+    bool paused = false;
+    bool step_once = false;
+    bool orbit_drag = false;
+    bool tool_drag = false;
+    bool tool_just_started = false;
+    bool space_blast = false;
+    bool x_invert = false;
+    bool take_screenshot = false;
+    uint32_t screenshot_counter = 0;
+
+    float mouse_x = static_cast<float>(cfg.width) * 0.5f;
+    float mouse_y = static_cast<float>(cfg.height) * 0.5f;
+    Vec3 prev_tool_hit{3.0f, 1.45f, 2.0f};
+    Vec3 smooth_tool_vel{0.0f, 0.0f, 0.0f};
+    auto last_frame_time = std::chrono::steady_clock::now();
+
+    auto last_title_time = std::chrono::steady_clock::now();
+    uint32_t frames_since_title = 0;
+    double accum_sim_ms = 0.0;
+    double accum_ren_ms = 0.0;
+
+    std::cout << "Interactive Controls:\n"
+              << "  Left-Drag / Wheel        : Orbit / Zoom camera\n"
+              << "  Right-Drag / Shift+Drag  : Direct 3D Fluid & Air Tool (Stir / AirJet / Vortex / Blast)\n"
+              << "  T                        : Cycle 3D Tool (Stir -> AirJet -> Vortex -> Blast/Suction)\n"
+              << "  Alt / X (hold)           : Invert Tool (Suction for Blast / reverse Vortex spin)\n"
+              << "  Up / Down                : Adjust 3D Tool brush radius\n"
+              << "  = / -                    : Adjust Air Pressure visibility (opacity)\n"
+              << "  Space (hold)             : Fire pneumatic overhead air-cannon pulse\n"
+              << "  1 / 2 / 3                : Switch scenario (dam_chamber / air_cannon / pressure_drop)\n"
+              << "  V                        : Cycle visualization (Combined / Fluid / AirVolume / PressureParticles)\n"
+              << "  C                        : Toggle fluid-air coupling (1.0 / 0.0)\n"
+              << "  Enter / .                : Pause/Resume / Single-step when paused\n"
+              << "  [ / ]                    : Move air pressure cross-section slice Z (Viz 2)\n"
+              << "  R                        : Reset simulation\n"
+              << "  P                        : Save PNG screenshot\n"
+              << "  Esc / Q                  : Quit\n";
+
+    while (running) {
+        SDL_Event ev{};
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_EVENT_QUIT) {
+                running = false;
+            } else if (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+                int nw = 0, nh = 0;
+                SDL_GetWindowSizeInPixels(window, &nw, &nh);
+                if (nw > 1 && nh > 1) {
+                    renderer.resize(static_cast<uint32_t>(nw), static_cast<uint32_t>(nh));
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                mouse_x = ev.button.x;
+                mouse_y = ev.button.y;
+                const SDL_Keymod mods = SDL_GetModState();
+                const bool shift_down = (mods & SDL_KMOD_SHIFT) != 0;
+                if (ev.button.button == SDL_BUTTON_RIGHT ||
+                    (ev.button.button == SDL_BUTTON_LEFT && shift_down)) {
+                    tool_drag = true;
+                    tool_just_started = true;
+                } else if (ev.button.button == SDL_BUTTON_LEFT) {
+                    orbit_drag = true;
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                mouse_x = ev.button.x;
+                mouse_y = ev.button.y;
+                if (ev.button.button == SDL_BUTTON_LEFT) {
+                    orbit_drag = false;
+                    tool_drag = false;
+                }
+                if (ev.button.button == SDL_BUTTON_RIGHT) {
+                    tool_drag = false;
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+                mouse_x = ev.motion.x;
+                mouse_y = ev.motion.y;
+                if (orbit_drag) {
+                    cam.yaw_deg -= ev.motion.xrel * 0.35f;
+                    cam.pitch_deg = std::clamp(cam.pitch_deg + ev.motion.yrel * 0.35f, -80.0f, 80.0f);
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
+                cam.distance = std::clamp(cam.distance - ev.wheel.y * 0.55f, 3.0f, 24.0f);
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                switch (ev.key.key) {
+                    case SDLK_ESCAPE:
+                    case SDLK_Q:
+                        running = false;
+                        break;
+                    case SDLK_SPACE:
+                        space_blast = true;
+                        break;
+                    case SDLK_X:
+                        x_invert = true;
+                        break;
+                    case SDLK_T:
+                        cfg.tool_mode = (cfg.tool_mode + 1u) % 4u;
+                        break;
+                    case SDLK_EQUALS:
+                    case SDLK_PLUS:
+                    case SDLK_KP_PLUS:
+                        cfg.air_opacity = std::clamp(cfg.air_opacity + 0.20f, 0.20f, 3.50f);
+                        break;
+                    case SDLK_MINUS:
+                    case SDLK_KP_MINUS:
+                        cfg.air_opacity = std::clamp(cfg.air_opacity - 0.20f, 0.20f, 3.50f);
+                        break;
+                    case SDLK_UP:
+                        cfg.tool_radius = std::clamp(cfg.tool_radius + 0.08f, 0.25f, 1.25f);
+                        break;
+                    case SDLK_DOWN:
+                        cfg.tool_radius = std::clamp(cfg.tool_radius - 0.08f, 0.25f, 1.25f);
+                        break;
+                    case SDLK_1:
+                        cfg.scenario_id = sim_abi::SCENARIO_DAM_CHAMBER;
+                        frame_idx = 0; sim_time = 0.0f;
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+                        break;
+                    case SDLK_2:
+                        cfg.scenario_id = sim_abi::SCENARIO_AIR_CANNON;
+                        frame_idx = 0; sim_time = 0.0f;
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+                        break;
+                    case SDLK_3:
+                        cfg.scenario_id = sim_abi::SCENARIO_PRESSURE_DROP;
+                        frame_idx = 0; sim_time = 0.0f;
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+                        break;
+                    case SDLK_V:
+                        cfg.viz_mode = (cfg.viz_mode + 1u) % 4u;
+                        break;
+                    case SDLK_C:
+                        cfg.air_coupling = (cfg.air_coupling > 0.5f) ? 0.0f : 1.0f;
+                        break;
+                    case SDLK_R:
+                        frame_idx = 0; sim_time = 0.0f;
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+                        break;
+                    case SDLK_RETURN:
+                    case SDLK_PAUSE:
+                        paused = !paused;
+                        break;
+                    case SDLK_PERIOD:
+                        if (paused) step_once = true;
+                        break;
+                    case SDLK_P:
+                        take_screenshot = true;
+                        break;
+                    case SDLK_LEFTBRACKET:
+                        cfg.slice_z = std::clamp(cfg.slice_z - 0.05f, 0.05f, 0.95f);
+                        break;
+                    case SDLK_RIGHTBRACKET:
+                        cfg.slice_z = std::clamp(cfg.slice_z + 0.05f, 0.05f, 0.95f);
+                        break;
+                    default:
+                        break;
+                }
+            } else if (ev.type == SDL_EVENT_KEY_UP) {
+                if (ev.key.key == SDLK_SPACE) space_blast = false;
+                if (ev.key.key == SDLK_X) x_invert = false;
+            }
+        }
+
+        vk_check(vkWaitForFences(ctx.device(), 1, &fence, VK_TRUE, UINT64_MAX), "wait fence");
+
+        uint32_t img_idx = 0;
+        if (!renderer.acquire_next_image(sem_avail, img_idx)) {
+            int nw = 0, nh = 0;
+            SDL_GetWindowSizeInPixels(window, &nw, &nh);
+            if (nw > 1 && nh > 1) renderer.resize(static_cast<uint32_t>(nw), static_cast<uint32_t>(nh));
+            continue;
+        }
+
+        const auto frame_now = std::chrono::steady_clock::now();
+        const float dt_wall = std::clamp(
+            std::chrono::duration<float>(frame_now - last_frame_time).count(), 1.0f / 240.0f, 0.05f);
+        last_frame_time = frame_now;
+
+        int win_w = static_cast<int>(cfg.width), win_h = static_cast<int>(cfg.height);
+        SDL_GetWindowSize(window, &win_w, &win_h);
+        const SDL_Keymod mods = SDL_GetModState();
+        const bool shift_held = (mods & SDL_KMOD_SHIFT) != 0;
+        const bool alt_held = (mods & SDL_KMOD_ALT) != 0;
+        const uint32_t invert_flag = (alt_held || x_invert) ? 1u : 0u;
+
+        Vec3 hit{3.0f, 1.45f, 2.0f};
+        Vec3 ray_dir{0.0f, 0.0f, -1.0f};
+        const bool over_tank = cam.raycast_tank_plane(
+            mouse_x, mouse_y, static_cast<float>(win_w), static_cast<float>(win_h), hit, ray_dir);
+
+        ToolState tool{};
+        tool.mode = cfg.tool_mode;
+        tool.radius = cfg.tool_radius;
+        tool.invert = invert_flag;
+        tool.pos[0] = hit.x;
+        tool.pos[1] = hit.y;
+        tool.pos[2] = hit.z;
+
+        if (tool_drag) {
+            if (tool_just_started) {
+                prev_tool_hit = hit;
+                smooth_tool_vel = {0.0f, 0.0f, 0.0f};
+                tool_just_started = false;
+            } else {
+                Vec3 raw_v = (hit - prev_tool_hit) * (1.0f / dt_wall);
+                smooth_tool_vel = {
+                    smooth_tool_vel.x * 0.55f + raw_v.x * 0.45f,
+                    smooth_tool_vel.y * 0.55f + raw_v.y * 0.45f,
+                    smooth_tool_vel.z * 0.55f + raw_v.z * 0.45f
+                };
+                const float spd = std::sqrt(dot3(smooth_tool_vel, smooth_tool_vel));
+                if (spd > 14.0f) {
+                    smooth_tool_vel = smooth_tool_vel * (14.0f / spd);
+                }
+                prev_tool_hit = hit;
+            }
+            tool.active = 1u;
+            tool.preview = 1u;
+            tool.strength = 1.0f;
+            if (tool.mode == sim_abi::TOOL_AIRJET) {
+                tool.vel[0] = ray_dir.x;
+                tool.vel[1] = ray_dir.y;
+                tool.vel[2] = ray_dir.z;
+            } else {
+                tool.vel[0] = smooth_tool_vel.x;
+                tool.vel[1] = smooth_tool_vel.y;
+                tool.vel[2] = smooth_tool_vel.z;
+            }
+        } else {
+            smooth_tool_vel = {0.0f, 0.0f, 0.0f};
+            tool.active = 0u;
+            tool.strength = 0.0f;
+            tool.preview = (shift_held && over_tank) ? 1u : 0u;
+            if (tool.mode == sim_abi::TOOL_AIRJET) {
+                tool.vel[0] = ray_dir.x;
+                tool.vel[1] = ray_dir.y;
+                tool.vel[2] = ray_dir.z;
+            }
+        }
+
+        const bool do_step = (!paused) || step_once;
+        step_once = false;
+        const bool blast_active = space_blast;
+        if (do_step) {
+            sim_time += cfg.dt;
+        }
+
+        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame_idx, sim_time, blast_active, cam, tool);
+        sim_abi::RenderUBO ren_ubo{};
+        cam.fill_render_ubo(ren_ubo, renderer.width(), renderer.height(),
+                            cfg.viz_mode, cfg.scenario_id, cfg.particles, sim_time,
+                            cfg.pressure_scale, cfg.air_opacity, renderer.output_is_srgb(),
+                            cfg.slice_z, sim_ubo.blast_pos_strength, tool);
+
+        const uint32_t slot = sim.current_set_idx();
+        renderer.upload_ubo(slot, ren_ubo);
+
+        vk_check(vkResetFences(ctx.device(), 1, &fence), "reset fence");
+        vk_check(vkResetCommandBuffer(cmd, 0), "reset cmd");
+
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+                                    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+        vk_check(vkBeginCommandBuffer(cmd, &bi), "begin cmd");
+        ctx.reset_query_pool(cmd, slot);
+
+        const bool flip_z = (cam.position().z >= 0.5f * (sim_abi::DOMAIN_MIN_Z + sim_abi::DOMAIN_MAX_Z));
+        if (do_step) {
+            const bool run_stats = (frame_idx % 16u == 0u);
+            renderer.record_prepare_raster(cmd);
+            ctx.write_timestamp(cmd, slot, TS_SIM_START);
+            renderer.record_clear_raster_buffers(cmd);
+            sim.record_step(cmd, slot, sim_ubo, cfg.pressure_iters, cfg.sor_omega, run_stats,
+                            renderer.raster_set(slot), true, flip_z);
+        } else {
+            ctx.write_timestamp(cmd, slot, TS_SIM_START);
+            ctx.write_timestamp(cmd, slot, TS_STATS_REDUCE_END);
+        }
+
+        renderer.record_render(cmd, slot, sim.current_sim_set(), cfg.particles, img_idx, do_step, take_screenshot);
+        vk_check(vkEndCommandBuffer(cmd), "end cmd");
+
+        VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.waitSemaphoreCount = 1;
+        si.pWaitSemaphores = &sem_avail;
+        si.pWaitDstStageMask = &wait_stage;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        si.signalSemaphoreCount = 1;
+        si.pSignalSemaphores = &sem_done;
+        vk_check(vkQueueSubmit(ctx.queue(), 1, &si, fence), "queue submit");
+
+        if (!renderer.present(sem_done, img_idx)) {
+            int nw = 0, nh = 0;
+            SDL_GetWindowSizeInPixels(window, &nw, &nh);
+            if (nw > 1 && nh > 1) renderer.resize(static_cast<uint32_t>(nw), static_cast<uint32_t>(nh));
+        }
+
+        vk_check(vkWaitForFences(ctx.device(), 1, &fence, VK_TRUE, UINT64_MAX), "wait fence post");
+        if (do_step) {
+            sim.advance_ping_pong();
+            ++frame_idx;
+        }
+
+        if (take_screenshot) {
+            take_screenshot = false;
+            std::string dir = cfg.out_dir.empty() ? "." : cfg.out_dir;
+            std::filesystem::create_directories(dir);
+            std::ostringstream oss;
+            oss << dir << "/interactive_" << scenario_name(cfg.scenario_id)
+                << "_viz" << cfg.viz_mode << "_" << (++screenshot_counter) << ".png";
+            if (renderer.save_captured_png(oss.str())) {
+                std::cout << "[Screenshot] Saved " << oss.str() << "\n";
+            }
+        }
+
+        const GpuPassTimingsMs timings = ctx.read_timings_ms(slot);
+        accum_sim_ms += timings.sim_total;
+        accum_ren_ms += timings.render_total;
+        ++frames_since_title;
+
+        const auto now = std::chrono::steady_clock::now();
+        const double elapsed = std::chrono::duration<double>(now - last_title_time).count();
+        if (elapsed >= 0.30) {
+            const double fps = static_cast<double>(frames_since_title) / elapsed;
+            const double avg_sim = accum_sim_ms / frames_since_title;
+            const double avg_ren = accum_ren_ms / frames_since_title;
+            const sim_abi::SimStats st = sim.read_stats(slot);
+            const FrameTelemetry ft = decode_telemetry(frame_idx, sim_time, st, timings);
+
+            std::ostringstream title;
+            title << "Vulkan 8M Fluid+Air | " << scenario_name(cfg.scenario_id)
+                  << " | Tool:" << tool_name(cfg.tool_mode, invert_flag)
+                  << " | Viz:" << viz_name(cfg.viz_mode)
+                  << " | Air:" << std::fixed << std::setprecision(2) << cfg.air_opacity << "x"
+                  << " | " << std::setprecision(1) << fps << " FPS"
+                  << " | Sim:" << avg_sim << "ms Ren:" << avg_ren << "ms"
+                  << " | MaxAirP:" << std::setprecision(2) << ft.max_air_pressure
+                  << (paused ? " [PAUSED]" : "");
+            SDL_SetWindowTitle(window, title.str().c_str());
+
+            last_title_time = now;
+            frames_since_title = 0;
+            accum_sim_ms = 0.0;
+            accum_ren_ms = 0.0;
+        }
+    }
+
+    vkDeviceWaitIdle(ctx.device());
+    vkDestroyFence(ctx.device(), fence, nullptr);
+    vkDestroySemaphore(ctx.device(), sem_done, nullptr);
+    vkDestroySemaphore(ctx.device(), sem_avail, nullptr);
+    vkFreeCommandBuffers(ctx.device(), ctx.command_pool(), 1, &cmd);
+    renderer.destroy();
+    sim.destroy();
+    vkDestroySurfaceKHR(ctx.instance(), surface, nullptr);
+    ctx.destroy();
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        AppConfig cfg = parse_args(argc, argv);
+        if (cfg.headless) {
+            return run_headless(cfg);
+        }
+        return run_interactive(cfg);
+    } catch (const std::exception& ex) {
+        std::cerr << "Fatal error: " << ex.what() << "\n";
+        return 1;
+    }
+}
