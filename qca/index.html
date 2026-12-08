@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quantum Cellular Automata &amp; Factoring — Interactive Workbench</title>
+  <meta name="description" content="Zero-build single-page interactive laboratory uniting 1D, 2D, and 3D Quantum Cellular Automata, exact 2^N Shor's factoring algorithm, and Raussendorf's 2D Margolus QCA-Shor." />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased min-h-screen m-0 p-0">
+  <div id="app-shell" data-theme="system">
+
+    <!-- Persistent Top Apparatus Bar -->
+    <header id="spa-topbar">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <!-- Left: Brand + Two-Group Lab Switcher -->
+        <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+          <a href="../" class="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--muted-foreground)] hover:text-[var(--foreground)] no-underline shrink-0" title="Back to Demos">
+            <span>demos</span>
+            <span class="opacity-50">/</span>
+            <strong class="text-sm font-semibold tracking-tight text-[var(--foreground)] font-sans">QCA</strong>
+          </a>
+
+          <nav class="qca-track overflow-x-auto no-scrollbar max-w-full" role="tablist" aria-label="Quantum Laboratory Switcher">
+            <button data-lab="1d" role="tab" class="lab-tab qca-pill-sm shrink-0" title="1D Exact Many-Body QCA (Key 1)">1D</button>
+            <button data-lab="2d" role="tab" class="lab-tab qca-pill-sm shrink-0" title="2D Wavefield &amp; Plaquette QCA (Key 2)">2D</button>
+            <button data-lab="3d" role="tab" class="lab-tab qca-pill-sm shrink-0" title="3D Volumetric WebGL2 QCA (Key 3)">3D</button>
+            <span class="qca-divider mx-1 shrink-0" aria-hidden="true"></span>
+            <button data-lab="shor" role="tab" class="lab-tab qca-pill-sm shrink-0" title="Exact 2^N Shor's Algorithm (Key 4)">Shor</button>
+            <button data-lab="qca-shor" role="tab" class="lab-tab qca-pill-sm shrink-0" title="Raussendorf 2D Margolus QCA-Shor (Key 5)">QCA-Shor</button>
+          </nav>
+        </div>
+
+        <!-- Right: Presets (⌘K), Snapshot, Fullscreen (F), and 5-Theme Track -->
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btn-open-cmd" class="qca-icon-btn px-2.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]" title="Open Showcase Presets (⌘K or /)">
+            <span>Presets</span>
+            <kbd class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)]">&#8984;K</kbd>
+          </button>
+
+          <button id="btn-snapshot" class="qca-icon-btn" title="Export active canvas as PNG">
+            PNG
+          </button>
+
+          <button id="btn-fullscreen" class="qca-icon-btn" title="Toggle Exhibition Mode (F)">
+            &#9974;
+          </button>
+
+          <div class="qca-track overflow-x-auto no-scrollbar max-w-full" role="radiogroup" aria-label="Visual Theme">
+            <button data-theme-choice="system" title="System (T to cycle)" class="theme-btn qca-pill-sm shrink-0">
+              <span class="inline-block w-2 h-2 rounded-full border border-slate-400/70 shrink-0" style="background: linear-gradient(135deg, #0b0f17 50%, #22d3ee 50%);"></span>
+              <span class="hidden sm:inline">System</span>
+            </button>
+            <button data-theme-choice="scientific" title="Scientific Publication Plate" class="theme-btn qca-pill-sm shrink-0">
+              <span class="inline-block w-2 h-2 rounded-full border border-stone-400/70 shrink-0" style="background: linear-gradient(135deg, #fcfbf7 50%, #0c4a6e 50%);"></span>
+              <span class="hidden sm:inline">Scientific</span>
+            </button>
+            <button data-theme-choice="vertigo" title="Bright-White Sci-Fi Day-Mode" class="theme-btn qca-pill-sm shrink-0">
+              <span class="inline-block w-2 h-2 rounded-full border border-slate-300 shrink-0" style="background: linear-gradient(135deg, #ffffff 45%, #ff3d00 45%, #0055ff 80%);"></span>
+              <span class="hidden sm:inline">Vertigo</span>
+            </button>
+            <button data-theme-choice="phosphor" title="Vector CRT Oscilloscope" class="theme-btn qca-pill-sm shrink-0">
+              <span class="inline-block w-2 h-2 rounded-full border border-emerald-700 shrink-0" style="background: linear-gradient(135deg, #030806 45%, #22e58b 45%);"></span>
+              <span class="hidden sm:inline">Phosphor</span>
+            </button>
+            <button data-theme-choice="kintsugi" title="Washi Paper, Sumi Ink &amp; Gold Leaf" class="theme-btn qca-pill-sm shrink-0">
+              <span class="inline-block w-2 h-2 rounded-full border border-amber-700/50 shrink-0" style="background: linear-gradient(135deg, #f4ecde 45%, #c28e0e 45%, #b42318 82%);"></span>
+              <span class="hidden sm:inline">Kintsugi</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Floating Exit Pill in Exhibition Mode (F) -->
+    <button id="exhibition-exit" class="fixed top-3 right-3 z-50 qca-icon-btn shadow-md !bg-[var(--card)] px-3" title="Exit Exhibition Mode (F or Esc)">
+      Exit Exhibition (F)
+    </button>
+
+    <!-- Active Lab Subtitle Bar -->
+    <div id="spa-subbar" class="max-w-6xl mx-auto px-4 sm:px-6 pt-4 pb-1 flex flex-wrap items-baseline justify-between gap-2">
+      <div class="min-w-0">
+        <h1 id="spa-lab-title" class="text-base sm:text-lg font-medium tracking-tight text-[var(--foreground)]">
+          1D Exact Many-Body QCA
+        </h1>
+        <p id="spa-lab-subtitle" class="text-xs text-[var(--muted-foreground)] mt-0.5">
+          Soap-bubble Bloch spheres &middot; feathered entanglement harp &middot; spacetime worldsheet &middot; 2<sup>N</sup> Hilbert constellation
+        </p>
+      </div>
+      <div id="spa-cross-bridge" class="flex items-center gap-2 shrink-0"></div>
+    </div>
+
+    <!-- Unified SPA Stage (5 Lazy-Mounted, Pause-on-Switch Panes) -->
+    <main id="spa-stage" class="max-w-6xl mx-auto px-4 sm:px-6 pt-2 pb-10">
+      <section id="lab-pane-1d" class="lab-pane space-y-5" aria-label="1D Many-Body QCA"></section>
+      <section id="lab-pane-2d" class="lab-pane space-y-5" aria-label="2D Wavefield &amp; Plaquette QCA"></section>
+      <section id="lab-pane-3d" class="lab-pane space-y-5" aria-label="3D Volumetric QCA"></section>
+      <section id="lab-pane-shor" class="lab-pane space-y-5" aria-label="Shor's Algorithm"></section>
+      <section id="lab-pane-qca-shor" class="lab-pane space-y-5" aria-label="Raussendorf 2D QCA-Shor"></section>
+    </main>
+
+    <!-- ⌘K Showcase Command Palette -->
+    <div id="cmd-backdrop" class="hidden" role="dialog" aria-modal="true" aria-label="Showcase Presets">
+      <div id="cmd-dialog">
+        <div class="px-4 py-3 border-b border-[var(--card-border)] flex items-center gap-2.5">
+          <span class="text-xs font-mono text-[var(--muted-foreground)]">&#8984;K</span>
+          <input id="cmd-input" type="text" placeholder="Jump to a physics preset or lab (e.g. hofstadter, gliders, pxp, shor 35)…" class="w-full bg-transparent text-sm text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none" autocomplete="off" />
+          <kbd class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)] shrink-0">Esc</kbd>
+        </div>
+        <div id="cmd-list" class="p-2 max-h-[60vh] overflow-y-auto space-y-1"></div>
+        <div class="px-4 py-2 border-t border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--muted-foreground)]">
+          <span>&#8593;&#8595; navigate &middot; &#8629; launch</span>
+          <span>Keys 1&ndash;5 switch labs &middot; T theme &middot; M view &middot; F exhibition</span>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
