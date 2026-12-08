@@ -45,6 +45,9 @@ constexpr float CELL_SIZE = 0.03125f;     // 1.0 / 32.0
 constexpr float INV_CELL_SIZE = 32.0f;
 
 constexpr uint32_t DEFAULT_PARTICLES = 8000000;
+constexpr uint32_t REFERENCE_PARTICLES = 8000000;
+constexpr uint32_t PARTICLES_MIN = 500000;            // 0.5M slider floor
+constexpr uint32_t PARTICLES_MAX_HARD_CAP = 500000000; // 500M hard ceiling (4.0 GB/SSBO, 16 GB A+B on 48 GB M5 Pro)
 constexpr uint32_t DEFAULT_MG_CYCLES = 2;
 
 // v5/v7 Multigrid schedule & sweep modes
@@ -106,27 +109,29 @@ constexpr float TOOL_RADIUS_MIN   = 0.25f;
 constexpr float TOOL_RADIUS_MAX   = 1.25f;
 
 // v3.3 Pure-Shader HUD Flags & Hover IDs (shared 1:1 between C++ hit-test and GLSL render)
-constexpr uint32_t HUD_FLAG_SHOW          = 1u << 0;
-constexpr uint32_t HUD_FLAG_DROPDOWN      = 1u << 1;
-constexpr uint32_t HUD_FLAG_INVERT        = 1u << 2;
-constexpr uint32_t HUD_FLAG_DRAG_STRENGTH = 1u << 3;
-constexpr uint32_t HUD_FLAG_DRAG_RADIUS   = 1u << 4;
+constexpr uint32_t HUD_FLAG_SHOW           = 1u << 0;
+constexpr uint32_t HUD_FLAG_DROPDOWN       = 1u << 1;
+constexpr uint32_t HUD_FLAG_INVERT         = 1u << 2;
+constexpr uint32_t HUD_FLAG_DRAG_STRENGTH  = 1u << 3;
+constexpr uint32_t HUD_FLAG_DRAG_RADIUS    = 1u << 4;
+constexpr uint32_t HUD_FLAG_DRAG_PARTICLES = 1u << 5;
 
-constexpr uint32_t HUD_HOVER_NONE     = 0u;
-constexpr uint32_t HUD_HOVER_DROPDOWN = 1u;
-constexpr uint32_t HUD_HOVER_ITEM_0   = 2u;
-constexpr uint32_t HUD_HOVER_ITEM_1   = 3u;
-constexpr uint32_t HUD_HOVER_ITEM_2   = 4u;
-constexpr uint32_t HUD_HOVER_ITEM_3   = 5u;
-constexpr uint32_t HUD_HOVER_STRENGTH = 6u;
-constexpr uint32_t HUD_HOVER_RADIUS   = 7u;
-constexpr uint32_t HUD_HOVER_INVERT   = 8u;
+constexpr uint32_t HUD_HOVER_NONE      = 0u;
+constexpr uint32_t HUD_HOVER_DROPDOWN  = 1u;
+constexpr uint32_t HUD_HOVER_ITEM_0    = 2u;
+constexpr uint32_t HUD_HOVER_ITEM_1    = 3u;
+constexpr uint32_t HUD_HOVER_ITEM_2    = 4u;
+constexpr uint32_t HUD_HOVER_ITEM_3    = 5u;
+constexpr uint32_t HUD_HOVER_STRENGTH  = 6u;
+constexpr uint32_t HUD_HOVER_RADIUS    = 7u;
+constexpr uint32_t HUD_HOVER_INVERT    = 8u;
+constexpr uint32_t HUD_HOVER_PARTICLES = 9u;
 
-// v3.3 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
+// v3.3/v10 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
 constexpr float HUD_PANEL_X       = 18.0f;
 constexpr float HUD_PANEL_Y       = 18.0f;
 constexpr float HUD_PANEL_W       = 244.0f;
-constexpr float HUD_PANEL_H       = 196.0f; // y = 18..214
+constexpr float HUD_PANEL_H       = 242.0f; // y = 18..260
 constexpr float HUD_INNER_X0      = 30.0f;
 constexpr float HUD_INNER_X1      = 250.0f; // width = 220
 constexpr float HUD_TRACK_X0      = 36.0f;
@@ -141,6 +146,8 @@ constexpr float HUD_RADIUS_Y0     = 138.0f;
 constexpr float HUD_RADIUS_Y1     = 160.0f; // track center y = 149
 constexpr float HUD_INVERT_Y0     = 172.0f;
 constexpr float HUD_INVERT_Y1     = 200.0f;
+constexpr float HUD_PARTICLES_Y0  = 224.0f;
+constexpr float HUD_PARTICLES_Y1  = 246.0f; // track center y = 235
 
 // SimUBO.flags bitmask
 constexpr uint32_t SIM_FLAG_STATS        = 1u << 0; // Reset stats & accumulate pass-0 particle stats in g2p_advect
@@ -188,7 +195,7 @@ constexpr uint32_t BIND_SIM_STATS        = 11; // SimStats (128B)
 constexpr uint32_t BIND_MG_P_COARSE      = 12; // float[MG_COARSE_CELLS] (FP32)
 constexpr uint32_t BIND_MG_RHS_COARSE    = 13; // f16vec2[MG_COARSE_CELLS]
 
-// Set 0, Binding 0: Simulation uniform buffer (std140, 112 bytes)
+// Set 0, Binding 0: Simulation uniform buffer (std140, 128 bytes)
 struct alignas(16) SimUBO {
     uint32_t num_particles;
     uint32_t frame_idx;
@@ -207,15 +214,21 @@ struct alignas(16) SimUBO {
     float    tool_pos_radius[4];   // xyz = 3D world pos inside tank, w = brush radius (default 0.55m)
     float    tool_vel_strength[4]; // xyz = 3D drag vel (Stir) or ray dir (AirJet), w = strength (>0 active)
     uint32_t tool_params[4];       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
+
+    // v10 Dynamic Resolution Scaling (resolution-invariant mass & thickness optics)
+    float    mass_scale;           // 8,000,000.0f / float(num_particles)
+    float    thick_weight_scale;   // float(thick_stride) * mass_scale (4.0 at 8M -> bit-identical)
+    uint32_t thick_mask;           // thick_stride - 1 (power of 2 minus 1; 3 at 8M)
+    float    particle_spacing;     // inter-particle spacing (m) at num_particles
 };
-static_assert(sizeof(SimUBO) == 112, "SimUBO size mismatch");
+static_assert(sizeof(SimUBO) == 128, "SimUBO size mismatch");
 
 // Compute push constants for simulation passes (16 bytes)
 struct SimPushConstants {
-    int32_t pass_param; // mg_smooth: level(0..3); mg_restrict: coarse_level(1..3); mg_prolong: fine_level(0..2); stats: 0/1
-    int32_t iter_idx;   // mg_smooth: num_sweeps in LDS (e.g. 2..4)
-    float   sor_omega;  // mg_smooth: RB-SOR relaxation omega (e.g. 1.55)
-    float   param_f;    // auxiliary float
+    int32_t pass_param; // mg_smooth: level; mg_restrict/prolong: level; stats: 0/1; sort_scan_top: num_blocks; resample: N_old
+    int32_t iter_idx;   // mg_smooth: num_sweeps; resample: N_new
+    float   sor_omega;  // mg_smooth: RB-SOR omega; g2p_advect: vel_damp; resample: jitter_radius
+    float   param_f;    // g2p_advect: foam_damp
 };
 static_assert(sizeof(SimPushConstants) == 16, "SimPushConstants size mismatch");
 
@@ -263,7 +276,7 @@ struct alignas(16) SimStats {
 };
 static_assert(sizeof(SimStats) == 128, "SimStats size mismatch");
 
-// Set 1, Binding 0: Render uniform buffer (std140, 448 bytes)
+// Set 1, Binding 0: Render uniform buffer (std140, 480 bytes)
 struct alignas(16) RenderUBO {
     float view[16];
     float proj[16];
@@ -283,11 +296,22 @@ struct alignas(16) RenderUBO {
     float    tool_vel_strength[4]; // xyz = 3D drag vel or aim ray dir, w = strength
     uint32_t tool_params[4];       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
 
-    // v3.3 Pure-Shader Interactive HUD state (top-left panel)
-    float    hud_values[4]; // x = strength_norm [0..1], y = strength_raw [0.2..3.0], z = radius_norm [0..1], w = radius_raw [0.25..1.25]
-    uint32_t hud_state[4];  // x = hud_flags, y = hover_id (0..8), z = active_tool (0..3), w = dpi_scale_x100
+    // v3.3/v10 Pure-Shader Interactive HUD state (top-left panel)
+    float    hud_values[4];      // x = strength_norm [0..1], y = strength_raw, z = radius_norm [0..1], w = radius_raw
+    uint32_t hud_state[4];       // x = hud_flags, y = hover_id (0..9), z = active_tool (0..3), w = dpi_scale_x100
+    float    hud_particles[4];   // x = particle_norm [0..1], y = float(N), z = float(N_max), w = thick_weight_scale
+    uint32_t hud_particles_u[4]; // x = N_active, y = N_max, z = thick_mask, w = 0
 };
-static_assert(sizeof(RenderUBO) == 448, "RenderUBO size mismatch");
+static_assert(sizeof(RenderUBO) == 480, "RenderUBO size mismatch");
+
+// Helper: power-of-2 thickness stride targeting ~2M thickness atomics/frame (exact 4 at 8M)
+inline uint32_t compute_thick_stride(uint32_t num_particles) {
+    uint32_t target = (num_particles + 1000000u) / 2000000u;
+    if (target < 1u) target = 1u;
+    uint32_t p2 = 1u;
+    while (p2 < target && p2 < 1024u) p2 <<= 1u;
+    return p2;
+}
 
 // Push constants for depth_smooth.comp (16 bytes)
 struct SmoothPushConstants {

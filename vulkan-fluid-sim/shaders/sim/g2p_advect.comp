@@ -280,8 +280,9 @@ void main() {
     float fx      = (ndc.x * 0.5 + 0.5) * ren.viewport_viz.x;
     float fy      = (ndc.y * 0.5 + 0.5) * ren.viewport_viz.y;
 
-    // Stage C.1: Direct 1-in-4 strided half-res thickness & spray accumulation (zero XOR shuffles!)
-    if ((viz_mode == VIZ_COMBINED || viz_mode == VIZ_FLUID_ONLY) && ((id & 3u) == 0u)) {
+    // Stage C.1: Dynamic power-of-2 strided half-res thickness & spray accumulation
+    // (sim.thick_mask = stride - 1 == 3u at 8M; sim.thick_weight_scale = stride * 8e6/N == 4.0 at 8M -> bit-identical!)
+    if ((viz_mode == VIZ_COMBINED || viz_mode == VIZ_FLUID_ONLY) && ((id & sim.thick_mask) == 0u)) {
         int HW = max(W >> 1, 1);
         int HH = max(H >> 1, 1);
         int hx = clamp(int(fx * 0.5), 0, HW - 1);
@@ -290,10 +291,10 @@ void main() {
 
         float half_pix_w    = (2.0 * view_depth) / max(ren.cam_pos.w, 1.0);
         float half_pix_area = max(half_pix_w * half_pix_w, 1e-6);
-        float vol_scale     = 8000000.0 / max(float(sim.num_particles), 1.0);
-        float dL = clamp((PARTICLE_VOL_8M * vol_scale) / half_pix_area, 0.001, 0.25);
+        float thick_w       = max(sim.thick_weight_scale, 1e-4);
+        float dL_eff        = clamp((PARTICLE_VOL_8M * thick_w) / half_pix_area, 0.001, max(1.0, 0.25 * thick_w));
 
-        uint t_add = max(1u, uint(round(dL * 4.0 * RASTER_THICK_SCALE)));
+        uint t_add = max(1u, uint(round(dL_eff * RASTER_THICK_SCALE)));
         atomicAdd(raster_thick[hidx * 2u], t_add);
         if (foam > 0.06) {
             uint f_add = uint(round(float(t_add) * foam));
@@ -302,11 +303,12 @@ void main() {
     }
 
     // Stage C.2: Tapered spherical footprint + Non-Atomic Early-Z + 32-bit atomicMin
-    float base_r      = max(ren.domain_min.w, 0.014);
+    // Matches particle_raster.comp bit-for-bit across 0.5M..500M (floor 0.0045m / 0.55px)
+    float base_r      = max(ren.domain_min.w, 0.0045);
     float spray_taper = mix(1.0, 0.64, smoothstep(0.28, 0.88, foam));
     float mode_scale  = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 1.02 : (1.36 * spray_taper);
     float radius_w    = base_r * mode_scale;
-    float r_px        = clamp((radius_w * ren.cam_pos.w) / view_depth, 0.65, 5.2);
+    float r_px        = clamp((radius_w * ren.cam_pos.w) / view_depth, 0.55, 5.2);
 
     int x0 = max(int(floor(fx - r_px)), 0);
     int x1 = min(int(ceil(fx + r_px)) - 1, W - 1);

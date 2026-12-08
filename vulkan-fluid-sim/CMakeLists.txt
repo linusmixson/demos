@@ -50,6 +50,7 @@ set(SIM_SHADERS
     sim/sort_scan_blocks.comp
     sim/sort_scan_top.comp
     sim/sort_scatter.comp
+    sim/resample_particles.comp
 )
 
 set(RENDER_SHADERS

@@ -767,6 +767,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
     bool invert_on     = (flags & HUD_FLAG_INVERT) != 0u;
     bool drag_str      = (flags & HUD_FLAG_DRAG_STRENGTH) != 0u;
     bool drag_rad      = (flags & HUD_FLAG_DRAG_RADIUS) != 0u;
+    bool drag_part     = (flags & HUD_FLAG_DRAG_PARTICLES) != 0u;
     uint hover_id      = ren.hud_state.y;
     uint active_tool   = min(ren.hud_state.z, 3u);
     vec3 accent        = toolAccentColor(active_tool, invert_on);
@@ -991,6 +992,99 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
         float d_kn = length(p - vec2(knob_x, 186.0)) - 4.2;
         if (d_kn <= 0.8) {
             res = mix(res, vec3(0.96, 0.99, 1.00), smoothstep(0.8, -0.4, d_kn));
+        }
+    }
+
+    // --- Subtle separator above v10 Particle Count Resolution Slider (y = 205) ---
+    if (abs(p.y - 205.5) < 0.6 && p.x >= HUD_INNER_X0 && p.x <= HUD_INNER_X1) {
+        res = mix(res, vec3(0.24, 0.36, 0.54), 0.55);
+    }
+
+    // --- v10 Particles label + dynamic readout ("PARTICLES" ... "8.0M" / "64.0M" / "500M") at y=210..220 ---
+    if (p.y >= 210.0 && p.y < 220.0) {
+        if (p.x >= HUD_INNER_X0 && p.x < 110.0) {
+            int slot = int(floor((p.x - HUD_INNER_X0) / 8.0));
+            float ox = p.x - HUD_INNER_X0 - float(slot) * 8.0;
+            if (ox < 6.0 && slot >= 0 && slot < 9) {
+                const int lbl[9] = int[](80,65,82,84,73,67,76,69,83); // "PARTICLES"
+                if (sampleGlyph(lbl[slot], int(ox * 0.5), int((p.y - 210.0) * 0.5))) {
+                    res = mix(res, vec3(0.76, 0.85, 0.94), 0.90);
+                }
+            }
+        } else if (p.x >= 210.0 && p.x < 250.0) {
+            float n_m = max(float(ren.hud_particles_u.x) * 1.0e-6, 0.05);
+            int ch = 0;
+            float x_start = 218.0;
+            int n_chars = 4;
+            if (n_m >= 9.95 && n_m < 99.95) {
+                x_start = 210.0;
+                n_chars = 5;
+            }
+            if (p.x >= x_start) {
+                int slot = int(floor((p.x - x_start) / 8.0));
+                float ox = p.x - x_start - float(slot) * 8.0;
+                if (ox < 6.0 && slot >= 0 && slot < n_chars) {
+                    if (n_m < 9.95) {
+                        int v10 = clamp(int(round(n_m * 10.0)), 1, 99);
+                        ch = (slot == 0) ? (48 + v10 / 10) :
+                             (slot == 1) ? 46 :
+                             (slot == 2) ? (48 + (v10 % 10)) : 77; // "8.0M"
+                    } else if (n_m < 99.95) {
+                        int v10 = clamp(int(round(n_m * 10.0)), 100, 999);
+                        ch = (slot == 0) ? (48 + v10 / 100) :
+                             (slot == 1) ? (48 + (v10 / 10) % 10) :
+                             (slot == 2) ? 46 :
+                             (slot == 3) ? (48 + (v10 % 10)) : 77; // "32.0M"
+                    } else {
+                        int v1 = clamp(int(round(n_m)), 100, 999);
+                        ch = (slot == 0) ? (48 + v1 / 100) :
+                             (slot == 1) ? (48 + (v1 / 10) % 10) :
+                             (slot == 2) ? (48 + (v1 % 10)) : 77; // "500M"
+                    }
+                    if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 210.0) * 0.5))) {
+                        vec3 part_col = mix(vec3(0.32, 0.96, 0.80), vec3(1.00, 0.80, 0.34), clamp(ren.hud_particles.x, 0.0, 1.0));
+                        res = mix(res, part_col, 0.96);
+                    }
+                }
+            }
+        }
+    }
+
+    // --- v10 Logarithmic Particles Slider Track & Thumb (y center = 235) ---
+    {
+        float ty = 0.5 * (HUD_PARTICLES_Y0 + HUD_PARTICLES_Y1); // 235.0
+        float norm = clamp(ren.hud_particles.x, 0.0, 1.0);
+        float thumb_x = mix(HUD_TRACK_X0, HUD_TRACK_X1, norm);
+        bool hot = (hover_id == HUD_HOVER_PARTICLES) || drag_part;
+        vec3 p_acc = mix(vec3(0.18, 0.88, 0.74), vec3(1.00, 0.72, 0.18), norm);
+
+        // Subtle logarithmic decade tick marks (5M, 50M at 1/3 and 2/3 of 0.5M..500M range)
+        if (p.y >= ty + 4.5 && p.y <= ty + 8.0) {
+            float tx1 = mix(HUD_TRACK_X0, HUD_TRACK_X1, 0.333333);
+            float tx2 = mix(HUD_TRACK_X0, HUD_TRACK_X1, 0.666667);
+            if (abs(p.x - tx1) < 0.7 || abs(p.x - tx2) < 0.7) {
+                res = mix(res, vec3(0.38, 0.54, 0.72), 0.55);
+            }
+        }
+
+        float d_trk = sdRoundBox(p, vec2(HUD_TRACK_X0, ty - 2.6), vec2(HUD_TRACK_X1, ty + 2.6), 2.6);
+        if (d_trk <= 1.0) {
+            float cov = smoothstep(1.0, -0.5, d_trk);
+            float u_trk = clamp((p.x - HUD_TRACK_X0) / max(HUD_TRACK_X1 - HUD_TRACK_X0, 1.0), 0.0, 1.0);
+            vec3 trk_col = (p.x <= thumb_x)
+                ? mix(vec3(0.14, 0.78, 0.68), vec3(1.00, 0.72, 0.18), u_trk)
+                : vec3(0.11, 0.155, 0.235);
+            res = mix(res, trk_col, cov * 0.95);
+        }
+
+        float thumb_r = hot ? 7.6 : 6.2;
+        float d_th = length(p - vec2(thumb_x, ty)) - thumb_r;
+        if (d_th < 6.0) {
+            if (hot) res += p_acc * exp(-max(d_th, 0.0) * 0.65) * 0.42;
+            float cov = smoothstep(0.9, -0.4, d_th);
+            float rim = smoothstep(1.4, 0.0, abs(d_th));
+            res = mix(res, vec3(0.94, 0.98, 1.00), cov);
+            res = mix(res, p_acc, rim * (hot ? 0.95 : 0.78));
         }
     }
 

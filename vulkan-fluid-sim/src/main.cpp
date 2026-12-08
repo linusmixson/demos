@@ -19,6 +19,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #ifdef __APPLE__
 #include <unistd.h>
@@ -68,12 +69,44 @@ struct HudUiState {
     bool invert_latched = false;
     bool dragging_strength = false;
     bool dragging_radius = false;
+    bool dragging_particles = false;
     uint32_t hover_id = sim_abi::HUD_HOVER_NONE;
     uint32_t active_tool = sim_abi::TOOL_STIR;
     float strength = 1.0f;
     float radius = 0.55f;
     uint32_t dpi_scale_x100 = 100u;
+    uint32_t particles = sim_abi::DEFAULT_PARTICLES;
+    uint32_t max_particles = sim_abi::PARTICLES_MAX_HARD_CAP;
 };
+
+float hud_particle_norm_from_count(uint32_t n, uint32_t n_max) {
+    const double lo = static_cast<double>(sim_abi::PARTICLES_MIN);
+    const double hi = std::max(lo * 2.0, static_cast<double>(n_max));
+    const double cur = std::clamp(static_cast<double>(n), lo, hi);
+    return static_cast<float>(std::clamp(std::log(cur / lo) / std::log(hi / lo), 0.0, 1.0));
+}
+
+uint32_t hud_particle_count_from_norm(float t, uint32_t n_max) {
+    const double lo = static_cast<double>(sim_abi::PARTICLES_MIN);
+    const double hi = std::max(lo * 2.0, static_cast<double>(n_max));
+    const double raw = lo * std::pow(hi / lo, static_cast<double>(std::clamp(t, 0.0f, 1.0f)));
+    double step = 100000.0;
+    if (raw >= 200000000.0)     step = 5000000.0;
+    else if (raw >= 50000000.0) step = 2000000.0;
+    else if (raw >= 10000000.0) step = 1000000.0;
+    else if (raw >= 2000000.0)  step = 250000.0;
+    const double snapped = std::round(raw / step) * step;
+    return static_cast<uint32_t>(std::clamp(snapped, lo, hi));
+}
+
+std::string format_particle_count(uint32_t n) {
+    std::ostringstream oss;
+    const double m = static_cast<double>(n) * 1.0e-6;
+    if (m >= 100.0)      oss << std::fixed << std::setprecision(0) << m << "M";
+    else if (m >= 10.0)  oss << std::fixed << std::setprecision(1) << m << "M";
+    else                 oss << std::fixed << std::setprecision(2) << m << "M";
+    return oss.str();
+}
 
 uint32_t hud_hit_test(float mx, float my, const HudUiState& hud) {
     if (!hud.show_hud) return sim_abi::HUD_HOVER_NONE;
@@ -100,6 +133,10 @@ uint32_t hud_hit_test(float mx, float my, const HudUiState& hud) {
         if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
             my >= sim_abi::HUD_INVERT_Y0 && my <= sim_abi::HUD_INVERT_Y1) {
             return sim_abi::HUD_HOVER_INVERT;
+        }
+        if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
+            my >= sim_abi::HUD_PARTICLES_Y0 && my <= sim_abi::HUD_PARTICLES_Y1) {
+            return sim_abi::HUD_HOVER_PARTICLES;
         }
     }
     return sim_abi::HUD_HOVER_NONE;
@@ -234,7 +271,7 @@ struct OrbitCamera {
 
         const float focal_y_px = 0.5f * static_cast<float>(height) * fy;
         const float p_scale = std::cbrt(8000000.0f / static_cast<float>(std::max(num_particles, 1u)));
-        const float particle_radius = std::clamp(0.0165f * p_scale, 0.012f, 0.045f);
+        const float particle_radius = 0.0165f * std::clamp(p_scale, 0.38f, 2.60f);
 
         ubo.cam_pos[0] = eye.x;
         ubo.cam_pos[1] = eye.y;
@@ -314,15 +351,31 @@ struct OrbitCamera {
         ubo.hud_values[3] = r_raw;
 
         uint32_t hflags = 0u;
-        if (hud.show_hud)          hflags |= sim_abi::HUD_FLAG_SHOW;
-        if (hud.dropdown_open)     hflags |= sim_abi::HUD_FLAG_DROPDOWN;
-        if (hud.invert_latched)    hflags |= sim_abi::HUD_FLAG_INVERT;
-        if (hud.dragging_strength) hflags |= sim_abi::HUD_FLAG_DRAG_STRENGTH;
-        if (hud.dragging_radius)   hflags |= sim_abi::HUD_FLAG_DRAG_RADIUS;
+        if (hud.show_hud)           hflags |= sim_abi::HUD_FLAG_SHOW;
+        if (hud.dropdown_open)      hflags |= sim_abi::HUD_FLAG_DROPDOWN;
+        if (hud.invert_latched)     hflags |= sim_abi::HUD_FLAG_INVERT;
+        if (hud.dragging_strength)  hflags |= sim_abi::HUD_FLAG_DRAG_STRENGTH;
+        if (hud.dragging_radius)    hflags |= sim_abi::HUD_FLAG_DRAG_RADIUS;
+        if (hud.dragging_particles) hflags |= sim_abi::HUD_FLAG_DRAG_PARTICLES;
         ubo.hud_state[0] = hflags;
         ubo.hud_state[1] = hud.hover_id;
         ubo.hud_state[2] = hud.active_tool;
         ubo.hud_state[3] = hud.dpi_scale_x100;
+
+        const uint32_t safe_n = std::max(num_particles, 1u);
+        const uint32_t safe_max = std::max(hud.max_particles, safe_n);
+        const uint32_t t_stride = sim_abi::compute_thick_stride(safe_n);
+        const float m_scale = static_cast<float>(sim_abi::REFERENCE_PARTICLES) / static_cast<float>(safe_n);
+        const float t_weight = static_cast<float>(t_stride) * m_scale;
+        const uint32_t disp_n = (hud.particles > 0u) ? hud.particles : safe_n;
+        ubo.hud_particles[0] = hud_particle_norm_from_count(disp_n, safe_max);
+        ubo.hud_particles[1] = static_cast<float>(disp_n);
+        ubo.hud_particles[2] = static_cast<float>(safe_max);
+        ubo.hud_particles[3] = t_weight;
+        ubo.hud_particles_u[0] = safe_n;
+        ubo.hud_particles_u[1] = safe_max;
+        ubo.hud_particles_u[2] = t_stride - 1u;
+        ubo.hud_particles_u[3] = 0u;
     }
 };
 
@@ -369,6 +422,9 @@ struct AppConfig {
     // v3.3 Pure-Shader HUD CLI flags
     bool show_hud = false;
     bool hud_dropdown_open = false;
+
+    // v10 Scheduled headless live particle resampling events (--resample-at frame:count)
+    std::unordered_map<uint32_t, uint32_t> resample_schedule;
 
     std::string out_dir;
     std::string stats_json;
@@ -502,7 +558,8 @@ void print_usage(const char* prog) {
         << "  --tool-invert <0|1>              Invert tool (Suction for Blast / reverse Vortex)\n"
         << "  --tool-end-frame <N>             Release headless tool at frame N (0=all frames)\n"
         << "  --show-hud                       Show top-left tool HUD panel in headless mode\n"
-        << "  --hud-dropdown-open              Render top-left tool dropdown expanded (implies --show-hud)\n";
+        << "  --hud-dropdown-open              Render top-left tool dropdown expanded (implies --show-hud)\n"
+        << "  --resample-at <frame:count>      Live GPU particle resample at headless frame (repeatable)\n";
 }
 
 AppConfig parse_args(int argc, char** argv) {
@@ -602,6 +659,15 @@ AppConfig parse_args(int argc, char** argv) {
         } else if (a == "--hud-dropdown-open") {
             cfg.show_hud = true;
             cfg.hud_dropdown_open = true;
+        } else if (a == "--resample-at") {
+            const std::string spec = need("--resample-at");
+            const auto colon = spec.find(':');
+            if (colon == std::string::npos) {
+                throw std::runtime_error("Expected --resample-at <frame:count>, got: " + spec);
+            }
+            const uint32_t ev_frame = static_cast<uint32_t>(std::stoul(spec.substr(0, colon)));
+            const uint32_t ev_count = static_cast<uint32_t>(std::stoul(spec.substr(colon + 1)));
+            cfg.resample_schedule[ev_frame] = ev_count;
         } else if (a.rfind("-psn_", 0) == 0) {
             // macOS LaunchServices process serial number argument when launched from Finder
             continue;
@@ -849,22 +915,34 @@ sim_abi::SimUBO make_sim_ubo(const AppConfig& cfg, uint32_t frame_idx, float sim
     ubo.tool_params[1] = tool.active;
     ubo.tool_params[2] = tool.invert;
     ubo.tool_params[3] = tool.preview;
+
+    const uint32_t safe_n = std::max(cfg.particles, 1u);
+    const uint32_t t_stride = sim_abi::compute_thick_stride(safe_n);
+    ubo.mass_scale = static_cast<float>(sim_abi::REFERENCE_PARTICLES) / static_cast<float>(safe_n);
+    ubo.thick_weight_scale = static_cast<float>(t_stride) * ubo.mass_scale;
+    ubo.thick_mask = t_stride - 1u;
+    ubo.particle_spacing = 0.0175f * std::cbrt(ubo.mass_scale);
     return ubo;
 }
 
-int run_headless(const AppConfig& cfg) {
+int run_headless(AppConfig cfg) {
     VkContext ctx;
     ctx.init(true, {});
+
+    const uint32_t max_n = ctx.max_supported_particles();
+    cfg.particles = std::clamp(cfg.particles, sim_abi::PARTICLES_MIN, max_n);
 
     std::cout << "[Vulkan] Device: " << ctx.device_name()
               << " (" << ctx.driver_info() << ")"
               << " | N=" << cfg.particles
+              << " (max=" << max_n << ")"
               << " | Grid=" << sim_abi::GRID_X << "x" << sim_abi::GRID_Y << "x" << sim_abi::GRID_Z
               << " | Scenario=" << scenario_name(cfg.scenario_id)
               << " | Viz=" << cfg.viz_mode
               << " | AirCoupling=" << cfg.air_coupling << "\n";
 
     SimPipeline sim;
+    cfg.particles = std::clamp(cfg.particles, sim_abi::PARTICLES_MIN, ctx.max_supported_particles());
     sim.init(ctx, cfg.particles);
 
     Renderer renderer;
@@ -956,6 +1034,28 @@ int run_headless(const AppConfig& cfg) {
         const uint32_t slot = sim.current_set_idx();
         retire_slot(slot);
 
+        // Check for scheduled live GPU particle resampling at this frame
+        bool do_resample_in_cmd = false;
+        uint32_t resample_target = sim.num_particles();
+        if (auto it = cfg.resample_schedule.find(frame); it != cfg.resample_schedule.end()) {
+            resample_target = std::clamp(it->second, sim_abi::PARTICLES_MIN, sim.max_particles());
+        }
+        if (resample_target != sim.num_particles()) {
+            cfg.particles = resample_target;
+            if (resample_target > sim.capacity()) {
+                retire_slot(0);
+                retire_slot(1);
+                const sim_abi::SimUBO grow_ubo = make_sim_ubo(cfg, frame, sim_time, false, 1.0f, cam, idle_tool);
+                sim.grow_and_resample(grow_ubo, resample_target, cfg.sort_shift);
+                std::cout << "[Resample] Frame " << frame << " -> N=" << sim.num_particles()
+                          << " (grew capacity=" << sim.capacity() << ")\n";
+            } else {
+                do_resample_in_cmd = true;
+                std::cout << "[Resample] Frame " << frame << " -> N=" << resample_target
+                          << " (in-place, capacity=" << sim.capacity() << ")\n";
+            }
+        }
+
         sim_time += cfg.dt;
 
         ToolState tool{};
@@ -984,6 +1084,8 @@ int run_headless(const AppConfig& cfg) {
         hud.strength = cfg.tool_strength_set ? cfg.tool_strength : 1.0f;
         hud.radius = cfg.tool_radius;
         hud.dpi_scale_x100 = 100u;
+        hud.particles = cfg.particles;
+        hud.max_particles = sim.max_particles();
 
         const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame, sim_time, false, 1.0f, cam, tool);
         sim_abi::RenderUBO ren_ubo{};
@@ -1007,7 +1109,7 @@ int run_headless(const AppConfig& cfg) {
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vk_check(vkBeginCommandBuffer(cmd, &bi), "begin cmd");
 
-        const bool do_sort = (cfg.sort_every > 0u) &&
+        const bool do_sort = !do_resample_in_cmd && (cfg.sort_every > 0u) &&
                              (cfg.sort_init
                                   ? (frame > 0u && (frame % cfg.sort_every) == 0u)
                                   : (frame >= 16u && (((frame - 16u) % cfg.sort_every) == 0u)));
@@ -1015,13 +1117,15 @@ int run_headless(const AppConfig& cfg) {
         ctx.reset_query_pool(cmd, slot, detailed_ts);
         renderer.record_prepare_raster(cmd);
         ctx.write_timestamp(cmd, slot, TS_SIM_START);
-        if (do_sort) {
+        if (do_resample_in_cmd) {
+            sim.record_resample(cmd, sim_ubo, resample_target, cfg.sort_shift);
+        } else if (do_sort) {
             sim.record_sort(cmd, sim_ubo, cfg.sort_shift);
         }
         renderer.record_clear_raster_buffers(cmd);
         sim.record_step(cmd, slot, sim_ubo, cfg.pressure_iters, cfg.mg_mode, cfg.mg_sweeps, cfg.g2p_wg, cfg.sor_omega, run_stats, detailed_ts,
                         renderer.raster_set(slot), true, flip_z);
-        renderer.record_render(cmd, slot, sim.current_sim_set(), cfg.particles, 0, true, want_png, detailed_ts);
+        renderer.record_render(cmd, slot, sim.current_sim_set(), sim.num_particles(), 0, true, want_png, detailed_ts);
 
         vk_check(vkEndCommandBuffer(cmd), "end cmd");
 
@@ -1111,6 +1215,7 @@ int run_interactive(AppConfig cfg) {
     SDL_GetWindowSizeInPixels(window, &pix_w, &pix_h);
 
     SimPipeline sim;
+    cfg.particles = std::clamp(cfg.particles, sim_abi::PARTICLES_MIN, ctx.max_supported_particles());
     sim.init(ctx, cfg.particles);
 
     Renderer renderer;
@@ -1166,6 +1271,9 @@ int run_interactive(AppConfig cfg) {
                        ? std::clamp(cfg.tool_strength, sim_abi::TOOL_STRENGTH_MIN, sim_abi::TOOL_STRENGTH_MAX)
                        : 1.0f;
     hud.radius = std::clamp(cfg.tool_radius, sim_abi::TOOL_RADIUS_MIN, sim_abi::TOOL_RADIUS_MAX);
+    hud.particles = cfg.particles;
+    hud.max_particles = sim.max_particles();
+    auto last_particle_drag_time = std::chrono::steady_clock::now();
 
     float mouse_x = static_cast<float>(cfg.width) * 0.5f;
     float mouse_y = static_cast<float>(cfg.height) * 0.5f;
@@ -1179,7 +1287,8 @@ int run_interactive(AppConfig cfg) {
     double accum_ren_ms = 0.0;
 
     std::cout << "Interactive Controls:\n"
-              << "  Top-Left HUD Panel       : Click Tool dropdown, drag Strength/Radius sliders, toggle Invert\n"
+              << "  Top-Left HUD Panel       : Tool dropdown, Strength/Radius sliders, Invert, live PARTICLES slider (0.5M.."
+              << format_particle_count(hud.max_particles) << ")\n"
               << "  H                        : Show / Hide top-left Tool HUD panel\n"
               << "  Left-Drag / Wheel        : Orbit / Zoom camera\n"
               << "  Right-Drag / Shift+Drag  : Direct 3D Fluid & Air Tool (Stir / AirJet / Vortex / Blast)\n"
@@ -1235,6 +1344,11 @@ int run_interactive(AppConfig cfg) {
                         cfg.tool_radius = hud.radius;
                     } else if (hit == sim_abi::HUD_HOVER_INVERT) {
                         hud.invert_latched = !hud.invert_latched;
+                    } else if (hit == sim_abi::HUD_HOVER_PARTICLES) {
+                        hud.dragging_particles = true;
+                        const float t = hud_slider_norm_from_x(mouse_x);
+                        hud.particles = hud_particle_count_from_norm(t, hud.max_particles);
+                        last_particle_drag_time = std::chrono::steady_clock::now();
                     } else if (hud.dropdown_open) {
                         hud.dropdown_open = false;
                     } else if (!hud_in_panel(mouse_x, mouse_y, hud)) {
@@ -1254,6 +1368,7 @@ int run_interactive(AppConfig cfg) {
                     tool_drag = false;
                     hud.dragging_strength = false;
                     hud.dragging_radius = false;
+                    hud.dragging_particles = false;
                 }
                 if (ev.button.button == SDL_BUTTON_RIGHT) {
                     tool_drag = false;
@@ -1270,6 +1385,10 @@ int run_interactive(AppConfig cfg) {
                     hud.radius = sim_abi::TOOL_RADIUS_MIN +
                                  t * (sim_abi::TOOL_RADIUS_MAX - sim_abi::TOOL_RADIUS_MIN);
                     cfg.tool_radius = hud.radius;
+                } else if (hud.dragging_particles) {
+                    const float t = hud_slider_norm_from_x(mouse_x);
+                    hud.particles = hud_particle_count_from_norm(t, hud.max_particles);
+                    last_particle_drag_time = std::chrono::steady_clock::now();
                 } else if (orbit_drag) {
                     cam.yaw_deg -= ev.motion.xrel * 0.35f;
                     cam.pitch_deg = std::clamp(cam.pitch_deg + ev.motion.yrel * 0.35f, -80.0f, 80.0f);
@@ -1465,6 +1584,26 @@ int run_interactive(AppConfig cfg) {
             sim_time += cfg.dt;
         }
 
+        // Smooth live GPU particle count scaling (zero reset; instant in-place within capacity, tiered growth above)
+        bool do_resample_in_cmd = false;
+        uint32_t resample_target = sim.num_particles();
+        if (hud.particles != sim.num_particles()) {
+            const uint32_t desired = std::clamp(hud.particles, sim_abi::PARTICLES_MIN, sim.max_particles());
+            if (desired <= sim.capacity()) {
+                cfg.particles = desired;
+                resample_target = desired;
+                do_resample_in_cmd = true;
+            } else {
+                const double drag_idle_s = std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - last_particle_drag_time).count();
+                if (!hud.dragging_particles || drag_idle_s >= 0.12) {
+                    cfg.particles = desired;
+                    const sim_abi::SimUBO grow_ubo = make_sim_ubo(cfg, frame_idx, sim_time, blast_active, hud.strength, cam, tool);
+                    sim.grow_and_resample(grow_ubo, desired, cfg.sort_shift);
+                }
+            }
+        }
+
         const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame_idx, sim_time, blast_active, hud.strength, cam, tool);
         sim_abi::RenderUBO ren_ubo{};
         cam.fill_render_ubo(ren_ubo, renderer.width(), renderer.height(),
@@ -1487,13 +1626,15 @@ int run_interactive(AppConfig cfg) {
 
         const bool flip_z = (cam.position().z >= 0.5f * (sim_abi::DOMAIN_MIN_Z + sim_abi::DOMAIN_MAX_Z));
         if (do_step) {
-            const bool do_sort = (cfg.sort_every > 0u) &&
+            const bool do_sort = !do_resample_in_cmd && (cfg.sort_every > 0u) &&
                                  (cfg.sort_init
                                       ? (frame_idx > 0u && (frame_idx % cfg.sort_every) == 0u)
                                       : (frame_idx >= 16u && (((frame_idx - 16u) % cfg.sort_every) == 0u)));
             renderer.record_prepare_raster(cmd);
             ctx.write_timestamp(cmd, slot, TS_SIM_START);
-            if (do_sort) {
+            if (do_resample_in_cmd) {
+                sim.record_resample(cmd, sim_ubo, resample_target, cfg.sort_shift);
+            } else if (do_sort) {
                 sim.record_sort(cmd, sim_ubo, cfg.sort_shift);
             }
             renderer.record_clear_raster_buffers(cmd);
@@ -1501,10 +1642,13 @@ int run_interactive(AppConfig cfg) {
                             renderer.raster_set(slot), true, flip_z);
         } else {
             ctx.write_timestamp(cmd, slot, TS_SIM_START);
+            if (do_resample_in_cmd) {
+                sim.record_resample(cmd, sim_ubo, resample_target, cfg.sort_shift);
+            }
             if (detailed_ts) ctx.write_timestamp(cmd, slot, TS_STATS_REDUCE_END);
         }
 
-        renderer.record_render(cmd, slot, sim.current_sim_set(), cfg.particles, img_idx, do_step, take_screenshot, detailed_ts);
+        renderer.record_render(cmd, slot, sim.current_sim_set(), sim.num_particles(), img_idx, do_step, take_screenshot, detailed_ts);
         vk_check(vkEndCommandBuffer(cmd), "end cmd");
 
         VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -1588,7 +1732,8 @@ int run_interactive(AppConfig cfg) {
             const FrameTelemetry ft = decode_telemetry(frame_idx, sim_time, st, timings);
 
             std::ostringstream title;
-            title << "Vulkan 8M Fluid+Air | " << scenario_name(cfg.scenario_id)
+            title << "Vulkan Fluid+Air (" << format_particle_count(sim.num_particles()) << ")"
+                  << " | " << scenario_name(cfg.scenario_id)
                   << " | Tool:" << tool_name(cfg.tool_mode, invert_flag)
                   << " (" << std::fixed << std::setprecision(1) << hud.strength << "x)"
                   << " | Viz:" << viz_name(cfg.viz_mode)

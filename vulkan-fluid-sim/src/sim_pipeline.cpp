@@ -34,15 +34,90 @@ VkPipeline SimPipeline::create_compute_pipeline(const std::string& spv_rel_path,
     return pipe;
 }
 
+uint32_t SimPipeline::choose_tier_capacity(uint32_t needed) const {
+    const uint32_t clamped = std::clamp(needed, sim_abi::PARTICLES_MIN, max_particles_);
+    constexpr uint32_t tiers[] = {
+        8000000u, 16000000u, 32000000u, 64000000u, 128000000u, 256000000u, 500000000u
+    };
+    for (uint32_t t : tiers) {
+        if (t >= clamped) return std::min(t, max_particles_);
+    }
+    return max_particles_;
+}
+
+void SimPipeline::write_particle_descriptors() {
+    auto write_set = [&](VkDescriptorSet ds, const VkBufferResource& ubo_buf,
+                         const VkBufferResource& pos_buf, const VkBufferResource& vel_buf,
+                         const VkBufferResource& air_prev, const VkBufferResource& air_curr) {
+        const VkBufferResource* bufs[14] = {
+            &ubo_buf, &pos_buf, &vel_buf, &p2g_accum_,
+            &grid_fluid_vel_, &air_prev, &air_curr, &grid_mac_old_,
+            &grid_mac_new_, &grid_pressure_, &grid_pressure_rhs_, &stats_buf_,
+            &mg_p_coarse_, &mg_rhs_coarse_
+        };
+        std::array<VkDescriptorBufferInfo, 14> infos{};
+        std::array<VkWriteDescriptorSet, 14> writes{};
+        for (uint32_t i = 0; i < 14; ++i) {
+            infos[i].buffer = bufs[i]->buffer;
+            infos[i].offset = 0;
+            infos[i].range = bufs[i]->size;
+
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = ds;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = (i == 0) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                                : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(ctx_->device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    };
+
+    write_set(desc_sets_[0][0], sim_ubo_[0], pos_aux_a_, vel_aux_a_, grid_air_a_, grid_air_b_);
+    write_set(desc_sets_[0][1], sim_ubo_[0], pos_aux_b_, vel_aux_b_, grid_air_a_, grid_air_b_);
+    write_set(desc_sets_[1][0], sim_ubo_[1], pos_aux_a_, vel_aux_a_, grid_air_b_, grid_air_a_);
+    write_set(desc_sets_[1][1], sim_ubo_[1], pos_aux_b_, vel_aux_b_, grid_air_b_, grid_air_a_);
+
+    constexpr uint32_t sort_binding_ids[5] = {0u, 1u, 3u, 4u, 5u};
+    auto write_sort_set = [&](VkDescriptorSet ds, const VkBufferResource& vel_in,
+                              const VkBufferResource& pos_out, const VkBufferResource& vel_out) {
+        const VkBufferResource* bufs[5] = {
+            &sort_counts_, &sort_block_base_, &vel_in, &pos_out, &vel_out
+        };
+        std::array<VkDescriptorBufferInfo, 5> infos{};
+        std::array<VkWriteDescriptorSet, 5> writes{};
+        for (uint32_t i = 0; i < 5; ++i) {
+            infos[i].buffer = bufs[i]->buffer;
+            infos[i].offset = 0;
+            infos[i].range = bufs[i]->size;
+
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = ds;
+            writes[i].dstBinding = sort_binding_ids[i];
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(ctx_->device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    };
+    write_sort_set(sort_sets_[0], vel_aux_a_, pos_aux_b_, vel_aux_b_); // bank 0 (A -> B)
+    write_sort_set(sort_sets_[1], vel_aux_b_, pos_aux_a_, vel_aux_a_); // bank 1 (B -> A)
+}
+
 void SimPipeline::init(const VkContext& ctx, uint32_t num_particles) {
     ctx_ = &ctx;
-    num_particles_ = num_particles;
+    max_particles_ = ctx.max_supported_particles();
+    num_particles_ = std::clamp(num_particles, sim_abi::PARTICLES_MIN, max_particles_);
+    // Start at max(num_particles, 8M) so small runs stay lean (256 MB) while large CLI runs allocate exact requested size
+    capacity_ = std::max(num_particles_, sim_abi::DEFAULT_PARTICLES);
+    capacity_ = std::min(capacity_, max_particles_);
     sim_set_idx_ = 0;
     particle_bank_ = 0;
+    steps_since_sort_ = 0;
 
-    // v8: 16B/particle total with ping-pong A/B banks + 2-pass hierarchical spatial binning
-    const VkDeviceSize pos_bytes        = static_cast<VkDeviceSize>(num_particles_) * 8;
-    const VkDeviceSize vel_bytes        = static_cast<VkDeviceSize>(num_particles_) * 8;
+    // v10: 16B/particle total with ping-pong A/B banks + 2-pass hierarchical spatial binning + live GPU resampler
+    const VkDeviceSize pos_bytes        = static_cast<VkDeviceSize>(capacity_) * 8;
+    const VkDeviceSize vel_bytes        = static_cast<VkDeviceSize>(capacity_) * 8;
     const VkDeviceSize sort_count_bytes = static_cast<VkDeviceSize>(sim_abi::SORT_MAX_BINS) * sizeof(uint32_t);
     const VkDeviceSize sort_block_bytes = static_cast<VkDeviceSize>(sim_abi::SORT_MAX_BLOCKS) * sizeof(uint32_t);
     const VkDeviceSize g_i32x4_bytes    = static_cast<VkDeviceSize>(sim_abi::GRID_CELLS) * 16;
@@ -166,61 +241,7 @@ void SimPipeline::init(const VkContext& ctx, uint32_t num_particles) {
     sort_sets_[0]    = flat_sets[4];
     sort_sets_[1]    = flat_sets[5];
 
-    auto write_set = [&](VkDescriptorSet ds, const VkBufferResource& ubo_buf,
-                         const VkBufferResource& pos_buf, const VkBufferResource& vel_buf,
-                         const VkBufferResource& air_prev, const VkBufferResource& air_curr) {
-        const VkBufferResource* bufs[14] = {
-            &ubo_buf, &pos_buf, &vel_buf, &p2g_accum_,
-            &grid_fluid_vel_, &air_prev, &air_curr, &grid_mac_old_,
-            &grid_mac_new_, &grid_pressure_, &grid_pressure_rhs_, &stats_buf_,
-            &mg_p_coarse_, &mg_rhs_coarse_
-        };
-        std::array<VkDescriptorBufferInfo, 14> infos{};
-        std::array<VkWriteDescriptorSet, 14> writes{};
-        for (uint32_t i = 0; i < 14; ++i) {
-            infos[i].buffer = bufs[i]->buffer;
-            infos[i].offset = 0;
-            infos[i].range = bufs[i]->size;
-
-            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i].dstSet = ds;
-            writes[i].dstBinding = i;
-            writes[i].descriptorCount = 1;
-            writes[i].descriptorType = (i == 0) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                                                : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            writes[i].pBufferInfo = &infos[i];
-        }
-        vkUpdateDescriptorSets(ctx_->device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
-    };
-
-    write_set(desc_sets_[0][0], sim_ubo_[0], pos_aux_a_, vel_aux_a_, grid_air_a_, grid_air_b_);
-    write_set(desc_sets_[0][1], sim_ubo_[0], pos_aux_b_, vel_aux_b_, grid_air_a_, grid_air_b_);
-    write_set(desc_sets_[1][0], sim_ubo_[1], pos_aux_a_, vel_aux_a_, grid_air_b_, grid_air_a_);
-    write_set(desc_sets_[1][1], sim_ubo_[1], pos_aux_b_, vel_aux_b_, grid_air_b_, grid_air_a_);
-
-    auto write_sort_set = [&](VkDescriptorSet ds, const VkBufferResource& vel_in,
-                              const VkBufferResource& pos_out, const VkBufferResource& vel_out) {
-        const VkBufferResource* bufs[5] = {
-            &sort_counts_, &sort_block_base_, &vel_in, &pos_out, &vel_out
-        };
-        std::array<VkDescriptorBufferInfo, 5> infos{};
-        std::array<VkWriteDescriptorSet, 5> writes{};
-        for (uint32_t i = 0; i < 5; ++i) {
-            infos[i].buffer = bufs[i]->buffer;
-            infos[i].offset = 0;
-            infos[i].range = bufs[i]->size;
-
-            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i].dstSet = ds;
-            writes[i].dstBinding = sort_binding_ids[i];
-            writes[i].descriptorCount = 1;
-            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            writes[i].pBufferInfo = &infos[i];
-        }
-        vkUpdateDescriptorSets(ctx_->device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
-    };
-    write_sort_set(sort_sets_[0], vel_aux_a_, pos_aux_b_, vel_aux_b_); // bank 0 (A -> B)
-    write_sort_set(sort_sets_[1], vel_aux_b_, pos_aux_a_, vel_aux_a_); // bank 1 (B -> A)
+    write_particle_descriptors();
 
     VkSpecializationMapEntry sort_map_entry{0, 0, sizeof(uint32_t)};
     const uint32_t shift_vals[2] = {1u, 2u};
@@ -237,6 +258,7 @@ void SimPipeline::init(const VkContext& ctx, uint32_t num_particles) {
     pipe_sort_scan_top_      = create_compute_pipeline("sim/sort_scan_top.comp.spv",       pl_sort_);
     pipe_sort_scatter_[0]    = create_compute_pipeline("sim/sort_scatter.comp.spv",        pl_sort_, &sort_spec[0]);
     pipe_sort_scatter_[1]    = create_compute_pipeline("sim/sort_scatter.comp.spv",        pl_sort_, &sort_spec[1]);
+    pipe_resample_particles_ = create_compute_pipeline("sim/resample_particles.comp.spv",  pl_sort_);
     pipe_p2g_                = create_compute_pipeline("sim/p2g.comp.spv",                 pipeline_layout_);
     pipe_grid_normalize_air_ = create_compute_pipeline("sim/grid_normalize_air.comp.spv",  pipeline_layout_);
     pipe_pressure_divergence_= create_compute_pipeline("sim/pressure_divergence.comp.spv", pipeline_layout_);
@@ -301,6 +323,7 @@ void SimPipeline::destroy() {
     destroy_pipe(pipe_sort_scan_top_);
     destroy_pipe(pipe_sort_scatter_[0]);
     destroy_pipe(pipe_sort_scatter_[1]);
+    destroy_pipe(pipe_resample_particles_);
     destroy_pipe(pipe_p2g_);
     destroy_pipe(pipe_grid_normalize_air_);
     destroy_pipe(pipe_pressure_divergence_);
@@ -364,9 +387,28 @@ void SimPipeline::destroy() {
 }
 
 void SimPipeline::reset(const sim_abi::SimUBO& initial_ubo, bool sort_init, uint32_t sort_shift) {
+    const uint32_t target_n = std::clamp(initial_ubo.num_particles, sim_abi::PARTICLES_MIN, max_particles_);
+    if (target_n > capacity_) {
+        vkDeviceWaitIdle(ctx_->device());
+        const uint32_t new_cap = choose_tier_capacity(target_n);
+        const VkDeviceSize bytes = static_cast<VkDeviceSize>(new_cap) * 8;
+        ctx_->destroy_buffer(pos_aux_a_);
+        ctx_->destroy_buffer(vel_aux_a_);
+        ctx_->destroy_buffer(pos_aux_b_);
+        ctx_->destroy_buffer(vel_aux_b_);
+        pos_aux_a_ = ctx_->create_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        vel_aux_a_ = ctx_->create_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        pos_aux_b_ = ctx_->create_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        vel_aux_b_ = ctx_->create_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        capacity_ = new_cap;
+        write_particle_descriptors();
+    }
+    num_particles_ = target_n;
     sim_set_idx_ = 0;
     particle_bank_ = 0;
+    steps_since_sort_ = 0;
     sim_abi::SimUBO ubo = initial_ubo;
+    ubo.num_particles = num_particles_;
     ubo.flags = sim_abi::SIM_FLAG_STATS;
     std::memcpy(sim_ubo_[0].mapped, &ubo, sizeof(sim_abi::SimUBO));
 
@@ -486,6 +528,120 @@ void SimPipeline::record_sort(VkCommandBuffer cmd, const sim_abi::SimUBO& ubo, u
     ctx_->compute_barrier(cmd);
 
     particle_bank_ ^= 1u;
+    steps_since_sort_ = 0u;
+}
+
+void SimPipeline::record_resample(VkCommandBuffer cmd, const sim_abi::SimUBO& ubo, uint32_t n_new, uint32_t /*sort_shift*/) {
+    const uint32_t target_n = std::clamp(n_new, sim_abi::PARTICLES_MIN, capacity_);
+    if (target_n == num_particles_) return;
+
+    std::memcpy(sim_ubo_[sim_set_idx_].mapped, &ubo, sizeof(sim_abi::SimUBO));
+
+    const uint32_t n_old = num_particles_;
+    const uint32_t px_new = (target_n + sim_abi::WG_PARTICLE_X - 1u) / sim_abi::WG_PARTICLE_X;
+    const float spacing = 0.0175f * std::cbrt(8000000.0f / static_cast<float>(std::max(target_n, 1u)));
+    const float jitter_r = 0.38f * spacing;
+
+    VkDescriptorSet sets[2] = {desc_sets_[sim_set_idx_][particle_bank_], sort_sets_[particle_bank_]};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_sort_, 0, 2, sets, 0, nullptr);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_resample_particles_);
+
+    sim_abi::SimPushConstants pc_res{
+        static_cast<int32_t>(n_old),
+        static_cast<int32_t>(target_n),
+        jitter_r,
+        0.0f
+    };
+    vkCmdPushConstants(cmd, pl_sort_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc_res), &pc_res);
+    vkCmdDispatch(cmd, px_new, 1, 1);
+    ctx_->compute_barrier(cmd);
+
+    particle_bank_ ^= 1u;
+    num_particles_ = target_n;
+}
+
+void SimPipeline::grow_and_resample(const sim_abi::SimUBO& ubo, uint32_t n_new, uint32_t /*sort_shift*/) {
+    const uint32_t target_n = std::clamp(n_new, sim_abi::PARTICLES_MIN, max_particles_);
+    if (target_n <= capacity_) {
+        if (target_n == num_particles_) return;
+        VkCommandBuffer cmd = ctx_->begin_single_time_cmd();
+        record_resample(cmd, ubo, target_n, sim_abi::DEFAULT_SORT_SHIFT);
+        ctx_->end_single_time_cmd(cmd);
+        return;
+    }
+
+    vkDeviceWaitIdle(ctx_->device());
+
+    const uint32_t new_cap = choose_tier_capacity(target_n);
+    const VkDeviceSize new_bytes = static_cast<VkDeviceSize>(new_cap) * 8;
+    const VkBufferUsageFlags ssbo_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    const VkMemoryPropertyFlags dev_mem = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+
+    const uint32_t src_bank = particle_bank_;
+    VkBufferResource& old_pos_src  = (src_bank == 0u) ? pos_aux_a_ : pos_aux_b_;
+    VkBufferResource& old_vel_src  = (src_bank == 0u) ? vel_aux_a_ : vel_aux_b_;
+    VkBufferResource& old_pos_idle = (src_bank == 0u) ? pos_aux_b_ : pos_aux_a_;
+    VkBufferResource& old_vel_idle = (src_bank == 0u) ? vel_aux_b_ : vel_aux_a_;
+
+    // 1. Free inactive old bank FIRST so peak VRAM never holds two full A+B pairs
+    ctx_->destroy_buffer(old_pos_idle);
+    ctx_->destroy_buffer(old_vel_idle);
+
+    // 2. Allocate destination bank at new_cap
+    VkBufferResource new_pos_dst = ctx_->create_buffer(new_bytes, ssbo_usage, dev_mem);
+    VkBufferResource new_vel_dst = ctx_->create_buffer(new_bytes, ssbo_usage, dev_mem);
+
+    // 3. Point sort_sets_[src_bank] b4/b5 at new_pos_dst / new_vel_dst and run single-pass GPU resampler
+    std::array<VkDescriptorBufferInfo, 2> dst_infos{};
+    dst_infos[0] = {new_pos_dst.buffer, 0, new_pos_dst.size};
+    dst_infos[1] = {new_vel_dst.buffer, 0, new_vel_dst.size};
+    std::array<VkWriteDescriptorSet, 2> dst_writes{};
+    for (uint32_t i = 0; i < 2; ++i) {
+        dst_writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        dst_writes[i].dstSet = sort_sets_[src_bank];
+        dst_writes[i].dstBinding = 4u + i;
+        dst_writes[i].descriptorCount = 1;
+        dst_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        dst_writes[i].pBufferInfo = &dst_infos[i];
+    }
+    vkUpdateDescriptorSets(ctx_->device(), 2, dst_writes.data(), 0, nullptr);
+
+    std::memcpy(sim_ubo_[sim_set_idx_].mapped, &ubo, sizeof(sim_abi::SimUBO));
+
+    const uint32_t n_old = num_particles_;
+    const uint32_t px_new = (target_n + sim_abi::WG_PARTICLE_X - 1u) / sim_abi::WG_PARTICLE_X;
+    const float spacing = 0.0175f * std::cbrt(8000000.0f / static_cast<float>(std::max(target_n, 1u)));
+    const float jitter_r = 0.38f * spacing;
+
+    VkCommandBuffer cmd = ctx_->begin_single_time_cmd();
+    VkDescriptorSet sets[2] = {desc_sets_[sim_set_idx_][src_bank], sort_sets_[src_bank]};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_sort_, 0, 2, sets, 0, nullptr);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_resample_particles_);
+    sim_abi::SimPushConstants pc_res{
+        static_cast<int32_t>(n_old),
+        static_cast<int32_t>(target_n),
+        jitter_r,
+        0.0f
+    };
+    vkCmdPushConstants(cmd, pl_sort_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc_res), &pc_res);
+    vkCmdDispatch(cmd, px_new, 1, 1);
+    ctx_->end_single_time_cmd(cmd);
+
+    // 4. Free old active source bank and allocate partner bank at new_cap
+    ctx_->destroy_buffer(old_pos_src);
+    ctx_->destroy_buffer(old_vel_src);
+
+    VkBufferResource new_pos_partner = ctx_->create_buffer(new_bytes, ssbo_usage, dev_mem);
+    VkBufferResource new_vel_partner = ctx_->create_buffer(new_bytes, ssbo_usage, dev_mem);
+
+    pos_aux_a_ = new_pos_dst;
+    vel_aux_a_ = new_vel_dst;
+    pos_aux_b_ = new_pos_partner;
+    vel_aux_b_ = new_vel_partner;
+    particle_bank_ = 0u;
+    capacity_ = new_cap;
+    num_particles_ = target_n;
+    write_particle_descriptors();
 }
 
 void SimPipeline::record_step(VkCommandBuffer cmd,
@@ -690,6 +846,7 @@ void SimPipeline::record_step(VkCommandBuffer cmd,
     }
 
     if (detailed_timestamps) ctx_->write_timestamp(cmd, frame_slot, TS_STATS_REDUCE_END);
+    ++steps_since_sort_;
 }
 
 sim_abi::SimStats SimPipeline::read_stats(uint32_t frame_slot) const {

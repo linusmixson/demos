@@ -38,8 +38,10 @@ void main() {
     // -------------------------------------------------------------------------
     // 1. Normalize fluid velocity & raw volume fraction from P2G sums
     // -------------------------------------------------------------------------
+    // p2g.comp scales mass & momentum by sim.mass_scale = 8e6 / N_active,
+    // so accumulated mass is always normalized to the 8M reference -> resolution-invariant raw_phi!
     float mass = float(max(im, 0)) / P2G_MASS_SCALE;
-    float rest_mass = scenarioRestMass(sim.scenario_id, sim.num_particles);
+    float rest_mass = scenarioRestMass(sim.scenario_id, 8000000u);
     // Keep raw_phi up to 4.0 so pressure_divergence can gently prevent over-compression
     // without re-reading p2g_accum (clamped to [0,1] in grid_project_couple for pack_volume)
     float raw_phi = clamp(mass / rest_mass, 0.0, 4.0);

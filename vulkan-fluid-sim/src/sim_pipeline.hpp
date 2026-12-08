@@ -24,7 +24,13 @@ public:
     // Pure-GPU periodic spatial binning (2-pass hierarchical scan; S=1 -> 2^3, S=2 -> 4^3; flips particle_bank_)
     void record_sort(VkCommandBuffer cmd, const sim_abi::SimUBO& ubo, uint32_t sort_shift);
 
-    // Records all simulation compute passes (including fused G2P + 8M raster + pass-0 stats)
+    // Zero-stall in-place GPU particle resampler (requires n_new <= capacity_; flips particle_bank_)
+    void record_resample(VkCommandBuffer cmd, const sim_abi::SimUBO& ubo, uint32_t n_new, uint32_t sort_shift);
+
+    // Tiered on-demand GPU buffer growth + single-pass GPU resample when n_new > capacity_ (minimal peak VRAM)
+    void grow_and_resample(const sim_abi::SimUBO& ubo, uint32_t n_new, uint32_t sort_shift);
+
+    // Records all simulation compute passes (including fused G2P + raster + pass-0 stats)
     void record_step(VkCommandBuffer cmd,
                      uint32_t frame_slot,
                      const sim_abi::SimUBO& ubo,
@@ -49,16 +55,23 @@ public:
     VkDescriptorSet current_sim_set() const { return desc_sets_[sim_set_idx_][particle_bank_]; }
     uint32_t current_set_idx() const { return sim_set_idx_; }
     uint32_t num_particles() const { return num_particles_; }
+    uint32_t capacity() const { return capacity_; }
+    uint32_t max_particles() const { return max_particles_; }
 
 private:
     VkPipeline create_compute_pipeline(const std::string& spv_rel_path,
                                        VkPipelineLayout layout,
                                        const VkSpecializationInfo* spec = nullptr);
+    void write_particle_descriptors();
+    uint32_t choose_tier_capacity(uint32_t needed) const;
 
     const VkContext* ctx_ = nullptr;
     uint32_t num_particles_ = sim_abi::DEFAULT_PARTICLES;
+    uint32_t capacity_ = sim_abi::DEFAULT_PARTICLES;
+    uint32_t max_particles_ = sim_abi::DEFAULT_PARTICLES;
     uint32_t sim_set_idx_ = 0;
     uint32_t particle_bank_ = 0;
+    uint32_t steps_since_sort_ = 0;
 
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dsl_sort_ = VK_NULL_HANDLE;
@@ -102,6 +115,7 @@ private:
     VkPipeline pipe_sort_scan_blocks_    = VK_NULL_HANDLE;
     VkPipeline pipe_sort_scan_top_       = VK_NULL_HANDLE;
     VkPipeline pipe_sort_scatter_[2]     = {VK_NULL_HANDLE, VK_NULL_HANDLE}; // [0]: S=1 (2^3), [1]: S=2 (4^3)
+    VkPipeline pipe_resample_particles_  = VK_NULL_HANDLE;
     VkPipeline pipe_p2g_                 = VK_NULL_HANDLE;
     VkPipeline pipe_grid_normalize_air_  = VK_NULL_HANDLE;
     VkPipeline pipe_pressure_divergence_ = VK_NULL_HANDLE;

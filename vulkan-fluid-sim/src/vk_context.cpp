@@ -1,5 +1,7 @@
 #include "vk_context.hpp"
+#include "sim_shared.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -168,6 +170,15 @@ void VkContext::init(bool headless, const std::vector<const char*>& extra_instan
         timestamps_supported_ = false;
     }
 
+    VkPhysicalDeviceMemoryProperties mem_props{};
+    vkGetPhysicalDeviceMemoryProperties(physical_device_, &mem_props);
+    device_vram_bytes_ = 0;
+    for (uint32_t i = 0; i < mem_props.memoryHeapCount; ++i) {
+        if (mem_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            device_vram_bytes_ = std::max<uint64_t>(device_vram_bytes_, mem_props.memoryHeaps[i].size);
+        }
+    }
+
     uint32_t dev_ext_count = 0;
     vk_check(vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &dev_ext_count, nullptr),
              "vkEnumerateDeviceExtensionProperties");
@@ -288,6 +299,18 @@ void VkContext::destroy() {
         vkDestroyInstance(instance_, nullptr);
         instance_ = VK_NULL_HANDLE;
     }
+}
+
+uint32_t VkContext::max_supported_particles() const {
+    const uint64_t max_by_ssbo = static_cast<uint64_t>(limits_.maxStorageBufferRange) / 8ULL;
+    // Budget up to 36% of device-local unified VRAM for A+B particle ping-pong banks (32 B/particle total)
+    const uint64_t max_by_vram = (device_vram_bytes_ > 0)
+        ? static_cast<uint64_t>(0.36 * static_cast<double>(device_vram_bytes_)) / 32ULL
+        : static_cast<uint64_t>(sim_abi::DEFAULT_PARTICLES);
+    uint64_t cap = std::min<uint64_t>({max_by_ssbo, max_by_vram, sim_abi::PARTICLES_MAX_HARD_CAP});
+    cap = (cap / 1000000ULL) * 1000000ULL;
+    cap = std::max<uint64_t>(sim_abi::DEFAULT_PARTICLES, cap);
+    return static_cast<uint32_t>(cap);
 }
 
 uint32_t VkContext::find_memory_type(uint32_t type_filter, VkMemoryPropertyFlags props) const {

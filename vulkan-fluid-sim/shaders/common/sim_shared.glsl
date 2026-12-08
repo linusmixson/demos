@@ -77,42 +77,46 @@ const float TOOL_STRENGTH_MAX = 3.00;
 const float TOOL_RADIUS_MIN   = 0.25;
 const float TOOL_RADIUS_MAX   = 1.25;
 
-// v3.3 Pure-Shader HUD Flags & Hover IDs (shared 1:1 between C++ hit-test and GLSL render)
-const uint HUD_FLAG_SHOW          = 1u << 0u;
-const uint HUD_FLAG_DROPDOWN      = 1u << 1u;
-const uint HUD_FLAG_INVERT        = 1u << 2u;
-const uint HUD_FLAG_DRAG_STRENGTH = 1u << 3u;
-const uint HUD_FLAG_DRAG_RADIUS   = 1u << 4u;
+// v3.3/v10 Pure-Shader HUD Flags & Hover IDs (shared 1:1 between C++ hit-test and GLSL render)
+const uint HUD_FLAG_SHOW           = 1u << 0u;
+const uint HUD_FLAG_DROPDOWN       = 1u << 1u;
+const uint HUD_FLAG_INVERT         = 1u << 2u;
+const uint HUD_FLAG_DRAG_STRENGTH  = 1u << 3u;
+const uint HUD_FLAG_DRAG_RADIUS    = 1u << 4u;
+const uint HUD_FLAG_DRAG_PARTICLES = 1u << 5u;
 
-const uint HUD_HOVER_NONE     = 0u;
-const uint HUD_HOVER_DROPDOWN = 1u;
-const uint HUD_HOVER_ITEM_0   = 2u;
-const uint HUD_HOVER_ITEM_1   = 3u;
-const uint HUD_HOVER_ITEM_2   = 4u;
-const uint HUD_HOVER_ITEM_3   = 5u;
-const uint HUD_HOVER_STRENGTH = 6u;
-const uint HUD_HOVER_RADIUS   = 7u;
-const uint HUD_HOVER_INVERT   = 8u;
+const uint HUD_HOVER_NONE      = 0u;
+const uint HUD_HOVER_DROPDOWN  = 1u;
+const uint HUD_HOVER_ITEM_0    = 2u;
+const uint HUD_HOVER_ITEM_1    = 3u;
+const uint HUD_HOVER_ITEM_2    = 4u;
+const uint HUD_HOVER_ITEM_3    = 5u;
+const uint HUD_HOVER_STRENGTH  = 6u;
+const uint HUD_HOVER_RADIUS    = 7u;
+const uint HUD_HOVER_INVERT    = 8u;
+const uint HUD_HOVER_PARTICLES = 9u;
 
-// v3.3 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
-const float HUD_PANEL_X     = 18.0;
-const float HUD_PANEL_Y     = 18.0;
-const float HUD_PANEL_W     = 244.0;
-const float HUD_PANEL_H     = 196.0; // y = 18..214
-const float HUD_INNER_X0    = 30.0;
-const float HUD_INNER_X1    = 250.0; // width = 220
-const float HUD_TRACK_X0    = 36.0;
-const float HUD_TRACK_X1    = 244.0; // slider track width = 208
-const float HUD_DROPDOWN_Y0 = 40.0;
-const float HUD_DROPDOWN_Y1 = 68.0;
-const float HUD_MENU_Y0     = 70.0;
-const float HUD_MENU_ROW_H  = 30.0;  // 4 rows: y = 70..190
-const float HUD_STRENGTH_Y0 = 92.0;
-const float HUD_STRENGTH_Y1 = 114.0; // track center y = 103
-const float HUD_RADIUS_Y0   = 138.0;
-const float HUD_RADIUS_Y1   = 160.0; // track center y = 149
-const float HUD_INVERT_Y0   = 172.0;
-const float HUD_INVERT_Y1   = 200.0;
+// v3.3/v10 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
+const float HUD_PANEL_X      = 18.0;
+const float HUD_PANEL_Y      = 18.0;
+const float HUD_PANEL_W      = 244.0;
+const float HUD_PANEL_H      = 242.0; // y = 18..260
+const float HUD_INNER_X0     = 30.0;
+const float HUD_INNER_X1     = 250.0; // width = 220
+const float HUD_TRACK_X0     = 36.0;
+const float HUD_TRACK_X1     = 244.0; // slider track width = 208
+const float HUD_DROPDOWN_Y0  = 40.0;
+const float HUD_DROPDOWN_Y1  = 68.0;
+const float HUD_MENU_Y0      = 70.0;
+const float HUD_MENU_ROW_H   = 30.0;  // 4 rows: y = 70..190
+const float HUD_STRENGTH_Y0  = 92.0;
+const float HUD_STRENGTH_Y1  = 114.0; // track center y = 103
+const float HUD_RADIUS_Y0    = 138.0;
+const float HUD_RADIUS_Y1    = 160.0; // track center y = 149
+const float HUD_INVERT_Y0    = 172.0;
+const float HUD_INVERT_Y1    = 200.0;
+const float HUD_PARTICLES_Y0 = 224.0;
+const float HUD_PARTICLES_Y1 = 246.0; // track center y = 235
 
 // SimUBO.flags bitmask
 const uint SIM_FLAG_STATS        = 1u << 0u; // Reset stats & run fused pass-0 particle stats in g2p_advect
@@ -353,6 +357,12 @@ layout(std140, set = 0, binding = 0) uniform SimUBO {
     vec4  tool_pos_radius;    // xyz = 3D world pos inside tank, w = brush radius (default 0.55m)
     vec4  tool_vel_strength;  // xyz = 3D drag vel (Stir) or ray dir (AirJet), w = strength (>0 active)
     uvec4 tool_params;        // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
+
+    // v10 Dynamic Resolution Scaling (resolution-invariant mass & thickness optics)
+    float mass_scale;         // 8,000,000.0 / float(num_particles)
+    float thick_weight_scale; // float(thick_stride) * mass_scale (4.0 at 8M -> bit-identical)
+    uint  thick_mask;         // thick_stride - 1 (power of 2 minus 1; 3u at 8M)
+    float particle_spacing;   // inter-particle spacing (m) at num_particles
 } sim;
 
 // Particle SoA buffers (v5: 16 bytes/particle total = 128 MB for 8M particles!):
@@ -392,10 +402,10 @@ layout(std430, set = 1, binding = 5) writeonly buffer SortVelOutBuf { uvec2 sort
 
 #ifdef USE_SIM_PUSH
 layout(push_constant) uniform SimPush {
-    int   pass_param; // mg_smooth: level(0..3); mg_restrict/prolong: level; stats: 0/1; sort_scan_top: num_blocks
-    int   iter_idx;   // mg_smooth: num_sweeps in LDS
-    float sor_omega;  // mg_smooth: RB-SOR omega; g2p_advect: precomputed vel_damp = exp(-0.15*dt)
-    float param_f;    // g2p_advect: precomputed foam_damp = exp(-1.5*dt)
+    int   pass_param; // mg_smooth: level; mg_restrict/prolong: level; stats: 0/1; sort_scan_top: num_blocks; resample: N_old
+    int   iter_idx;   // mg_smooth: num_sweeps in LDS; resample: N_new
+    float sor_omega;  // mg_smooth: RB-SOR omega; g2p_advect: vel_damp; resample: jitter_radius
+    float param_f;    // g2p_advect: foam_damp
 } pc;
 #endif
 
@@ -423,9 +433,11 @@ layout(std140, set = 1, binding = 0) uniform RenderUBO {
     vec4  tool_vel_strength; // xyz = 3D drag vel or aim ray dir, w = strength
     uvec4 tool_params;       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
 
-    // v3.3 Pure-Shader Interactive HUD state (top-left panel)
-    vec4  hud_values; // x = strength_norm [0..1], y = strength_raw [0.2..3.0], z = radius_norm [0..1], w = radius_raw [0.25..1.25]
-    uvec4 hud_state;  // x = hud_flags, y = hover_id (0..8), z = active_tool (0..3), w = dpi_scale_x100
+    // v3.3/v10 Pure-Shader Interactive HUD state (top-left panel)
+    vec4  hud_values;      // x = strength_norm [0..1], y = strength_raw, z = radius_norm [0..1], w = radius_raw
+    uvec4 hud_state;       // x = hud_flags, y = hover_id (0..9), z = active_tool (0..3), w = dpi_scale_x100
+    vec4  hud_particles;   // x = particle_norm [0..1], y = float(N), z = float(N_max), w = thick_weight_scale
+    uvec4 hud_particles_u; // x = N_active, y = N_max, z = thick_mask, w = 0
 } ren;
 #endif
 

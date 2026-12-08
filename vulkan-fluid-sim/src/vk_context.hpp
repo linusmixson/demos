@@ -124,6 +124,8 @@ public:
     const std::string& device_name() const { return device_name_; }
     const std::string& driver_info() const { return driver_info_; }
     const VkPhysicalDeviceLimits& limits() const { return limits_; }
+    uint64_t device_vram_bytes() const { return device_vram_bytes_; }
+    uint32_t max_supported_particles() const;
     double timestamp_period_ns() const { return timestamp_period_ns_; }
 
 private:
@@ -140,4 +142,5 @@ private:
     std::string device_name_;
     std::string driver_info_;
     VkPhysicalDeviceLimits limits_{};
+    uint64_t device_vram_bytes_ = 0;
 };
