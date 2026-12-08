@@ -66,25 +66,64 @@ const uint VIZ_FLUID_ONLY         = 1u;
 const uint VIZ_AIR_VOLUME         = 2u;
 const uint VIZ_PRESSURE_PARTICLES = 3u;
 
-// v3.2/v11 Interactive 3D Tool Modes & Parameter Ranges
-const uint TOOL_STIR   = 0u; // Spherical velocity-coupling wave paddle
-const uint TOOL_AIRJET = 1u; // Aimed pneumatic jet along mouse ray
-const uint TOOL_VORTEX = 2u; // Swirling whirlpool + low-pressure core
-const uint TOOL_BLAST  = 3u; // Radial pressure shockwave (or suction when invert=1)
-const uint TOOL_HOSE   = 4u; // Portal-Orange water inflow aperture (adds fluid volume)
-const uint TOOL_PUMP   = 5u; // Portal-Blue water drain aperture (removes fluid volume)
-const uint TOOL_COUNT  = 6u;
+// v3.2/v11.4 Interactive 3D Tool Modes & Parameter Ranges
+const uint TOOL_STIR    = 0u; // Spherical velocity-coupling wave paddle
+const uint TOOL_AIRJET  = 1u; // Aperture Air Blower (pressurized volumetric air inflow + jet)
+const uint TOOL_VORTEX  = 2u; // Swirling whirlpool + low-pressure core
+const uint TOOL_BLAST   = 3u; // Radial pressure shockwave (or suction when invert=1)
+const uint TOOL_HOSE    = 4u; // Aperture Water Hose (water inflow dispenser nozzle)
+const uint TOOL_PUMP    = 5u; // Aperture Water Pump (water drain vacuum siphon)
+const uint TOOL_AIR_VAC = 6u; // Aperture Air Vacuum (volumetric barometric air extractor)
+const uint TOOL_COUNT   = 7u;
 
-// Sentinel value stamped into pos_aux.x/y by g2p_advect when consumed by Blue Portal Pump
+// Sentinel value stamped into pos_aux.x/y by g2p_advect when consumed by Pump
 const uint PARTICLE_DEAD_SENTINEL = 0xFFFFFFFFu;
 const uint PUMP_MIN_PARTICLES     = 50000u;
 
+// v11.3/v11.4 Shared Aperture Hardware Geometry Factors & Cubic Bezier (1:1 sim SDF <-> render SDF!)
+const float APERTURE_HOSE_BODY_R_FACTOR = 0.42;
+const float APERTURE_PUMP_BODY_R_FACTOR = 0.46;
+const float APERTURE_BODY_LEN_FACTOR    = 0.90;
+const float APERTURE_HOSE_TUBE_R_FACTOR = 0.135;
+
 uint effectiveToolMode(uint mode, uint invert) {
     if (invert != 0u) {
-        if (mode == TOOL_HOSE) return TOOL_PUMP;
-        if (mode == TOOL_PUMP) return TOOL_HOSE;
+        if (mode == TOOL_HOSE)    return TOOL_PUMP;
+        if (mode == TOOL_PUMP)    return TOOL_HOSE;
+        if (mode == TOOL_AIRJET)  return TOOL_AIR_VAC;
+        if (mode == TOOL_AIR_VAC) return TOOL_AIRJET;
     }
     return mode;
+}
+
+bool isApertureHardwareTool(uint eff_tool) {
+    return eff_tool == TOOL_AIRJET || eff_tool == TOOL_HOSE ||
+           eff_tool == TOOL_PUMP   || eff_tool == TOOL_AIR_VAC;
+}
+
+vec3 apertureUpAxis(uint eff_tool, vec3 tool_vel) {
+    if (eff_tool == TOOL_HOSE || eff_tool == TOOL_AIRJET) {
+        float vl = length(tool_vel);
+        vec3 pour = (vl > 1.0e-4) ? (tool_vel / vl) : vec3(0.0, -1.0, 0.0);
+        if (pour.y > -0.25) pour = normalize(vec3(pour.x, -0.25, pour.z));
+        return -pour;
+    }
+    vec3 tilt = vec3(clamp(-tool_vel.x * 0.16, -0.28, 0.28), 1.0, clamp(-tool_vel.z * 0.16, -0.28, 0.28));
+    return normalize(tilt);
+}
+
+void apertureHoseBezierControls(vec3 neck, vec3 ax_u, vec3 ctrl, vec3 anchor,
+                                out vec3 b0, out vec3 b1, out vec3 b2, out vec3 b3) {
+    b0 = neck;
+    b3 = anchor;
+    float chord = max(length(anchor - neck), 0.25);
+    b1 = mix(neck + ax_u * min(0.32 * chord, 0.75), ctrl, 0.68);
+    b2 = mix(ctrl, anchor - vec3(0.0, min(0.35 * chord, 0.95), 0.0), 0.58);
+}
+
+vec3 evalApertureHosePoint(float t, vec3 b0, vec3 b1, vec3 b2, vec3 b3) {
+    float u = 1.0 - t;
+    return (u * u * u) * b0 + (3.0 * u * u * t) * b1 + (3.0 * u * t * t) * b2 + (t * t * t) * b3;
 }
 
 const float TOOL_STRENGTH_MIN = 0.20;
@@ -108,12 +147,13 @@ const uint HUD_HOVER_ITEM_2    = 4u;
 const uint HUD_HOVER_ITEM_3    = 5u;
 const uint HUD_HOVER_ITEM_4    = 6u;
 const uint HUD_HOVER_ITEM_5    = 7u;
-const uint HUD_HOVER_STRENGTH  = 8u;
-const uint HUD_HOVER_RADIUS    = 9u;
-const uint HUD_HOVER_INVERT    = 10u;
-const uint HUD_HOVER_PARTICLES = 11u;
+const uint HUD_HOVER_ITEM_6    = 8u;
+const uint HUD_HOVER_STRENGTH  = 9u;
+const uint HUD_HOVER_RADIUS    = 10u;
+const uint HUD_HOVER_INVERT    = 11u;
+const uint HUD_HOVER_PARTICLES = 12u;
 
-// v3.3/v10/v11 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
+// v3.3/v10/v11.4 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
 const float HUD_PANEL_X      = 18.0;
 const float HUD_PANEL_Y      = 18.0;
 const float HUD_PANEL_W      = 244.0;
@@ -125,7 +165,7 @@ const float HUD_TRACK_X1     = 244.0; // slider track width = 208
 const float HUD_DROPDOWN_Y0  = 40.0;
 const float HUD_DROPDOWN_Y1  = 68.0;
 const float HUD_MENU_Y0      = 70.0;
-const float HUD_MENU_ROW_H   = 28.0;  // 6 rows: y = 70..238 (fits cleanly inside panel y<=260)
+const float HUD_MENU_ROW_H   = 26.0;  // 7 rows: y = 70..252 (fits cleanly inside panel y<=260)
 const float HUD_STRENGTH_Y0  = 92.0;
 const float HUD_STRENGTH_Y1  = 114.0; // track center y = 103
 const float HUD_RADIUS_Y0    = 138.0;
@@ -376,10 +416,15 @@ layout(std140, set = 0, binding = 0) uniform SimUBO {
     uvec4 tool_params;        // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
 
     // v10 Dynamic Resolution Scaling (resolution-invariant mass & thickness optics)
-    float mass_scale;         // 8,000,000.0 / float(num_particles)
+    float mass_scale;         // reference volume weight (1.0 at 8M)
     float thick_weight_scale; // float(thick_stride) * mass_scale (4.0 at 8M -> bit-identical)
     uint  thick_mask;         // thick_stride - 1 (power of 2 minus 1; 3u at 8M)
-    float particle_spacing;   // inter-particle spacing (m) at num_particles
+    float particle_spacing;   // inter-particle spacing (m)
+
+    // v11.3 Fixed Central Ceiling Anchor + Elastic Springy Corrugated Hose (mirrored 1:1 with RenderUBO)
+    vec4  hose_anchor;        // xyz = fixed ceiling anchor (3.0, 6.2, 2.0), w = stretch_ratio
+    vec4  hose_ctrl;          // xyz = live spring-simulated elastic belly pos, w = hose_sway_amp
+    vec4  hose_ctrl_vel;      // xyz = spring belly velocity (m/s), w = nozzle_body_radius
 } sim;
 
 // Particle SoA buffers (v5: 16 bytes/particle total = 128 MB for 8M particles!):
@@ -456,9 +501,10 @@ layout(std140, set = 1, binding = 0) uniform RenderUBO {
     vec4  hud_particles;   // x = particle_norm [0..1], y = float(N), z = float(N_max), w = thick_weight_scale
     uvec4 hud_particles_u; // x = N_active, y = N_max, z = thick_mask, w = 0
 
-    // v11.2 Fixed Central Ceiling Anchor + Elastic Springy Corrugated Hose
+    // v11.2/v11.3 Fixed Central Ceiling Anchor + Elastic Springy Corrugated Hose
     vec4  hose_anchor;     // xyz = fixed ceiling anchor (3.0, 6.2, 2.0), w = stretch_ratio (~0.55..1.9)
-    vec4  hose_ctrl;       // xyz = live spring-simulated elastic mid-control point, w = hose_sway_amp
+    vec4  hose_ctrl;       // xyz = live spring-simulated elastic belly pos, w = hose_sway_amp
+    vec4  hose_ctrl_vel;   // xyz = spring belly velocity (m/s), w = nozzle_body_radius
 } ren;
 #endif
 

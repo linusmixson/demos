@@ -248,7 +248,7 @@ vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
     if (sim.tool_params.y == 0u || sim.tool_vel_strength.w <= 1e-4) return vec3(0.0);
 
     uint  mode   = effectiveToolMode(sim.tool_params.x, sim.tool_params.z);
-    if (mode == TOOL_AIRJET || mode == TOOL_HOSE) return vec3(0.0);
+    if (mode == TOOL_AIRJET || mode == TOOL_AIR_VAC || mode == TOOL_HOSE) return vec3(0.0);
 
     bool  invert = (sim.tool_params.z != 0u);
     vec3  tpos   = sim.tool_pos_radius.xyz;
@@ -360,6 +360,8 @@ void applyInteractiveToolAir(vec3 pos, inout vec3 u_air, inout float dp, float d
             dp = mix(dp, clamp(sgn * 3.5 * str, -12.0, 12.0), clamp(w * 0.52, 0.0, 0.64));
         }
     } else if (mode == TOOL_AIRJET) {
+        // Aperture Air Blower: pressurized directional air jet + positive pressure plume (+dP)
+        // (invert already flipped TOOL_AIRJET <-> TOOL_AIR_VAC via effectiveToolMode!)
         float dlen = length(tvel);
         vec3  jdir = (dlen > 1e-4) ? (tvel / dlen) : vec3(0.0, -1.0, 0.0);
         float along = dot(rel, jdir);
@@ -374,15 +376,29 @@ void applyInteractiveToolAir(vec3 pos, inout vec3 u_air, inout float dp, float d
         float w_rad = smoothstep(r_cone, 0.0, r_perp);
         float w_len = smoothstep(len_back, 0.15 * R, along) * smoothstep(len_fwd, 0.65 * R, along);
         float w     = w_rad * w_len;
-        float sgn   = invert ? -1.0 : 1.0;
         // Monotonic air jet speed across 0.2x..3.0x without early saturation at MAX_AIR_SPEED
         float v_jet_mag = min(21.0 * pow(max(str, 0.05), 0.50), MAX_AIR_SPEED);
-        vec3  swirl = cross(jdir, perp) * (3.8 * sqrt(max(str, 0.05)) * sgn);
-        vec3  v_tgt = clampSpeed(jdir * (v_jet_mag * sgn) + swirl, MAX_AIR_SPEED);
-        float p_tgt = clamp((invert ? -5.8 : 7.2) * str, -26.0, 26.0);
+        vec3  swirl = cross(jdir, perp) * (3.8 * sqrt(max(str, 0.05)));
+        vec3  v_tgt = clampSpeed(jdir * v_jet_mag + swirl, MAX_AIR_SPEED);
+        float p_tgt = clamp(7.2 * str, 0.0, 26.0);
 
         u_air = mix(u_air, v_tgt, clamp(w * 0.85, 0.0, 0.92));
         dp    = mix(dp,    p_tgt, clamp(w * 0.78, 0.0, 0.88));
+    } else if (mode == TOOL_AIR_VAC) {
+        // Aperture Air Vacuum: strong inward air extraction draft + negative barometric well (-dP)
+        float r_max = R * 2.40;
+        if (r2 >= r_max * r_max) return;
+        float r      = sqrt(r2);
+        float w      = smoothstep(r_max, 0.0, r) * (0.45 + 0.55 * exp(-r2 / (0.65 * R * R)));
+        vec3  inward = (r > 1e-4) ? (-rel / r) : vec3(0.0, 1.0, 0.0);
+        float r_xz   = length(rel.xz);
+        vec3  swirl  = (r_xz > 1e-4) ? (vec3(-rel.z, 0.0, rel.x) / r_xz) : vec3(0.0);
+        float v_vac  = min(18.5 * pow(max(str, 0.05), 0.50), MAX_AIR_SPEED);
+        vec3  v_tgt  = clampSpeed(inward * v_vac + swirl * (4.2 * sqrt(max(str, 0.05))), MAX_AIR_SPEED);
+        float p_tgt  = clamp(-7.8 * str, -24.0, 0.0);
+
+        u_air = mix(u_air, v_tgt, clamp(w * 0.80, 0.0, 0.88));
+        dp    = mix(dp,    p_tgt, clamp(w * 0.80, 0.0, 0.88));
     } else if (mode == TOOL_VORTEX) {
         float r_xz2 = rel.x * rel.x + rel.z * rel.z;
         float h_max = R * 2.10;
@@ -443,6 +459,138 @@ void applyInteractiveToolAir(vec3 pos, inout vec3 u_air, inout float dp, float d
         u_air = mix(u_air, v_tgt,                      clamp(w * 0.65, 0.0, 0.78));
         dp    = mix(dp,    clamp(-6.8 * str, -24.0, 0.0), clamp(w * 0.76, 0.0, 0.86));
     }
+}
+
+// =============================================================================
+// v11.3 Moving-Body Solid SDF for Physical Aperture HOSE & PUMP + Elastic Hose
+// Matches fluid_composite.frag millimeter-for-millimeter via shared sim_shared.glsl helpers.
+// Zero cost when HOSE/PUMP inactive (single uniform check + tight world AABB early-out).
+// =============================================================================
+
+struct ApertureBodyRig {
+    uint  eff_tool;
+    float R;
+    float body_r;
+    float hose_r;
+    vec3  tpos;
+    vec3  ax_u;
+    vec3  body_a;
+    vec3  neck;
+    vec3  v_head;
+    vec3  v_belly;
+    vec3  pts[5]; // 4 cubic-Bezier segments from neck -> ceiling anchor
+    vec3  bmin;
+    vec3  bmax;
+};
+
+float sdApertureCapsuleClosest(vec3 p, vec3 a, vec3 b, float r, out vec3 closest, out float h) {
+    vec3  pa    = p - a;
+    vec3  ba    = b - a;
+    float denom = max(dot(ba, ba), 1.0e-8);
+    h           = clamp(dot(pa, ba) / denom, 0.0, 1.0);
+    closest     = a + ba * h;
+    return length(p - closest) - r;
+}
+
+bool buildApertureBodyRig(out ApertureBodyRig rig) {
+    if (sim.tool_params.y == 0u) return false;
+    uint eff = effectiveToolMode(sim.tool_params.x, sim.tool_params.z);
+    if (!isApertureHardwareTool(eff)) return false;
+
+    rig.eff_tool = eff;
+    rig.tpos     = sim.tool_pos_radius.xyz;
+    rig.R        = max(sim.tool_pos_radius.w, 0.20);
+    rig.ax_u     = apertureUpAxis(eff, sim.tool_vel_strength.xyz);
+    bool is_emitter = (eff == TOOL_HOSE || eff == TOOL_AIRJET);
+    rig.body_r   = (is_emitter ? APERTURE_HOSE_BODY_R_FACTOR : APERTURE_PUMP_BODY_R_FACTOR) * rig.R;
+    rig.hose_r   = max(APERTURE_HOSE_TUBE_R_FACTOR * rig.R, 0.055);
+
+    // Preserve open bottom mouth: emitter spout/grille below 0.18*R, intake bell/hood below 0.28*R
+    float a_off  = (is_emitter ? 0.18 : 0.28) * rig.R;
+    rig.body_a   = rig.tpos + rig.ax_u * a_off;
+    rig.neck     = rig.tpos + rig.ax_u * (APERTURE_BODY_LEN_FACTOR * rig.R);
+
+    rig.v_belly  = clampSpeed(sim.hose_ctrl_vel.xyz, 18.0);
+    rig.v_head   = clampSpeed(sim.hose_ctrl_vel.xyz * 0.90, 16.0);
+
+    vec3 b0, b1, b2, b3;
+    apertureHoseBezierControls(rig.neck, rig.ax_u, sim.hose_ctrl.xyz, sim.hose_anchor.xyz, b0, b1, b2, b3);
+    rig.pts[0] = b0;
+    rig.pts[1] = evalApertureHosePoint(0.25, b0, b1, b2, b3);
+    rig.pts[2] = evalApertureHosePoint(0.50, b0, b1, b2, b3);
+    rig.pts[3] = evalApertureHosePoint(0.75, b0, b1, b2, b3);
+    rig.pts[4] = b3;
+
+    // Tight bounding AABB over nozzle housing + elastic hose (96%+ cells/particles reject in 1 check!)
+    float pad = max(rig.body_r, rig.hose_r);
+    vec3  mn  = min(rig.body_a, rig.neck) - vec3(pad);
+    vec3  mx  = max(rig.body_a, rig.neck) + vec3(pad);
+    for (int i = 1; i < 5; ++i) {
+        mn = min(mn, rig.pts[i] - vec3(rig.hose_r));
+        mx = max(mx, rig.pts[i] + vec3(rig.hose_r));
+    }
+    rig.bmin = mn;
+    rig.bmax = mx;
+    return true;
+}
+
+bool aperturePointInBounds(ApertureBodyRig rig, vec3 p, float margin) {
+    return all(greaterThanEqual(p, rig.bmin - vec3(margin))) &&
+           all(lessThanEqual(p, rig.bmax + vec3(margin)));
+}
+
+// Evaluates exact signed distance, outward unit normal, and local surface velocity of the
+// solid Aperture housing + curved elastic corrugated hose (preserving open Hose/Pump mouths).
+float evalApertureBodySDF(ApertureBodyRig rig, vec3 p, out vec3 out_n, out vec3 out_v) {
+    float best_d = 1.0e5;
+    vec3  best_c = rig.neck;
+    vec3  best_v = rig.v_head;
+
+    // Open mouth / intake throat exclusion check
+    vec3  rel    = p - rig.tpos;
+    float h_ax   = dot(rel, rig.ax_u);
+    vec3  perp   = rel - h_ax * rig.ax_u;
+    bool  in_mouth = false;
+    if (rig.eff_tool == TOOL_HOSE || rig.eff_tool == TOOL_AIRJET) {
+        in_mouth = (h_ax < 0.22 * rig.R) && (dot(perp, perp) < (0.44 * rig.R) * (0.44 * rig.R));
+    } else {
+        in_mouth = (h_ax < 0.30 * rig.R) && (dot(rel, rel) < (0.72 * rig.R) * (0.72 * rig.R));
+    }
+
+    if (!in_mouth) {
+        vec3  c_body;
+        float h_body;
+        float d_body = sdApertureCapsuleClosest(p, rig.body_a, rig.neck, rig.body_r, c_body, h_body);
+        best_d = d_body;
+        best_c = c_body;
+        best_v = rig.v_head;
+    }
+
+    // 4-segment cubic-Bezier elastic hose inside & above the tank
+    for (int i = 0; i < 4; ++i) {
+        vec3  c_seg;
+        float h_seg;
+        float d_seg = sdApertureCapsuleClosest(p, rig.pts[i], rig.pts[i + 1], rig.hose_r, c_seg, h_seg);
+        if (d_seg < best_d) {
+            best_d = d_seg;
+            best_c = c_seg;
+            float t_curve = 0.25 * (float(i) + h_seg);
+            // Smooth belly velocity profile: ~0.9*v_belly at neck, peaks at mid-belly, 0 at fixed anchor
+            float w_vel   = (1.0 - t_curve) * (0.90 + 0.60 * sin(3.14159265 * t_curve));
+            best_v        = rig.v_belly * w_vel;
+        }
+    }
+
+    vec3  diff = p - best_c;
+    float dlen = length(diff);
+    if (dlen > 1.0e-5) {
+        out_n = diff / dlen;
+    } else {
+        vec3 ref = (abs(rig.ax_u.x) < 0.9) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+        out_n = normalize(cross(rig.ax_u, ref));
+    }
+    out_v = best_v;
+    return best_d;
 }
 #endif
 

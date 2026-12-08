@@ -18,13 +18,14 @@ A **100% pure-Vulkan-shader** 3D **8,000,000-particle (scalable live from `0.5M`
   - Runtime `--air-coupling <float>` toggle (`C` key interactively) to A/B demonstrate air-driven fluid displacement (`air_cannon`: glass-still `maxV = 0.10 m/s, final_KE = 0.0` at `0.0` vs `peak_KE ~ 170,000+` / `maxV = 6.5+ m/s` at `1.0`).
 - **Pure-Vulkan 2-Pass Hierarchical GPU Spatial Binning (`4^3` = 49,152 Z-Slab-Major Bricks)**:
   - Runs every `64` simulation steps (`--sort-shift 2 --sort-every 64`), fitting all `49,152` bin counters (`196 KB`) inside Apple M5 Pro L2 cache and eliminating **99.0%** of long-horizon particle-scrambling slowdown (`+4.04 ms` drift -> **`+0.042 ms` drift** across 2,400 frames of `dam_chamber`).
-- **6 Direct 3D Interactive Fluid & Air Tools** (100% GPU compute + analytical 3D depth-tested tool cursors + pure-shader interactive HUD):
+- **7 Direct 3D Interactive Fluid & Air Tools** (100% GPU compute + analytical 3D depth-tested tool cursors + pure-shader interactive HUD):
   - `0` **Stir / Wave Paddle**: Drag directly through the 8M particles to carve waves, splashes, and dipole air pressure wakes.
-  - `1` **Air Jet / Blower**: Aim a high-pressure swirling pneumatic jet (`+7.2 kPa`, or reverse suction with `Alt`/`X`) anywhere inside the tank.
+  - `1` **Air Blower (Aperture Turbine Blower — Golden-Amber LED)**: Centrally anchored bouncy elastic-hose pneumatic blower that injects true volumetric air (`+ΔP` up to `+28 kPa`, zero water particles added/removed) — pressurizes sealed chambers to depress water levels purely via barometric pressure, or blasts open-water craters (`Alt`/`X` or `INVERT` flips to Air Vacuum!).
   - `2` **Vortex / Whirlpool**: Spin up a Rankine water funnel with a vivid glowing cyan low-pressure (`-6.2 kPa`) cyclone core.
   - `3` **Pressure Blast / Vacuum Suction**: Radial outward shockwave (`+10.5 kPa`), or hold `Alt`/`X` for an inward vacuum well (`-8.5 kPa`) pulling a towering water plume upward.
-  - `4` **Hose (Aperture Dispenser Nozzle — Orange LED)**: Physical glossy ceramic-white Aperture gel-dropper housing with glowing Aperture-Orange LED eye & collar ring, gunmetal flared spout, and an **elastic springy corrugated hose** anchored to a fixed central Aperture ceiling hub above the tank (real underdamped spring whip, slack sag, rubber rib stretching, and attenuated flex-waves!) — drops pneumatically from the ceiling and pours a roaring stream of bubbly water particles at constant `mass_scale`, physically raising the water level & displacing air (`+ΔP` wake) while ticking the live `PARTICLES` count upward (`Alt`/`X` or HUD `INVERT` flips instantaneously to Blue Pump!).
-  - `5` **Pump (Aperture Vacuum Siphon — Blue LED)**: Physical beveled ceramic-white Aperture pneumatic diversity vent with side louver slots, glowing Aperture-Blue LED status ring & eye, flared gunmetal vacuum intake bell with spinning impeller, and the same **centrally anchored springy elastic corrugated hose** — dips cleanly into the water (true Beer-Lambert underwater depth blending), draws water & air inward (`-ΔP` cyan suction well), and drains particles via subgroup-ballot GPU stream compaction while ticking the live `PARTICLES` count downward!
+  - `4` **Hose (Aperture Dispenser Nozzle — Orange LED)**: Physical glossy ceramic-white Aperture gel-dropper housing on a lush gravity-sagging, bouncier springy corrugated hose (`k=72, c=5.0`) anchored to the central ceiling hub — physically collides with glass walls, baffles, air (bow-wave/wake dipole), and water (displacing & foaming on contact!) while pouring fresh bubbly water particles at constant `mass_scale` (`Alt`/`X` or `INVERT` flips to Blue Pump!).
+  - `5` **Pump (Aperture Vacuum Siphon — Blue LED)**: Physical beveled ceramic-white Aperture pneumatic diversity vent with side louver slots, glowing Aperture-Blue LED status ring & eye, flared gunmetal intake bell with spinning impeller, and centrally anchored springy hose — dips cleanly into the pool with physical wall/water/air collision & Beer-Lambert underwater blending, drawing water & air inward (`-ΔP` cyan suction well) and draining particles via subgroup-ballot GPU compaction.
+  - `6` **Air Vacuum (Aperture Vacuum Extractor — Violet-Cyan LED)**: Centrally anchored bouncy elastic-hose volumetric air extractor (`-ΔP` down to `-24 kPa`, zero water particles removed!) with spinning 6-blade turbine hood — evacuates sealed chambers to lift entire water columns upward purely via barometric pressure differential, or pulls shimmering open-water air cyclones!
 - **Perceptual Air Pressure Visualization**: Smooth `asinh` soft-log transfer curve with 3D iso-pressure wavefront contours boosts subtle `0.2–3.0 kPa` drafts and vortex rings while keeping `15–50+ kPa` peaks rich amber-crimson without washout (live-adjustable via `=` / `-`).
 - **Long-Horizon Physical Stability & Settling**:
   - Sub-grid bulk-water cavitation pinhole suppression, strictly dissipative semi-implicit Newton's-3rd-law interfacial drag, adaptive FLIP/PIC (`92%` energetic waves -> `84%` calm water), and physical viscous/thermal-acoustic damping so `dam_chamber` sloshes naturally and settles to a mirror-calm equilibrium pool (`99.998%` KE dissipation by frame 2,400).
@@ -94,10 +95,10 @@ Automatically signs with `Developer ID Application` (Hardened Runtime + Apple ti
 
 #### On-Screen Pure-Shader Tool HUD & Controls
 In interactive mode, a frosted-glass Vulkan-shader HUD panel appears in the top-left corner (`H` toggles visibility):
-- **Tool Dropdown**: Click to open the 6-tool menu (`Stir Paddle`, `Air Jet`, `Vortex`, `Blast / Suction`, `Hose`, `Pump`) and select any tool directly with the mouse.
-- **Strength Slider (`0.2x – 3.0x`)**: Drag in real time to scale force, air pressure, hose/pump flow rate, and `Space` pulse strength across all 6 tools.
-- **Radius Slider (`0.25 – 1.25 m`)**: Drag in real time to resize the 3D spherical tool brush / nozzle size.
-- **Invert Toggle Pill (`MODE: NORMAL` / `INVERT`)**: One-click latch flipping `Hose` ↔ `Pump` (Orange Dispenser ↔ Blue Vacuum Siphon), Vacuum Suction (`Blast`), reverse spin (`Vortex`), or suction (`Air Jet`), XOR'd with held `Alt`/`X`.
+- **Tool Dropdown**: Click to open the 7-tool menu (`Stir Paddle`, `Air Blower`, `Vortex`, `Blast / Suction`, `Hose`, `Pump`, `Air Vacuum`) and select any tool directly with the mouse.
+- **Strength Slider (`0.2x – 3.0x`)**: Drag in real time to scale force, barometric air flow, hose/pump flow rate, and `Space` pulse strength across all 7 tools.
+- **Radius Slider (`0.25 – 1.25 m`)**: Drag in real time to resize the 3D spherical tool brush / Aperture nozzle size.
+- **Invert Toggle Pill (`MODE: NORMAL` / `INVERT`)**: One-click latch flipping `Hose` ↔ `Pump`, `Air Blower` ↔ `Air Vacuum`, Vacuum Suction (`Blast`), or reverse spin (`Vortex`), XOR'd with held `Alt`/`X`.
 - **Particles Slider (`0.5M – 500M`, Logarithmic)**: Drag live mid-simulation to smoothly upsample or downsample active GPU particles without resetting (device ceiling auto-probed from Vulkan `maxStorageBufferRange` & VRAM heap; `500M` on 48 GB Apple M5 Pro).
 
 | Input | Action |
@@ -105,8 +106,8 @@ In interactive mode, a frosted-glass Vulkan-shader HUD panel appears in the top-
 | `Left-Drag` / `Scroll` | Orbit / Zoom camera (or interact with HUD dropdown/sliders/toggle) |
 | `Right-Drag` or `Shift + Left-Drag` | Use active 3D fluid/air tool directly inside the tank (`Shift`-hover previews cursor) |
 | `H` | Show / Hide on-screen interactive Tool HUD |
-| `T` | Cycle 3D tool (`Stir Paddle` / `Air Jet` / `Vortex` / `Pressure Blast` / `Hose` / `Pump`) |
-| `Alt` / `X` (hold) | Invert tool (`Hose` ↔ `Pump`, `Pressure Blast` -> `Vacuum Suction`, reverse `Vortex` / `Air Jet`) |
+| `T` | Cycle 3D tool (`Stir Paddle` / `Air Blower` / `Vortex` / `Pressure Blast` / `Hose` / `Pump` / `Air Vacuum`) |
+| `Alt` / `X` (hold) | Invert tool (`Hose` ↔ `Pump`, `Air Blower` ↔ `Air Vacuum`, `Pressure Blast` -> `Vacuum Suction`, reverse `Vortex`) |
 | `Up` / `Down` | Adjust 3D tool brush radius (`0.25–1.25 m`) |
 | `=` / `-` | Increase / Decrease volumetric air pressure visibility (`air_opacity`) |
 | `Space` | Fire instant pneumatic pressure pulse (scaled by Strength slider) |
@@ -143,7 +144,7 @@ Key tuning & scripting flags:
 - `--sort-shift <2|1>`, `--sort-every <K>`, `--sort-init`: Periodic GPU spatial binning brick size (`2` = `4^3` [default, 49,152 bins], `1` = `2^3` [393,216 bins]) and cadence (`64` default, `0` = off).
 - `--g2p-wg <256|128>`: Specialized `g2p_advect` workgroup size (`256` default).
 - `--resample-at <frame:count>` *(repeatable)*: Deterministic mid-simulation live GPU resampling (e.g. `--resample-at 50:32000000 --resample-at 80:2000000`).
-- Headless interactive-tool & HUD scripting: `--tool <stir|airjet|vortex|blast|hose|pump> --tool-pos x,y,z --tool-vel vx,vy,vz --tool-radius <r> --tool-strength <0.2..3.0> --tool-invert <0|1> --tool-end-frame <N> --air-opacity <f> --pressure-scale <f> --show-hud --hud-dropdown-open`.
+- Headless interactive-tool & HUD scripting: `--tool <stir|airblower|airjet|vortex|blast|hose|pump|airvac|vacuum> --tool-pos x,y,z --tool-vel vx,vy,vz --tool-radius <r> --tool-strength <0.2..3.0> --tool-invert <0|1> --tool-end-frame <N> --air-opacity <f> --pressure-scale <f> --show-hud --hud-dropdown-open`.
 
 ---
 
@@ -202,7 +203,7 @@ python3 tests/run_all.py
 ```
 Individual suites:
 - `python3 tests/audit_gpu_only.py` — verifies zero CPU physics/init/grid loops in `src/` and all 25 compiled SPIR-V shaders.
-- `python3 tests/verify_portal_tools.py` — verifies the Aperture `Hose` dispenser nozzle (genuine volume & particle count rise, `+ΔP` displaced air), Aperture `Pump` vacuum siphon (genuine volume & particle count drop via subgroup-ballot compaction, `-ΔP` suction well), `INVERT` Hose ↔ Pump flip, and open 6-row HUD dropdown.
+- `python3 tests/verify_portal_tools.py` — verifies Aperture `Hose` & `Pump` (genuine water volume addition/removal + `INVERT` flip), **Barometric Pressure Chamber** (`Air Blower` `+13 kPa` depressing dam wave vs `Air Vacuum` `-9.5 kPa` pulling wave further into sealed chamber with `N=8,000,000` exact), physical glass-wall clamping, submerged solid-body water displacement, and the 7-row Tool Dropdown HUD.
 - `python3 tests/verify_dynamic_resolution.py` — verifies live mid-wave smooth GPU resampling (`8M -> 32M -> 2M -> 16M`: `< 0.2%` fluid-cell jump, zero visual pop), resolution invariance (`0.5M` vs `64M`), and max-device stress proofs (`64M`, `128M`, and **`500M`** particles with `0` NaN/Inf/OOB).
 - `python3 tests/verify_physics_8m.py` — runs 150 frames at `N = 8,000,000` for all 3 scenarios plus a 120-frame `air_cannon` A/B coupling test (`1.0` vs `0.0`), asserting `active_particles == 8,000,000`, `nan_count == 0`, `inf_count == 0`, `oob_count == 0` on every frame and verifying real two-way pressure coupling.
 - `python3 tests/verify_interactive_tools_8m.py` — verifies all 5 interactive 3D tool modes (`Stir`, `Air Jet`, `Vortex`, `Pressure Blast`, `Vacuum Suction`) at `N = 8,000,000`, monotonic parameterized strength scaling (`0.3x` vs `1.0x` vs `3.0x` + `3.0x` stability on `Stir`/`Blast`), clean post-release energy decay (`--tool-end-frame`), boosted air pressure (`MAD > 22`), and closed vs open pure-shader HUD rendering (`--show-hud` / `--hud-dropdown-open`).

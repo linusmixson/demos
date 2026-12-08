@@ -173,6 +173,34 @@ void main() {
         div_u -= 0.025 * excess / dt_safe;
     }
 
+    // v11.4 True Volumetric Air Mass Source (AIR BLOWER) / Sink (AIR VACUUM)
+    // Injects/extracts real air volume into the Helmholtz pressure solver, enabling chamber-wide
+    // barometric pressurization (+dP) and vacuum water-column lifting (-dP) with zero particle change!
+    // Bounded smoothly by physical stall pressures (+28 / -24 kPa); zero cost when inactive.
+    if (!is_fluid && sim.tool_params.y != 0u && sim.tool_vel_strength.w > 1e-4) {
+        uint eff_tool = effectiveToolMode(sim.tool_params.x, sim.tool_params.z);
+        if (eff_tool == TOOL_AIRJET || eff_tool == TOOL_AIR_VAC) {
+            vec3  pos   = cellCenter(c);
+            vec3  tpos  = sim.tool_pos_radius.xyz;
+            float R     = max(sim.tool_pos_radius.w, 0.20);
+            float str   = clamp(sim.tool_vel_strength.w, 0.0, 3.0);
+            float r_src = R * 0.90;
+            vec3  rel   = pos - tpos;
+            float r2    = dot(rel, rel);
+            if (r2 < r_src * r_src) {
+                float r = sqrt(r2);
+                float w = smoothstep(r_src, 0.0, r) * (0.40 + 0.60 * exp(-r2 / (0.35 * R * R)));
+                if (eff_tool == TOOL_AIRJET) {
+                    float headroom = clamp(1.0 - dp_adv / 28.0, 0.0, 1.0);
+                    div_u -= 95.0 * str * w * headroom;
+                } else {
+                    float headroom = clamp(1.0 + dp_adv / 24.0, 0.0, 1.0);
+                    div_u += 95.0 * str * w * headroom;
+                }
+            }
+        }
+    }
+
     float beta_diag = is_fluid ? 0.0 : airBetaAtLevel(0, dt_safe);
     float rhs = -(CELL_SIZE * CELL_SIZE / dt_safe) * div_u + beta_diag * dp_adv;
     rhs = clamp(rhs, -60000.0, 60000.0);

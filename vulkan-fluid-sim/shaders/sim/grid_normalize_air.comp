@@ -47,6 +47,11 @@ void main() {
     float raw_phi = clamp(mass / rest_mass, 0.0, 4.0);
 
     vec3 pos = cellCenter(c);
+
+    // Uniform fast check: builds Aperture nozzle+hose SDF rig ONLY when HOSE/PUMP is active
+    ApertureBodyRig ap_rig;
+    bool has_aperture = buildApertureBodyRig(ap_rig);
+
     vec3 u_fluid = vec3(0.0);
     if (mass > 1e-4) {
         float inv_denom = 1.0 / (P2G_MOM_SCALE * mass);
@@ -55,6 +60,22 @@ void main() {
         // Apply interactive 3D fluid tool impulse consistently on Eulerian grid before pressure projection
         if (sim.tool_params.y != 0u) {
             u_fluid += computeInteractiveFluidImpulse(pos, u_fluid, sim.dt);
+            // v11.3 Moving-body solid displacement for Aperture nozzle housing + submerged elastic hose
+            if (has_aperture && aperturePointInBounds(ap_rig, pos, CELL_SIZE * 2.0)) {
+                vec3 n_sdf, v_body;
+                float d_sdf = evalApertureBodySDF(ap_rig, pos, n_sdf, v_body);
+                if (d_sdf < CELL_SIZE * 1.5) {
+                    float w_col  = smoothstep(CELL_SIZE * 1.5, -CELL_SIZE * 0.5, d_sdf);
+                    float rel_vn = dot(u_fluid - v_body, n_sdf);
+                    if (rel_vn < 0.0) {
+                        u_fluid -= n_sdf * (rel_vn * (0.85 + 0.25 * w_col));
+                    }
+                    if (d_sdf < 0.0) {
+                        u_fluid += n_sdf * min(-d_sdf * 12.0, 4.5);
+                    }
+                    u_fluid = mix(u_fluid, v_body, clamp(w_col * 0.22, 0.0, 0.28));
+                }
+            }
         }
         u_fluid = clampSpeed(u_fluid, MAX_PARTICLE_SPEED);
     }
@@ -183,6 +204,25 @@ void main() {
     // -------------------------------------------------------------------------
     if (sim.tool_params.y != 0u) {
         applyInteractiveToolAir(pos, u_air, dp, sim.dt);
+
+        // v11.3 Physical air parting + bow-wave (+dP) / wake (-dP) dipole around Aperture body & swinging hose
+        if (has_aperture && aperturePointInBounds(ap_rig, pos, CELL_SIZE * 3.5)) {
+            vec3 n_sdf, v_body;
+            float d_sdf    = evalApertureBodySDF(ap_rig, pos, n_sdf, v_body);
+            float air_band = CELL_SIZE * 3.0;
+            if (d_sdf < air_band) {
+                float w_air  = smoothstep(air_band, -CELL_SIZE * 0.5, d_sdf);
+                float rel_vn = dot(u_air - v_body, n_sdf);
+                if (rel_vn < 0.0) {
+                    u_air -= n_sdf * (rel_vn * w_air);
+                }
+                u_air = mix(u_air, v_body, clamp(w_air * 0.72, 0.0, 0.85));
+                // Leading face (+dP amber bow wave), trailing face (-dP cyan wake)
+                float vn_body   = dot(n_sdf, v_body);
+                float dipole_dp = clamp(vn_body * 1.35, -12.0, 12.0);
+                dp = mix(dp, dipole_dp, clamp(w_air * 0.78, 0.0, 0.88));
+            }
+        }
     }
 
     grid_air_curr[idx] = f16vec4(

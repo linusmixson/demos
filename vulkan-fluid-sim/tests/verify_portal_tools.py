@@ -265,14 +265,14 @@ def main() -> int:
         errors.append(f"[pump_inv] Inverted pump did not emit (N_end={pi_n_end:,})")
     report["invert_flip"] = {"hose_inv_n_end": hi_n_end, "pump_inv_n_end": pi_n_end}
 
-    # 5. Open 6-Row Tool Dropdown HUD Capture
+    # 5. Open 7-Row Tool Dropdown HUD Capture
     run_case(
         args.bin,
-        "hud_6row_open",
-        args.out_dir / "hud_6row_open",
+        "hud_7row_open",
+        args.out_dir / "hud_7row_open",
         36,
         [
-            "--tool", "hose",
+            "--tool", "airvac",
             "--tool-pos", "3.0,2.55,2.0",
             "--tool-radius", "0.55",
             "--tool-strength", "1.5",
@@ -282,15 +282,130 @@ def main() -> int:
         screenshot_every=35,
     )
     img_closed = args.out_dir / "portal_hose" / "air_cannon_viz0_frame0035.png"
-    img_open = args.out_dir / "hud_6row_open" / "air_cannon_viz0_frame0035.png"
+    img_open = args.out_dir / "hud_7row_open" / "air_cannon_viz0_frame0035.png"
     diff = ImageChops.difference(
         Image.open(img_closed).convert("RGB"), Image.open(img_open).convert("RGB")
     ).tobytes()
     hud_mad = sum(diff) / len(diff)
-    print(f"  [hud_6row_open] Closed vs Open 6-row dropdown MAD = {hud_mad:.2f}")
+    print(f"  [hud_7row_open] Closed vs Open 7-row dropdown MAD = {hud_mad:.2f}")
     if hud_mad < 1.0:
-        errors.append(f"[hud_6row_open] 6-row dropdown menu did not visibly render (MAD={hud_mad:.2f})")
-    report["hud_6row_mad"] = round(hud_mad, 3)
+        errors.append(f"[hud_7row_open] 7-row dropdown menu did not visibly render (MAD={hud_mad:.2f})")
+    report["hud_7row_mad"] = round(hud_mad, 3)
+
+    # 6. Barometric Pressure Chamber Proof (dam_chamber sealed right chamber: BLOWER vs BASE vs VACUUM)
+    dam_base = run_case(
+        args.bin, "dam_baro_base", args.out_dir / "dam_baro_base", 95, [], scenario="dam_chamber"
+    )
+    dam_blow = run_case(
+        args.bin,
+        "dam_baro_blower",
+        args.out_dir / "dam_baro_blower",
+        95,
+        [
+            "--tool", "airblower",
+            "--tool-pos", "4.85,2.65,2.0",
+            "--tool-vel", "0.0,-1.0,0.0",
+            "--tool-radius", "0.55",
+            "--tool-strength", "2.0",
+            "--show-hud",
+        ],
+        screenshot_every=85,
+        scenario="dam_chamber",
+    )
+    dam_vac = run_case(
+        args.bin,
+        "dam_baro_vacuum",
+        args.out_dir / "dam_baro_vacuum",
+        95,
+        [
+            "--tool", "airvac",
+            "--tool-pos", "4.85,2.65,2.0",
+            "--tool-vel", "0.0,0.0,0.0",
+            "--tool-radius", "0.55",
+            "--tool-strength", "2.0",
+            "--show-hud",
+        ],
+        screenshot_every=85,
+        scenario="dam_chamber",
+    )
+    dbf, dbf_b, dbf_v = dam_base["frames"], dam_blow["frames"], dam_vac["frames"]
+    errors.extend(check_clean(dbf, "dam_baro_base"))
+    errors.extend(check_clean(dbf_b, "dam_baro_blower"))
+    errors.extend(check_clean(dbf_v, "dam_baro_vacuum"))
+    if any(int(f["active_particles"]) != 8_000_000 for f in dbf_b):
+        errors.append("[dam_baro_blower] AIR BLOWER unexpectedly modified particle count!")
+    if any(int(f["active_particles"]) != 8_000_000 for f in dbf_v):
+        errors.append("[dam_baro_vacuum] AIR VACUUM unexpectedly modified particle count!")
+    blow_max_p = max(float(f["max_air_pressure"]) for f in dbf_b)
+    vac_min_p = min(float(f["min_air_pressure"]) for f in dbf_v)
+    com_x_base = float(dbf[-1]["com"][0])
+    com_x_blow = float(dbf_b[-1]["com"][0])
+    com_x_vac = float(dbf_v[-1]["com"][0])
+    print(
+        f"  [barometric_chamber] f94 com_x: BLOWER={com_x_blow:.4f}m < BASE={com_x_base:.4f}m < VACUUM={com_x_vac:.4f}m | "
+        f"blow_maxP={blow_max_p:+.2f} kPa, vac_minP={vac_min_p:+.2f} kPa (N=8,000,000 exact!)"
+    )
+    if blow_max_p < 8.0:
+        errors.append(f"[dam_baro_blower] Weak chamber pressurization ({blow_max_p:.2f} kPa < 8.0)")
+    if vac_min_p > -4.0:
+        errors.append(f"[dam_baro_vacuum] Weak chamber vacuum ({vac_min_p:.2f} kPa > -4.0)")
+    if not (com_x_blow < com_x_vac - 0.02):
+        errors.append(
+            f"[barometric_chamber] Expected BLOWER to push wave left vs VACUUM pulling right "
+            f"(blow={com_x_blow:.4f}m vs vac={com_x_vac:.4f}m)"
+        )
+    report["barometric_chamber"] = {
+        "com_x_blower": com_x_blow,
+        "com_x_base": com_x_base,
+        "com_x_vacuum": com_x_vac,
+        "blower_max_air_pressure": blow_max_p,
+        "vacuum_min_air_pressure": vac_min_p,
+    }
+
+    # 7. Physical Wall Clamp & Solid-Body Submerged Displacement Proof
+    wall_test = run_case(
+        args.bin,
+        "wall_clamp_hose",
+        args.out_dir / "wall_clamp_hose",
+        36,
+        [
+            "--tool", "hose",
+            "--tool-pos", "0.0,1.85,2.0",
+            "--tool-vel", "0.8,-1.0,0.0",
+            "--tool-radius", "0.55",
+            "--tool-strength", "1.2",
+            "--show-hud",
+        ],
+        screenshot_every=35,
+    )
+    errors.extend(check_clean(wall_test["frames"], "wall_clamp_hose"))
+
+    wake_test = run_case(
+        args.bin,
+        "submerged_body_wake",
+        args.out_dir / "submerged_body_wake",
+        40,
+        [
+            "--tool", "airblower",
+            "--tool-pos", "3.0,1.05,2.0",
+            "--tool-vel", "5.0,0.0,0.0",
+            "--tool-radius", "0.55",
+            "--tool-strength", "0.2",
+            "--show-hud",
+        ],
+        screenshot_every=35,
+    )
+    wf = wake_test["frames"]
+    errors.extend(check_clean(wf, "submerged_body_wake"))
+    base_ke_40 = max(float(f["total_kinetic_energy"]) for f in bf[:40])
+    wake_ke = max(float(f["total_kinetic_energy"]) for f in wf)
+    print(f"  [submerged_body_wake] peak_KE={wake_ke:,.0f} (vs base40={base_ke_40:,.0f}), N={wf[-1]['active_particles']:,}")
+    if wake_ke < max(80_000.0, 1.35 * base_ke_40):
+        errors.append(
+            f"[submerged_body_wake] Submerged ceramic housing did not visibly displace water "
+            f"(KE={wake_ke:.0f} vs base40={base_ke_40:.0f})"
+        )
+    report["submerged_body_wake_ke"] = wake_ke
 
     report["errors"] = errors
     rp = args.out_dir / "portal_tools_report.json"

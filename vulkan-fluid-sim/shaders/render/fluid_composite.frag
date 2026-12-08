@@ -548,23 +548,25 @@ vec3 shadeNozzle(vec3 p, vec3 n, vec3 rd, bool is_inner_ring) {
 
 vec3 toolAccentColor(uint mode, bool invert) {
     uint eff = effectiveToolMode(mode, invert ? 1u : 0u);
-    if (eff == TOOL_STIR)   return vec3(0.30, 0.96, 1.00); // crisp cyan-white paddle
-    if (eff == TOOL_AIRJET) return vec3(1.00, 0.62, 0.14); // warm golden-amber blower
-    if (eff == TOOL_VORTEX) return invert ? vec3(0.76, 0.34, 1.00) : vec3(0.14, 0.88, 1.00);
-    if (eff == TOOL_HOSE)   return vec3(1.00, 0.48, 0.08); // iconic Portal-Orange (#FF7A1A)
-    if (eff == TOOL_PUMP)   return vec3(0.10, 0.66, 1.00); // iconic Portal-Blue   (#19A8FF)
+    if (eff == TOOL_STIR)    return vec3(0.30, 0.96, 1.00); // crisp cyan-white paddle
+    if (eff == TOOL_AIRJET)  return vec3(1.00, 0.67, 0.13); // Aperture Air Blower golden-amber (#FFAA22)
+    if (eff == TOOL_VORTEX)  return invert ? vec3(0.76, 0.34, 1.00) : vec3(0.14, 0.88, 1.00);
+    if (eff == TOOL_HOSE)    return vec3(1.00, 0.48, 0.08); // Aperture Water Hose orange (#FF7A1A)
+    if (eff == TOOL_PUMP)    return vec3(0.10, 0.66, 1.00); // Aperture Water Pump blue   (#19A8FF)
+    if (eff == TOOL_AIR_VAC) return vec3(0.55, 0.40, 1.00); // Aperture Air Vacuum violet (#8B66FF)
     return invert ? vec3(0.22, 0.76, 1.00) : vec3(1.00, 0.32, 0.10); // suction cyan vs blast coral-amber
 }
 
 // =============================================================================
-// v11.1 Physical Aperture-Science Hardware SDF (Hose Dispenser & Pump Siphon)
-// Raymarched strictly inside a tight bounding AABB (~0 cost outside bbox!):
-// - Glossy ceramic-white sculpted cowling with carved recessed panel seams
-// - Matte gunmetal flared nozzle spout / vacuum intake bell + spinning impeller
-// - Crisp Aperture-Orange (#FF7A1A) / Aperture-Blue (#19A8FF) LED rings & eye
-// - Infinite-height ceiling-drop corrugated rubber pipe with attenuated XZ
-//   flex-waves that damp cleanly to a dead-straight vertical pipe high above tank
-// - True depth comparison against t_fluid (physical underwater tint when dipped!)
+// v11.4 Physical Aperture-Science Hardware SDF
+// Supports all 4 elastic-hose Aperture devices:
+//   - TOOL_HOSE    : Orange-LED Water Dispenser Nozzle
+//   - TOOL_PUMP    : Blue-LED Water Vacuum Siphon + spinning impeller
+//   - TOOL_AIRJET  : Golden-Amber LED Turbine Air Blower + intake louvers & diffuser grille
+//   - TOOL_AIR_VAC : Violet-Cyan LED Vacuum Air Extractor + clamping rings & 6-blade turbine
+// Raymarched strictly inside a tight bounding AABB (~0 cost outside bbox!), synced 1:1
+// with sim_shared.glsl (apertureUpAxis, apertureHoseBezierControls, evalApertureHosePoint,
+// APERTURE_*_FACTOR) so PBR matches water/air/wall collision SDF millimeter-for-millimeter!
 // =============================================================================
 float sminCubic(float a, float b, float k) {
     float h = max(k - abs(a - b), 0.0) / max(k, 1e-5);
@@ -615,10 +617,10 @@ struct ApertureRig {
     vec3  anchor;
     float rib_freq;
     float total_len;
-    bool  is_hose;
+    uint  eff_tool;
     bool  is_active;
     float sim_t;
-    vec3  pts[9]; // Precomputed elastic Bezier + attenuated wave centerline (neck -> anchor)
+    vec3  pts[9]; // Precomputed 1:1 shared cubic Bezier centerline (neck -> anchor)
     float arc[9]; // Cumulative arc length along pts[0..8]
 };
 
@@ -629,11 +631,13 @@ vec2 evalApertureSDF(vec3 p, ApertureRig rig) {
     float r_xz = length(q.xz);
     vec2 res = vec2(1e5, 0.0);
 
-    // 1. Physical Aperture Device Head (only evaluate when near head)
-    if (length(q - vec3(0.0, 0.50, 0.0)) < 1.35) {
-        if (rig.is_hose) {
-            // --- APERTURE HOSE: Cute Gel-Dropper / Dispenser Nozzle (Orange LED) ---
-            float d_spout = sdCappedConeY(q, 0.015, 0.24, 0.42, 0.34) - 0.018;
+    // 1. Physical Aperture Device Head (1:1 with APERTURE_*_BODY_R_FACTOR & APERTURE_BODY_LEN_FACTOR)
+    const float body_len = APERTURE_BODY_LEN_FACTOR; // 0.90
+    if (length(q - vec3(0.0, 0.5 * body_len, 0.0)) < 1.25) {
+        if (rig.eff_tool == TOOL_HOSE) {
+            // --- APERTURE HOSE: Gel-Dropper / Water Dispenser Nozzle (Orange LED, body_r = 0.42) ---
+            const float body_r = APERTURE_HOSE_BODY_R_FACTOR; // 0.42
+            float d_spout = sdCappedConeY(q, 0.015, 0.23, body_r - 0.018, 0.34) - 0.018;
             float d_bore  = max(r_xz - 0.36, q.y - 0.14);
             d_spout = max(d_spout, -d_bore);
             res = opUnionMat(res, vec2(d_spout, MAT_GUNMETAL));
@@ -641,34 +645,80 @@ vec2 evalApertureSDF(vec3 p, ApertureRig rig) {
             float d_throat = sdCappedConeY(q, 0.07, 0.16, 0.36, 0.31);
             res = opUnionMat(res, vec2(d_throat, MAT_THROAT));
 
-            float d_led_ring = sdTorusY(q, 0.245, 0.365, 0.036);
+            float d_led_ring = sdTorusY(q, 0.245, body_r - 0.055, 0.034);
             res = opUnionMat(res, vec2(d_led_ring, MAT_LED));
 
-            float d_bell  = sdCappedConeY(q, 0.28, 0.66, 0.42, 0.45) - 0.055;
-            float d_dome  = length(q - vec3(0.0, 0.65, 0.0)) - 0.44;
-            float d_shell = max(sminCubic(d_bell, d_dome, 0.12), q.y - 0.89);
+            float d_bell  = sdCappedConeY(q, 0.28, 0.64, body_r - 0.050, body_r - 0.035) - 0.045;
+            float d_dome  = length(q - vec3(0.0, 0.63, 0.0)) - (body_r - 0.010);
+            float d_shell = max(sminCubic(d_bell, d_dome, 0.11), q.y - (body_len - 0.02));
 
-            float seam_h = abs(q.y - 0.54) - 0.012;
-            float seam_v = max(abs(q.x) - 0.011, 0.54 - q.y);
+            float seam_h = abs(q.y - 0.53) - 0.012;
+            float seam_v = max(abs(q.x) - 0.011, 0.53 - q.y);
             float seam   = min(seam_h, seam_v);
             float shell_mat = (seam < 0.008 && d_shell > -0.025) ? MAT_THROAT : MAT_CERAMIC;
             if (seam < 0.0) d_shell += min(-seam, 0.009);
             res = opUnionMat(res, vec2(d_shell, shell_mat));
 
-            vec3 eye_p = q - vec3(0.0, 0.44, 0.46);
-            float d_bezel = max(length(eye_p.xy) - 0.115, abs(eye_p.z) - 0.055) - 0.012;
+            vec3 eye_p = q - vec3(0.0, 0.45, body_r - 0.010);
+            float d_bezel = max(length(eye_p.xy) - 0.105, abs(eye_p.z) - 0.050) - 0.012;
             res = opUnionMat(res, vec2(d_bezel, MAT_GUNMETAL));
-            float d_eye = length(q - vec3(0.0, 0.44, 0.505)) - 0.068;
+            float d_eye = length(q - vec3(0.0, 0.45, body_r + 0.032)) - 0.062;
             res = opUnionMat(res, vec2(d_eye, MAT_LED));
 
-            float d_top = sdCappedConeY(q, 0.84, 1.00, 0.27, 0.22) - 0.016;
+            float d_top = sdCappedConeY(q, body_len - 0.07, body_len + 0.04, 0.24, 0.18) - 0.015;
             res = opUnionMat(res, vec2(d_top, MAT_GUNMETAL));
-        } else {
-            // --- APERTURE PUMP: Pneumatic Diversity Vent / Vacuum Siphon (Blue LED) ---
-            float d_bell = sdCappedConeY(q, 0.02, 0.29, 0.52, 0.36) - 0.022;
-            float d_rim  = sdTorusY(q, 0.025, 0.525, 0.030);
+        } else if (rig.eff_tool == TOOL_AIRJET) {
+            // --- APERTURE AIR BLOWER: Turbine Blower (Golden-Amber #FFAA22 LED, body_r = 0.42) ---
+            const float body_r = APERTURE_HOSE_BODY_R_FACTOR; // 0.42
+            // Wider gunmetal pneumatic diffuser mouth + recessed concentric diffuser grille
+            float d_diff = sdCappedConeY(q, 0.015, 0.24, body_r + 0.012, 0.355) - 0.018;
+            float d_bore = max(r_xz - 0.37, q.y - 0.16);
+            d_diff = max(d_diff, -d_bore);
+            res = opUnionMat(res, vec2(d_diff, MAT_GUNMETAL));
+
+            float d_throat = sdCappedConeY(q, 0.13, 0.22, 0.35, 0.30);
+            res = opUnionMat(res, vec2(d_throat, MAT_THROAT));
+            if (q.y > 0.02 && q.y < 0.15 && r_xz < 0.38) {
+                // Pneumatic diffuser grille: outer ring + crosshair vanes + center nosecone
+                float g_ring = sdTorusY(q, 0.075, 0.22, 0.016);
+                float g_vane = max(min(abs(q.x), abs(q.z)) - 0.014, max(abs(q.y - 0.08) - 0.024, r_xz - 0.36));
+                float g_hub  = length(q - vec3(0.0, 0.085, 0.0)) - 0.068;
+                res = opUnionMat(res, vec2(min(min(g_ring, g_vane), g_hub), MAT_IMPELLER));
+            }
+
+            // Warm golden-amber LED pressure ring
+            float d_led_ring = sdTorusY(q, 0.255, body_r - 0.045, 0.036);
+            res = opUnionMat(res, vec2(d_led_ring, MAT_LED));
+
+            // Glossy ceramic-white Turbine Blower housing with dark slotted side intake louvers
+            float d_shell = sdCappedConeY(q, 0.29, body_len - 0.04, body_r - 0.045, body_r - 0.058) - 0.045;
+            bool on_side  = (abs(q.x) > (body_r - 0.115) && abs(q.z) < 0.22);
+            bool in_louver = on_side && (abs(q.y - 0.43) < 0.016 || abs(q.y - 0.51) < 0.016 || abs(q.y - 0.59) < 0.016);
+            float seam_v  = max(abs(q.x) - 0.011, 0.65 - q.y);
+            bool in_seam  = in_louver || (seam_v < 0.008 && d_shell > -0.025);
+            if (in_louver) d_shell += 0.010;
+            res = opUnionMat(res, vec2(d_shell, in_seam ? MAT_THROAT : MAT_CERAMIC));
+
+            // Gunmetal upper turbine clamping collar
+            float d_band = sdCappedConeY(q, 0.69, 0.76, body_r - 0.008, body_r - 0.012) - 0.012;
+            res = opUnionMat(res, vec2(d_band, MAT_GUNMETAL));
+
+            // Glowing golden-amber front camera-facing eye
+            vec3 eye_p = q - vec3(0.0, 0.48, body_r - 0.012);
+            float d_bezel = max(length(eye_p.xy) - 0.108, abs(eye_p.z) - 0.050) - 0.012;
+            res = opUnionMat(res, vec2(d_bezel, MAT_GUNMETAL));
+            float d_eye = length(q - vec3(0.0, 0.48, body_r + 0.030)) - 0.064;
+            res = opUnionMat(res, vec2(d_eye, MAT_LED));
+
+            float d_top = sdCappedConeY(q, body_len - 0.06, body_len + 0.04, 0.25, 0.18) - 0.015;
+            res = opUnionMat(res, vec2(d_top, MAT_GUNMETAL));
+        } else if (rig.eff_tool == TOOL_PUMP) {
+            // --- APERTURE PUMP: Pneumatic Diversity Vent / Water Siphon (Blue LED, body_r = 0.46) ---
+            const float body_r = APERTURE_PUMP_BODY_R_FACTOR; // 0.46
+            float d_bell = sdCappedConeY(q, 0.02, 0.28, body_r + 0.03, 0.36) - 0.020;
+            float d_rim  = sdTorusY(q, 0.025, body_r + 0.035, 0.028);
             d_bell = min(d_bell, d_rim);
-            float d_cav  = max(sdCappedConeY(q, -0.05, 0.20, 0.46, 0.30), -q.y - 0.04);
+            float d_cav  = max(sdCappedConeY(q, -0.05, 0.20, 0.44, 0.30), -q.y - 0.04);
             d_bell = max(d_bell, -d_cav);
             res = opUnionMat(res, vec2(d_bell, MAT_GUNMETAL));
 
@@ -682,32 +732,81 @@ vec2 evalApertureSDF(vec3 p, ApertureRig rig) {
                 res = opUnionMat(res, vec2(d_imp, MAT_IMPELLER));
             }
 
-            float d_led_ring = sdTorusY(q, 0.305, 0.380, 0.038);
+            float d_led_ring = sdTorusY(q, 0.30, body_r - 0.075, 0.036);
             res = opUnionMat(res, vec2(d_led_ring, MAT_LED));
 
-            float d_body = sdCappedConeY(q, 0.35, 0.86, 0.42, 0.40) - 0.055;
-            bool on_side = (abs(q.x) > 0.34 && abs(q.z) < 0.20);
-            bool in_slot = on_side && (abs(q.y - 0.45) < 0.016 || abs(q.y - 0.51) < 0.016 ||
-                                       abs(q.y - 0.72) < 0.016 || abs(q.y - 0.78) < 0.016);
+            float d_body = sdCappedConeY(q, 0.34, body_len - 0.05, body_r - 0.048, body_r - 0.060) - 0.048;
+            bool on_side = (abs(q.x) > (body_r - 0.11) && abs(q.z) < 0.19);
+            bool in_slot = on_side && (abs(q.y - 0.44) < 0.016 || abs(q.y - 0.50) < 0.016 ||
+                                       abs(q.y - 0.70) < 0.016 || abs(q.y - 0.76) < 0.016);
             res = opUnionMat(res, vec2(d_body, in_slot ? MAT_THROAT : MAT_CERAMIC));
 
-            float d_band = sdCappedConeY(q, 0.57, 0.65, 0.465, 0.465) - 0.014;
+            float d_band = sdCappedConeY(q, 0.56, 0.64, body_r - 0.004, body_r - 0.004) - 0.012;
             res = opUnionMat(res, vec2(d_band, MAT_GUNMETAL));
 
-            vec3 eye_p = q - vec3(0.0, 0.75, 0.43);
-            float d_bezel = max(length(eye_p.xy) - 0.105, abs(eye_p.z) - 0.050) - 0.012;
+            vec3 eye_p = q - vec3(0.0, 0.74, body_r - 0.035);
+            float d_bezel = max(length(eye_p.xy) - 0.100, abs(eye_p.z) - 0.048) - 0.012;
             res = opUnionMat(res, vec2(d_bezel, MAT_GUNMETAL));
-            float d_eye = length(q - vec3(0.0, 0.75, 0.475)) - 0.060;
+            float d_eye = length(q - vec3(0.0, 0.74, body_r + 0.008)) - 0.058;
             res = opUnionMat(res, vec2(d_eye, MAT_LED));
 
-            float d_top = sdCappedConeY(q, 0.87, 1.02, 0.28, 0.22) - 0.016;
+            float d_top = sdCappedConeY(q, body_len - 0.05, body_len + 0.05, 0.25, 0.18) - 0.015;
+            res = opUnionMat(res, vec2(d_top, MAT_GUNMETAL));
+        } else {
+            // --- APERTURE AIR VACUUM: Barometric Vacuum Extractor (Violet-Cyan LED, body_r = 0.46) ---
+            const float body_r = APERTURE_PUMP_BODY_R_FACTOR; // 0.46
+            // Wide recessed slatted gunmetal vacuum hood
+            float d_hood = sdCappedConeY(q, 0.015, 0.29, body_r + 0.04, 0.37) - 0.020;
+            float d_rim  = sdTorusY(q, 0.022, body_r + 0.042, 0.030);
+            d_hood = min(d_hood, d_rim);
+            float d_cav  = max(sdCappedConeY(q, -0.05, 0.21, 0.45, 0.31), -q.y - 0.04);
+            d_hood = max(d_hood, -d_cav);
+            // Slatted outer vacuum intake ribs along hood perimeter
+            float hood_ang = atan(q.z, q.x);
+            bool in_slat = (q.y > 0.07 && q.y < 0.23 && r_xz > 0.36 && abs(sin(hood_ang * 6.0)) < 0.22);
+            res = opUnionMat(res, vec2(d_hood, in_slat ? MAT_THROAT : MAT_GUNMETAL));
+
+            // Dark vacuum chamber throat + fast counter-rotating 6-blade turbine blades inside!
+            float d_throat = sdCappedConeY(q, 0.14, 0.25, 0.39, 0.32);
+            res = opUnionMat(res, vec2(d_throat, MAT_THROAT));
+            if (q.y > 0.04 && q.y < 0.19 && r_xz < 0.43) {
+                float a_turb = atan(q.z, q.x) - rig.sim_t * (rig.is_active ? 20.0 : 4.5);
+                float blade  = abs(sin(a_turb * 3.0)) * r_xz - 0.036;
+                float d_hub  = length(q - vec3(0.0, 0.115, 0.0)) - 0.088;
+                float d_turb = min(d_hub, max(max(blade, abs(q.y - 0.11) - 0.020), r_xz - 0.39));
+                res = opUnionMat(res, vec2(d_turb, MAT_IMPELLER));
+            }
+
+            // Electric violet-cyan main LED ring + upper vacuum pressure accent ring
+            float d_led_main = sdTorusY(q, 0.305, body_r - 0.070, 0.038);
+            float d_led_top  = sdTorusY(q, 0.815, body_r - 0.115, 0.020);
+            res = opUnionMat(res, vec2(min(d_led_main, d_led_top), MAT_LED));
+
+            // Glossy ceramic-white Vacuum Extractor housing
+            float d_body = sdCappedConeY(q, 0.34, body_len - 0.05, body_r - 0.048, body_r - 0.062) - 0.048;
+            bool in_vseam = (abs(q.x) > (body_r - 0.105) && abs(q.z) < 0.14 && q.y > 0.53 && q.y < 0.67 && abs(q.z) < 0.022);
+            res = opUnionMat(res, vec2(d_body, in_vseam ? MAT_THROAT : MAT_CERAMIC));
+
+            // Twin gunmetal clamping rings framing the ceramic housing
+            float d_clamp1 = sdCappedConeY(q, 0.46, 0.51, body_r - 0.004, body_r - 0.004) - 0.012;
+            float d_clamp2 = sdCappedConeY(q, 0.69, 0.74, body_r - 0.006, body_r - 0.006) - 0.012;
+            res = opUnionMat(res, vec2(min(d_clamp1, d_clamp2), MAT_GUNMETAL));
+
+            // Pulsing violet-cyan front eye centered between the twin clamping rings
+            vec3 eye_p = q - vec3(0.0, 0.60, body_r - 0.025);
+            float d_bezel = max(length(eye_p.xy) - 0.102, abs(eye_p.z) - 0.048) - 0.012;
+            res = opUnionMat(res, vec2(d_bezel, MAT_GUNMETAL));
+            float d_eye = length(q - vec3(0.0, 0.60, body_r + 0.016)) - 0.060;
+            res = opUnionMat(res, vec2(d_eye, MAT_LED));
+
+            float d_top = sdCappedConeY(q, body_len - 0.05, body_len + 0.05, 0.25, 0.18) - 0.015;
             res = opUnionMat(res, vec2(d_top, MAT_GUNMETAL));
         }
 
         res.x *= rig.sc;
     }
 
-    // 2. Elastic Mobile Corrugated Hose (precomputed 8-segment cubic Bezier: neck -> hose_ctrl -> anchor)
+    // 2. Elastic Mobile Corrugated Hose (1:1 shared 8-segment cubic Bezier: neck -> hose_ctrl -> anchor)
     float min_seg  = 1e5;
     float best_arc = 0.0;
     float best_u   = 0.0;
@@ -720,28 +819,30 @@ vec2 evalApertureSDF(vec3 p, ApertureRig rig) {
             best_u   = (float(i) + h) * 0.125;
         }
     }
-    // Elastic corrugated rubber ribs (pitch stretches subtly when pulled taut!) + active flow pulse
+    // Elastic corrugated rubber ribs centered on APERTURE_HOSE_TUBE_R_FACTOR (0.135 * R) + subtle flow pulse
     float wave_env   = smoothstep(0.0, 0.22, best_u) * (1.0 - smoothstep(0.65, 1.0, best_u));
-    float pulse_dir  = rig.is_hose ? 1.0 : -1.0;
+    float pulse_dir  = (rig.eff_tool == TOOL_HOSE || rig.eff_tool == TOOL_AIRJET) ? 1.0 : -1.0;
     float flow_bulge = rig.is_active
-        ? (0.008 * rig.sc * sin(best_arc * 5.2 + pulse_dir * rig.sim_t * 14.0) * wave_env)
+        ? (0.007 * rig.sc * sin(best_arc * 5.2 + pulse_dir * rig.sim_t * 14.0) * wave_env)
         : 0.0;
-    float hose_r = (0.150 * rig.sc) + (0.014 * rig.sc) * sin(best_arc * rig.rib_freq) + flow_bulge;
-    float d_hose = (min_seg - hose_r) * 0.82;
+    float hose_r = (APERTURE_HOSE_TUBE_R_FACTOR * rig.sc)
+                 + (0.013 * rig.sc) * sin(best_arc * rig.rib_freq)
+                 + flow_bulge;
+    float d_hose = (min_seg - hose_r) * 0.78;
     res = opUnionMat(res, vec2(d_hose, MAT_HOSE));
 
     // 3. Fixed Central Aperture Ceiling Anchor Coupler + Rigid Straight Vertical Riser up to +inf
     vec3 ap = p - rig.anchor;
     if (length(ap) < 0.70 * rig.sc + 0.35) {
-        float d_hub   = sdCappedConeY(ap, -0.10 * rig.sc, 0.16 * rig.sc, 0.28 * rig.sc, 0.34 * rig.sc) - 0.016;
-        float d_ring  = sdTorusY(ap, -0.02 * rig.sc, 0.29 * rig.sc, 0.022 * rig.sc);
+        float d_hub   = sdCappedConeY(ap, -0.10 * rig.sc, 0.16 * rig.sc, 0.26 * rig.sc, 0.32 * rig.sc) - 0.016;
+        float d_ring  = sdTorusY(ap, -0.02 * rig.sc, 0.27 * rig.sc, 0.022 * rig.sc);
         res = opUnionMat(res, vec2(d_hub, MAT_GUNMETAL));
         res = opUnionMat(res, vec2(d_ring, MAT_CERAMIC));
     }
-    float dy_riser = max(rig.anchor.y - p.y, 0.0);
-    float riser_r  = 0.175 * rig.sc;
+    float dy_riser  = max(rig.anchor.y - p.y, 0.0);
+    float riser_r   = (APERTURE_HOSE_TUBE_R_FACTOR + 0.020) * rig.sc;
     float rad_riser = length(ap.xz) - riser_r;
-    float d_riser = (dy_riser > 0.0) ? length(vec2(max(rad_riser, 0.0), dy_riser)) : rad_riser;
+    float d_riser   = (dy_riser > 0.0) ? length(vec2(max(rad_riser, 0.0), dy_riser)) : rad_riser;
     res = opUnionMat(res, vec2(d_riser, MAT_GUNMETAL));
 
     return res;
@@ -758,24 +859,16 @@ vec3 calcApertureNormal(vec3 p, ApertureRig rig) {
     );
 }
 
-vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, bool is_hose, bool is_active) {
+vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, uint eff_tool, bool is_active) {
     ApertureRig rig;
     rig.c_pos     = ren.tool_pos_radius.xyz;
-    rig.sc        = clamp(ren.tool_pos_radius.w, 0.25, 1.15);
-    rig.is_hose   = is_hose;
+    rig.sc        = clamp(ren.tool_pos_radius.w, TOOL_RADIUS_MIN, TOOL_RADIUS_MAX);
+    rig.eff_tool  = eff_tool;
     rig.is_active = is_active;
     rig.sim_t     = ren.domain_max.w;
 
-    // Align Hose nozzle axis 1:1 with portal_emit.comp pour_dir; Pump hangs cleanly vertical
-    if (is_hose) {
-        vec3 raw_dir = ren.tool_vel_strength.xyz;
-        float dlen = length(raw_dir);
-        vec3 pour_dir = (dlen > 0.10) ? (raw_dir / dlen) : vec3(0.0, -1.0, 0.0);
-        pour_dir.y = min(pour_dir.y, -0.25);
-        rig.ax_u = -normalize(pour_dir);
-    } else {
-        rig.ax_u = vec3(0.0, 1.0, 0.0);
-    }
+    // 1:1 shared up axis with sim_physics.glsl & portal_emit.comp
+    rig.ax_u = apertureUpAxis(eff_tool, ren.tool_vel_strength.xyz);
 
     // Orient cute front LED eye toward camera
     vec3 to_cam = ro - rig.c_pos;
@@ -785,34 +878,30 @@ vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, bool is
     rig.ax_r = normalize(cross(rig.ax_u, rig.ax_f));
     rig.ax_f = cross(rig.ax_r, rig.ax_u);
 
-    // Fixed central ceiling anchor + live spring-simulated elastic control point (v11.2)
-    vec3 neck = rig.c_pos + rig.ax_u * (rig.sc * 0.94);
+    // Fixed central ceiling anchor + live spring-simulated elastic belly control point (v11.3)
+    vec3 neck  = rig.c_pos + rig.ax_u * (APERTURE_BODY_LEN_FACTOR * rig.sc);
     rig.anchor = (ren.hose_anchor.y > 1.0) ? ren.hose_anchor.xyz : vec3(3.0, DOMAIN_MAX.y + 2.2, 2.0);
     float stretch  = clamp((ren.hose_anchor.w > 0.05) ? ren.hose_anchor.w : 1.0, 0.55, 1.90);
-    float sway_amp = clamp(ren.hose_ctrl.w, 0.0, 1.5);
     rig.rib_freq   = 40.0 / mix(1.0, stretch, 0.72);
 
-    vec3 ctrl = (ren.hose_anchor.y > 1.0) ? ren.hose_ctrl.xyz : (0.5 * (neck + rig.anchor) - vec3(0.0, 0.35, 0.0));
+    vec3 ctrl = (ren.hose_anchor.y > 1.0) ? ren.hose_ctrl.xyz : (0.5 * (neck + rig.anchor) - vec3(0.0, 0.55, 0.0));
 
-    // Smooth kink-free cubic Bezier control points (elevated from quadratic neck -> ctrl -> anchor)
-    vec3 B0 = neck;
-    vec3 B3 = rig.anchor;
-    vec3 q1 = mix(B0, ctrl, 2.0 / 3.0);
-    vec3 q2 = mix(B3, ctrl, 2.0 / 3.0);
-    vec3 B1 = mix(q1, B0 + rig.ax_u * (0.42 * rig.sc), 0.28);
-    vec3 B2 = mix(q2, vec3(B3.x, min(B3.y - 0.55, ctrl.y), B3.z), 0.25);
+    // Exact shared cubic Bezier control points (millimeter-for-millimeter match with physics SDF!)
+    vec3 B0, B1, B2, B3;
+    apertureHoseBezierControls(neck, rig.ax_u, ctrl, rig.anchor, B0, B1, B2, B3);
 
-    // Orthogonal wave axes perpendicular to chord (neck -> anchor) for attenuated elastic ripples
+    // Subtle orthogonal micro-vibration when actively flowing (kept < 0.008*R so silhouette stays 1:1 with sim SDF)
     vec3 chord = B3 - B0;
-    float clen = max(length(chord), 0.2);
+    float clen = max(length(chord), 0.25);
     vec3 cdir  = chord / clen;
     vec3 w_u   = normalize(cross(cdir, (abs(cdir.z) < 0.9) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
     vec3 w_v   = cross(cdir, w_u);
 
     // Precompute 9 centerline points + cumulative arc lengths + tight AABB ONCE per pixel!
-    vec3 bmin = (rig.c_pos + rig.ax_u * (rig.sc * 0.45)) - vec3(rig.sc * 0.82);
-    vec3 bmax = (rig.c_pos + rig.ax_u * (rig.sc * 0.45)) + vec3(rig.sc * 0.82);
-    float pad_r = 0.24 * rig.sc;
+    vec3 head_mid = rig.c_pos + rig.ax_u * (0.48 * rig.sc);
+    vec3 bmin = head_mid - vec3(0.78 * rig.sc);
+    vec3 bmax = head_mid + vec3(0.78 * rig.sc);
+    float pad_r = (APERTURE_HOSE_TUBE_R_FACTOR + 0.09) * rig.sc;
 
     rig.pts[0] = B0;
     rig.arc[0] = 0.0;
@@ -821,18 +910,16 @@ vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, bool is
 
     for (int i = 1; i <= 8; ++i) {
         float u = float(i) * 0.125;
-        float om = 1.0 - u;
-        vec3 bp = (om * om * om) * B0
-                + (3.0 * om * om * u) * B1
-                + (3.0 * om * u * u) * B2
-                + (u * u * u) * B3;
+        vec3 bp = evalApertureHosePoint(u, B0, B1, B2, B3);
 
-        // Traveling elastic flex-wave damped cleanly to 0 at BOTH nozzle collar & fixed ceiling anchor!
-        float env = smoothstep(0.0, 0.25, u) * (1.0 - smoothstep(0.62, 1.0, u));
-        float amp = (0.016 + 0.055 * sway_amp + (is_active ? 0.022 : 0.0)) * rig.sc * env;
-        float ph1 = u * clen * 4.2 - rig.sim_t * (is_active ? 10.5 : 4.2);
-        float ph2 = u * clen * 3.1 - rig.sim_t * (is_active ? 8.2 : 3.4) + 1.4;
-        bp += (w_u * sin(ph1) + w_v * cos(ph2)) * amp;
+        // Micro flow tremor damped cleanly to 0 at collar & anchor (never departs from physical hose SDF!)
+        if (is_active) {
+            float env = smoothstep(0.0, 0.25, u) * (1.0 - smoothstep(0.65, 1.0, u));
+            float amp = 0.006 * rig.sc * env;
+            float ph1 = u * clen * 4.6 - rig.sim_t * 11.5;
+            float ph2 = u * clen * 3.4 - rig.sim_t * 8.8 + 1.4;
+            bp += (w_u * sin(ph1) + w_v * cos(ph2)) * amp;
+        }
 
         rig.pts[i] = bp;
         rig.arc[i] = rig.arc[i - 1] + length(bp - rig.pts[i - 1]);
@@ -840,6 +927,10 @@ vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, bool is
         bmax = max(bmax, bp + vec3(pad_r));
     }
     rig.total_len = max(rig.arc[8], 0.2);
+
+    // Guarantee deep downward gravity sag at hose_ctrl never clips the bounding AABB
+    bmin = min(bmin, vec3(ctrl.x - (pad_r + 0.15), ctrl.y - 0.35, ctrl.z - (pad_r + 0.15)));
+    bmax = max(bmax, ctrl + vec3(pad_r + 0.15));
 
     // Extend tight AABB vertically for the fixed central ceiling anchor coupler & straight riser
     float y_top = max(rig.anchor.y + 8.0, ren.cam_pos.y + 8.0);
@@ -855,7 +946,7 @@ vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, bool is
     bool hit = false;
     float mat_id = 0.0;
 
-    int max_steps = min(52, int(ren.viewport_viz.x));
+    int max_steps = min(64, int(ren.viewport_viz.x));
     for (int i = 0; i < max_steps; ++i) {
         if (t > t_max) break;
         vec2 h = evalApertureSDF(ro + rd * t, rig);
@@ -884,7 +975,11 @@ vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, bool is
     float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);
     vec3 H_sun = normalize(SUN_DIR + V);
     vec3 env_r = sampleStudioSky(R);
-    vec3 led_c = is_hose ? vec3(1.00, 0.46, 0.05) : vec3(0.08, 0.68, 1.00);
+    vec3 led_c = (eff_tool == TOOL_HOSE)   ? vec3(1.00, 0.46, 0.05) :
+                 (eff_tool == TOOL_AIRJET) ? vec3(1.00, 0.67, 0.12) :
+                 (eff_tool == TOOL_PUMP)   ? vec3(0.08, 0.68, 1.00) :
+                 mix(vec3(0.55, 0.40, 1.00), vec3(0.22, 0.91, 1.00),
+                     0.38 + 0.32 * sin(rig.sim_t * 5.0 + hp.y * 4.0));
 
     vec3 surf = vec3(0.0);
     if (mat_id < 1.5) {
@@ -919,7 +1014,10 @@ vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, bool is
 
     // Subtle colored LED bounce light cast onto adjacent ceramic & gunmetal surfaces
     if (mat_id < 3.5) {
-        vec3 d_led = hp - (rig.c_pos + rig.ax_u * (rig.sc * (is_hose ? 0.245 : 0.305)));
+        float led_y = (eff_tool == TOOL_HOSE) ? 0.245 :
+                      (eff_tool == TOOL_AIRJET) ? 0.255 :
+                      (eff_tool == TOOL_PUMP) ? 0.300 : 0.305;
+        vec3 d_led = hp - (rig.c_pos + rig.ax_u * (rig.sc * led_y));
         float dist_led = length(d_led) / rig.sc;
         float bounce = exp(-dist_led * dist_led * 7.5) * (is_active ? 0.26 : 0.12);
         surf += led_c * bounce * ao;
@@ -940,19 +1038,20 @@ vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, bool is
         float sub_d = max(t - t_fluid, 0.0);
         vec3 water_tint = exp(-vec3(0.65, 0.20, 0.08) * sub_d);
         vec3 sub_col = surf * water_tint * 0.78 + vec3(0.02, 0.14, 0.22) * (1.0 - water_tint);
-        return mix(base_col, sub_col, 0.44 * preview_a);
+        float sub_vis = mix(0.62, 0.34, clamp(sub_d * 0.85, 0.0, 1.0));
+        return mix(base_col, sub_col, sub_vis * preview_a);
     }
 }
 
 // =============================================================================
-// Interactive 3D Tool Cursor (v3.2..v11.1: Stir / AirJet / Vortex / Blast / Aperture Hose & Pump)
+// Interactive 3D Tool Cursor (v3.2..v11.4: Stir / Vortex / Blast + 4 Aperture Devices)
 // =============================================================================
 vec3 shadeToolCursor(vec3 base_col, vec3 ro, vec3 rd, float t_fluid) {
     uint  mode      = ren.tool_params.x;
     bool  is_active = (ren.tool_params.y != 0u);
     uint  eff_mode  = effectiveToolMode(mode, ren.tool_params.z);
-    if (eff_mode == TOOL_HOSE || eff_mode == TOOL_PUMP) {
-        return shadeApertureDevice(base_col, ro, rd, t_fluid, eff_mode == TOOL_HOSE, is_active);
+    if (isApertureHardwareTool(eff_mode)) {
+        return shadeApertureDevice(base_col, ro, rd, t_fluid, eff_mode, is_active);
     }
 
     vec3  c_pos   = ren.tool_pos_radius.xyz;
@@ -1125,8 +1224,8 @@ int toolNameChar(uint tool_id, bool invert, bool menu_mode, int slot) {
         const int s[11] = int[](83,84,73,82,32,80,65,68,68,76,69); // "STIR PADDLE"
         return (slot >= 0 && slot < 11) ? s[slot] : 0;
     } else if (eff == TOOL_AIRJET) {
-        const int s[7] = int[](65,73,82,32,74,69,84); // "AIR JET"
-        return (slot >= 0 && slot < 7) ? s[slot] : 0;
+        const int s[10] = int[](65,73,82,32,66,76,79,87,69,82); // "AIR BLOWER"
+        return (slot >= 0 && slot < 10) ? s[slot] : 0;
     } else if (eff == TOOL_VORTEX) {
         const int s[6] = int[](86,79,82,84,69,88); // "VORTEX"
         return (slot >= 0 && slot < 6) ? s[slot] : 0;
@@ -1136,6 +1235,9 @@ int toolNameChar(uint tool_id, bool invert, bool menu_mode, int slot) {
     } else if (eff == TOOL_PUMP) {
         const int s[4] = int[](80,85,77,80); // "PUMP"
         return (slot >= 0 && slot < 4) ? s[slot] : 0;
+    } else if (eff == TOOL_AIR_VAC) {
+        const int s[10] = int[](65,73,82,32,86,65,67,85,85,77); // "AIR VACUUM"
+        return (slot >= 0 && slot < 10) ? s[slot] : 0;
     } else {
         if (menu_mode) {
             const int s[15] = int[](66,76,65,83,84,32,47,32,83,85,67,84,73,79,78); // "BLAST / SUCTION"
@@ -1490,7 +1592,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
         }
     }
 
-    // 5. Open Dropdown Menu Popover (6 rows, rendered ON TOP of sliders when HUD_FLAG_DROPDOWN is set!)
+    // 5. Open Dropdown Menu Popover (7 rows, rendered ON TOP of sliders when HUD_FLAG_DROPDOWN is set!)
     if (dropdown_open) {
         vec2 mmin = vec2(HUD_INNER_X0, HUD_MENU_Y0);
         vec2 mmax = vec2(HUD_INNER_X1, HUD_MENU_Y0 + float(TOOL_COUNT) * HUD_MENU_ROW_H);
@@ -1504,7 +1606,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
             float mbdr = smoothstep(1.25, 0.0, abs(d_menu));
             res = mix(res, vec3(0.052, 0.078, 0.128), mcov * 0.97);
 
-            // Identify row 0..5 (Stir, Air Jet, Vortex, Blast/Suction, Hose Portal, Pump Portal)
+            // Identify row 0..6 (Stir Paddle, Air Blower, Vortex, Blast/Suction, Hose, Pump, Air Vacuum)
             int row = clamp(int(floor((p.y - HUD_MENU_Y0) / HUD_MENU_ROW_H)), 0, int(TOOL_COUNT) - 1);
             uint urow = uint(row);
             float row_y0 = HUD_MENU_Y0 + float(row) * HUD_MENU_ROW_H;
