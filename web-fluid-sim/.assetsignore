@@ -1,0 +1,5 @@
+tests/
+README.md
+cloudflare.config.ts
+.assetsignore
+.cloudflare/

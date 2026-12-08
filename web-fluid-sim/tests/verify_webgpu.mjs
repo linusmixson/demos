@@ -22,6 +22,7 @@ function getArg(flag, fallback) {
 
 const OUT_DIR = path.resolve(getArg('--out-dir', path.join(__dirname, 'out')));
 const ARTIFACT_DIR = getArg('--artifact-dir', '');
+const TARGET_URL = getArg('--url', '');
 const CHROME_BIN = getArg('--chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -163,7 +164,13 @@ async function capturePng(cdp, filename, copyToArtifact = false) {
 }
 
 async function main() {
-    const { server, url } = await startStaticServer(WEB_ROOT);
+    let server = null;
+    let url = TARGET_URL;
+    if (!url) {
+        const started = await startStaticServer(WEB_ROOT);
+        server = started.server;
+        url = started.url;
+    }
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webgpu-verify-'));
     const debugPort = 9222 + Math.floor(Math.random() * 500);
 
@@ -477,7 +484,7 @@ async function main() {
     } finally {
         cdp?.close();
         try { chrome.kill('SIGTERM'); } catch {}
-        server.close();
+        server?.close();
         try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
     }
 }

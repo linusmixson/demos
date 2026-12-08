@@ -27,15 +27,15 @@ python3 -m http.server 8000
 ---
 
 ### [`web-fluid-sim/`](./web-fluid-sim/) — Zero-Build WebGPU 8M–64M Coupled Fluid + Air Pressure Simulation
-A zero-build, zero-dependency browser WebGPU port of the 3D coupled fluid + compressible air pressure engine built with native ES modules and **25 zero-extension WebGPU Core WGSL shaders** (no bundler, no npm, no WASM). Runs **8,000,000 particles** by default (live-scalable from `0.5M` to `64M` without resetting, verified at **60 FPS** on Apple M5 Pro in Chrome WebGPU) with 4-level geometric multigrid air+water coupling, volumetric air raymarching, Beer-Lambert water refraction, and interactive 3D tools including the elastic draped Aperture Hose (`WATER: POUR/PUMP` and `AIR: BLOW/SUCK` with submerged bubbling plumes).
+A zero-build, zero-dependency browser WebGPU port of the 3D coupled fluid + compressible air pressure engine built with native ES modules and **25 zero-extension WebGPU Core WGSL shaders** (no bundler, no npm, no WASM). Runs **8,000,000 particles** by default (live-scalable from `0.5M` to `64M` without resetting, verified at **60 FPS** on Apple M5 Pro in Chrome WebGPU) with 1:1 desktop `FluidSim.app` visual/HUD parity, 4-level geometric multigrid air+water coupling, volumetric air raymarching, Beer-Lambert water refraction, and interactive 3D tools including the elastic draped Aperture Hose (`WATER: POUR/PUMP` and `AIR: BLOW/SUCK` with submerged bubbling plumes).
 
-**Run locally (zero build):**
+- **Live Demo (Cloudflare):** **<https://fluid-sim.demos.linusmixson.net>**
+- **Run locally (zero build):**
 ```bash
 python3 -m http.server 8000
 # open http://localhost:8000/web-fluid-sim/
 ```
-
-**GitHub Pages:** `https://linusmixson.github.io/demos/web-fluid-sim/`
+- **GitHub Pages:** `https://linusmixson.github.io/demos/web-fluid-sim/`
 
 ---
 

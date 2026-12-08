@@ -1,12 +1,15 @@
 # Zero-Build WebGPU 8M–64M Coupled Fluid + Air Pressure Simulation
 
-A 100% pure-GPU, zero-build, zero-dependency browser port of [`../vulkan-fluid-sim/`](../vulkan-fluid-sim/) using native ES modules and **25 zero-extension WebGPU Core WGSL shaders** (`common.wgsl` + `sim_physics.wgsl` + 17 compute shaders + 6 render shaders).
+**Live Demo (Cloudflare):** **<https://fluid-sim.demos.linusmixson.net>**
+
+A 100% pure-GPU, zero-build, zero-dependency browser port of [`../vulkan-fluid-sim/`](../vulkan-fluid-sim/) using native ES modules and **25 zero-extension WebGPU Core WGSL shaders** (`common.wgsl` + `sim_physics.wgsl` + 17 compute shaders + 6 render shaders), with 1:1 visual & HUD parity to desktop `FluidSim.app`.
 
 Runs **8,000,000 coupled fluid particles** by default (live-scalable from `0.5M` up to `min(64M, floor(maxStorageBufferBindingSize / 8))` without resetting the tank!) alongside a **192×128×128 compressible air pressure field** solved by a 4-level geometric multigrid W-cycle and rendered via Beer-Lambert depth/thickness shading + volumetric air raymarching.
 
 ## Quick Start (Zero Build)
 
-No `npm`, no bundler, no WebAssembly, no build step — serve directly over HTTP with any static server:
+- **Open Live:** <https://fluid-sim.demos.linusmixson.net> (Chrome, Edge, or Safari with WebGPU enabled)
+- **Run Locally:** No `npm`, no bundler, no WebAssembly, no build step — serve directly over HTTP with any static server:
 
 ```bash
 cd /path/to/demos/web-fluid-sim
@@ -15,6 +18,12 @@ python3 -m http.server 8000
 ```
 
 Or serve the repository root (`python3 -m http.server 8000`) and visit `http://localhost:8000/web-fluid-sim/`.
+
+- **Deploy to Cloudflare (`fluid-sim.demos.linusmixson.net`):**
+```bash
+cd /path/to/demos/web-fluid-sim
+cf deploy .
+```
 
 ## Verified Benchmarks (Apple M5 Pro · Chrome 158 WebGPU · `1280×720`)
 
