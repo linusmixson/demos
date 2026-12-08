@@ -335,6 +335,13 @@ struct AppConfig {
     uint32_t height = 720;
     uint32_t viz_mode = sim_abi::VIZ_COMBINED;
     uint32_t pressure_iters = sim_abi::DEFAULT_MG_CYCLES;
+    uint32_t mg_mode = sim_abi::MG_MODE_W1; // v5/v8 default: Variant C (1 L0 + 2x coarse W-cycle)
+    uint32_t mg_sweeps = sim_abi::MG_SWEEPS_22CC; // v9 default: L0 2/2, L1 2/2, L2 3/3, L3 4+4
+    uint32_t sort_every = sim_abi::DEFAULT_SORT_EVERY; // v9 default: GPU spatial binning every 64 steps (0=off)
+    uint32_t sort_shift = sim_abi::DEFAULT_SORT_SHIFT; // v9 default: 2 (4^3 = 49,152 bins); 1 (2^3 = 393,216 bins)
+    bool sort_init = false;                            // optional: 1-shot sort right after init_particles
+    uint32_t g2p_wg = sim_abi::WG_PARTICLE_X;          // v9 default: 256 (supports 128 or 256)
+    bool mg_mode_cli_set = false;
     uint32_t screenshot_every = 0;
     uint32_t stats_every = 1;
     float air_coupling = 1.0f;
@@ -404,6 +411,43 @@ uint32_t parse_tool(const std::string& s) {
     throw std::runtime_error("Unknown tool mode: " + s);
 }
 
+uint32_t parse_mg_mode(const std::string& s) {
+    if (s == "v1" || s == "0") return sim_abi::MG_MODE_V1;
+    if (s == "w1" || s == "1") return sim_abi::MG_MODE_W1;
+    if (s == "v2" || s == "2") return sim_abi::MG_MODE_V2;
+    throw std::runtime_error("Unknown --mg-mode (expected v1|w1|v2): " + s);
+}
+
+const char* mg_mode_name(uint32_t m) {
+    switch (m) {
+        case sim_abi::MG_MODE_V1: return "v1";
+        case sim_abi::MG_MODE_W1: return "w1";
+        default:                  return "v2";
+    }
+}
+
+uint32_t parse_mg_sweeps(const std::string& s) {
+    if (s == "33")    return sim_abi::MG_SWEEPS_33;
+    if (s == "23")    return sim_abi::MG_SWEEPS_23;
+    if (s == "22")    return sim_abi::MG_SWEEPS_22;
+    if (s == "22c")   return sim_abi::MG_SWEEPS_22C;
+    if (s == "22cc")  return sim_abi::MG_SWEEPS_22CC;
+    if (s == "22cc6") return sim_abi::MG_SWEEPS_22CC6;
+    throw std::runtime_error("Unknown --mg-sweeps (expected 33|23|22|22c|22cc|22cc6): " + s);
+}
+
+const char* mg_sweeps_name(uint32_t m) {
+    switch (m) {
+        case sim_abi::MG_SWEEPS_33:    return "33";
+        case sim_abi::MG_SWEEPS_23:    return "23";
+        case sim_abi::MG_SWEEPS_22:    return "22";
+        case sim_abi::MG_SWEEPS_22C:   return "22c";
+        case sim_abi::MG_SWEEPS_22CC:  return "22cc";
+        case sim_abi::MG_SWEEPS_22CC6: return "22cc6";
+        default:                       return "22cc";
+    }
+}
+
 void parse_vec3_csv(const std::string& s, float out[3]) {
     std::stringstream ss(s);
     std::string tok;
@@ -432,7 +476,13 @@ void print_usage(const char* prog) {
         << "  --width <W> --height <H>         Resolution (default 1280x720)\n"
         << "  --viz <0|1|2|3>                  0:Combined 1:Fluid 2:AirVolume 3:PressureParticles\n"
         << "  --air-coupling <float>           Fluid-air coupling strength (default 1.0)\n"
-        << "  --pressure-iters <int>           Multigrid V-cycles per step (default 2)\n"
+        << "  --mg-mode <v1|w1|v2>             Multigrid schedule: v1(14d) | w1(24d,default) | v2(28d)\n"
+        << "  --mg-sweeps <33|23|22|22c|22cc|22cc6>  MG sweep schedule (default 22cc)\n"
+        << "  --sort-every <K>                 Periodic GPU spatial binning every K steps (0=off, default 64)\n"
+        << "  --sort-shift <1|2>               Bin brick size: 2=4^3 (49k bins, default), 1=2^3 (393k bins)\n"
+        << "  --sort-init                      Run 1-shot GPU spatial sort immediately after init_particles\n"
+        << "  --g2p-wg <128|256>               g2p_advect workgroup size (default 256)\n"
+        << "  --pressure-iters <int>           Legacy V-cycle count when --mg-mode v2 (default 2)\n"
         << "  --stats-every <K>                Run GPU stats_reduce every K frames (0=off, default 1)\n"
         << "  --dt <float>                     Simulation timestep in seconds (default 0.008333)\n"
         << "  --screenshot-every <K>           Save PNG every K frames (headless)\n"
@@ -482,8 +532,30 @@ AppConfig parse_args(int argc, char** argv) {
             cfg.viz_mode = static_cast<uint32_t>(std::stoul(need("--viz"))) % 4u;
         } else if (a == "--air-coupling") {
             cfg.air_coupling = std::stof(need("--air-coupling"));
+        } else if (a == "--mg-mode") {
+            cfg.mg_mode = parse_mg_mode(need("--mg-mode"));
+            cfg.mg_mode_cli_set = true;
+        } else if (a == "--mg-sweeps") {
+            cfg.mg_sweeps = parse_mg_sweeps(need("--mg-sweeps"));
+        } else if (a == "--sort-every") {
+            cfg.sort_every = static_cast<uint32_t>(std::stoul(need("--sort-every")));
+        } else if (a == "--sort-shift") {
+            uint32_t s = static_cast<uint32_t>(std::stoul(need("--sort-shift")));
+            if (s != 1u && s != 2u) throw std::runtime_error("Unknown --sort-shift (expected 1 or 2)");
+            cfg.sort_shift = s;
+        } else if (a == "--sort-init") {
+            cfg.sort_init = true;
+        } else if (a == "--g2p-wg") {
+            uint32_t w = static_cast<uint32_t>(std::stoul(need("--g2p-wg")));
+            if (w != 128u && w != 256u) throw std::runtime_error("Unknown --g2p-wg (expected 128 or 256)");
+            cfg.g2p_wg = w;
         } else if (a == "--pressure-iters") {
             cfg.pressure_iters = static_cast<uint32_t>(std::stoul(need("--pressure-iters")));
+            if (!cfg.mg_mode_cli_set && cfg.pressure_iters == 1u) {
+                cfg.mg_mode = sim_abi::MG_MODE_V1;
+            } else if (!cfg.mg_mode_cli_set && cfg.pressure_iters > 2u) {
+                cfg.mg_mode = sim_abi::MG_MODE_V2;
+            }
         } else if (a == "--stats-every") {
             cfg.stats_every = static_cast<uint32_t>(std::stoul(need("--stats-every")));
         } else if (a == "--dt") {
@@ -662,6 +734,12 @@ void write_stats_json(const std::string& path, const VkContext& ctx,
     f << "  \"air_coupling\": " << cfg.air_coupling << ",\n";
     f << "  \"dt\": " << cfg.dt << ",\n";
     f << "  \"pressure_iters\": " << cfg.pressure_iters << ",\n";
+    f << "  \"mg_mode\": \"" << mg_mode_name(cfg.mg_mode) << "\",\n";
+    f << "  \"mg_sweeps\": \"" << mg_sweeps_name(cfg.mg_sweeps) << "\",\n";
+    f << "  \"sort_every\": " << cfg.sort_every << ",\n";
+    f << "  \"sort_shift\": " << cfg.sort_shift << ",\n";
+    f << "  \"sort_init\": " << (cfg.sort_init ? "true" : "false") << ",\n";
+    f << "  \"g2p_wg\": " << cfg.g2p_wg << ",\n";
     f << "  \"frames\": [\n";
     for (size_t i = 0; i < history.size(); ++i) {
         const auto& ft = history[i];
@@ -804,7 +882,7 @@ int run_headless(const AppConfig& cfg) {
 
     ToolState idle_tool{};
     sim_abi::SimUBO init_ubo = make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool);
-    sim.reset(init_ubo);
+    sim.reset(init_ubo, cfg.sort_init, cfg.sort_shift);
 
     // 2-frame-in-flight double-buffered command buffers & fences (zero CPU-GPU submission bubble)
     VkCommandBufferAllocateInfo cb_ai{};
@@ -827,6 +905,7 @@ int run_headless(const AppConfig& cfg) {
         uint32_t frame = 0;
         float sim_time = 0.0f;
         bool want_png = false;
+        bool detailed_ts = true;
         std::string png_path;
     };
     PendingSlot pending[2]{};
@@ -841,7 +920,7 @@ int run_headless(const AppConfig& cfg) {
 
         const uint32_t f_idx = pending[slot].frame;
         const sim_abi::SimStats stats = sim.read_stats(slot);
-        const GpuPassTimingsMs timings = ctx.read_timings_ms(slot);
+        const GpuPassTimingsMs timings = ctx.read_timings_ms(slot, pending[slot].detailed_ts);
         const FrameTelemetry ft = decode_telemetry(f_idx, pending[slot].sim_time, stats, timings);
         history[f_idx] = ft;
 
@@ -917,6 +996,7 @@ int run_headless(const AppConfig& cfg) {
                               (frame % cfg.screenshot_every == 0 || frame + 1 == cfg.frames);
         const bool run_stats = (cfg.stats_every > 0) &&
                                (frame % cfg.stats_every == 0 || frame + 1 == cfg.frames);
+        const bool detailed_ts = (cfg.stats_every > 0);
 
         renderer.upload_ubo(slot, ren_ubo);
 
@@ -927,13 +1007,21 @@ int run_headless(const AppConfig& cfg) {
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vk_check(vkBeginCommandBuffer(cmd, &bi), "begin cmd");
 
-        ctx.reset_query_pool(cmd, slot);
+        const bool do_sort = (cfg.sort_every > 0u) &&
+                             (cfg.sort_init
+                                  ? (frame > 0u && (frame % cfg.sort_every) == 0u)
+                                  : (frame >= 16u && (((frame - 16u) % cfg.sort_every) == 0u)));
+
+        ctx.reset_query_pool(cmd, slot, detailed_ts);
         renderer.record_prepare_raster(cmd);
         ctx.write_timestamp(cmd, slot, TS_SIM_START);
+        if (do_sort) {
+            sim.record_sort(cmd, sim_ubo, cfg.sort_shift);
+        }
         renderer.record_clear_raster_buffers(cmd);
-        sim.record_step(cmd, slot, sim_ubo, cfg.pressure_iters, cfg.sor_omega, run_stats,
+        sim.record_step(cmd, slot, sim_ubo, cfg.pressure_iters, cfg.mg_mode, cfg.mg_sweeps, cfg.g2p_wg, cfg.sor_omega, run_stats, detailed_ts,
                         renderer.raster_set(slot), true, flip_z);
-        renderer.record_render(cmd, slot, sim.current_sim_set(), cfg.particles, 0, true, want_png);
+        renderer.record_render(cmd, slot, sim.current_sim_set(), cfg.particles, 0, true, want_png, detailed_ts);
 
         vk_check(vkEndCommandBuffer(cmd), "end cmd");
 
@@ -948,6 +1036,7 @@ int run_headless(const AppConfig& cfg) {
         pending[slot].frame = frame;
         pending[slot].sim_time = sim_time;
         pending[slot].want_png = want_png;
+        pending[slot].detailed_ts = detailed_ts;
         if (want_png) {
             std::ostringstream oss;
             oss << cfg.out_dir << "/" << scenario_name(cfg.scenario_id)
@@ -1037,7 +1126,7 @@ int run_interactive(AppConfig cfg) {
     uint32_t frame_idx = 0;
     float sim_time = 0.0f;
     ToolState idle_tool{};
-    sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
+    sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
 
     VkCommandBufferAllocateInfo cb_ai{};
     cb_ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -1234,17 +1323,17 @@ int run_interactive(AppConfig cfg) {
                     case SDLK_1:
                         cfg.scenario_id = sim_abi::SCENARIO_DAM_CHAMBER;
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
                         break;
                     case SDLK_2:
                         cfg.scenario_id = sim_abi::SCENARIO_AIR_CANNON;
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
                         break;
                     case SDLK_3:
                         cfg.scenario_id = sim_abi::SCENARIO_PRESSURE_DROP;
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
                         break;
                     case SDLK_V:
                         cfg.viz_mode = (cfg.viz_mode + 1u) % 4u;
@@ -1254,7 +1343,7 @@ int run_interactive(AppConfig cfg) {
                         break;
                     case SDLK_R:
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
                         break;
                     case SDLK_RETURN:
                     case SDLK_PAUSE:
@@ -1392,22 +1481,30 @@ int run_interactive(AppConfig cfg) {
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
                                     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
         vk_check(vkBeginCommandBuffer(cmd, &bi), "begin cmd");
-        ctx.reset_query_pool(cmd, slot);
+        const bool run_stats = do_step && (frame_idx % 16u == 0u);
+        const bool detailed_ts = run_stats;
+        ctx.reset_query_pool(cmd, slot, detailed_ts);
 
         const bool flip_z = (cam.position().z >= 0.5f * (sim_abi::DOMAIN_MIN_Z + sim_abi::DOMAIN_MAX_Z));
         if (do_step) {
-            const bool run_stats = (frame_idx % 16u == 0u);
+            const bool do_sort = (cfg.sort_every > 0u) &&
+                                 (cfg.sort_init
+                                      ? (frame_idx > 0u && (frame_idx % cfg.sort_every) == 0u)
+                                      : (frame_idx >= 16u && (((frame_idx - 16u) % cfg.sort_every) == 0u)));
             renderer.record_prepare_raster(cmd);
             ctx.write_timestamp(cmd, slot, TS_SIM_START);
+            if (do_sort) {
+                sim.record_sort(cmd, sim_ubo, cfg.sort_shift);
+            }
             renderer.record_clear_raster_buffers(cmd);
-            sim.record_step(cmd, slot, sim_ubo, cfg.pressure_iters, cfg.sor_omega, run_stats,
+            sim.record_step(cmd, slot, sim_ubo, cfg.pressure_iters, cfg.mg_mode, cfg.mg_sweeps, cfg.g2p_wg, cfg.sor_omega, run_stats, detailed_ts,
                             renderer.raster_set(slot), true, flip_z);
         } else {
             ctx.write_timestamp(cmd, slot, TS_SIM_START);
-            ctx.write_timestamp(cmd, slot, TS_STATS_REDUCE_END);
+            if (detailed_ts) ctx.write_timestamp(cmd, slot, TS_STATS_REDUCE_END);
         }
 
-        renderer.record_render(cmd, slot, sim.current_sim_set(), cfg.particles, img_idx, do_step, take_screenshot);
+        renderer.record_render(cmd, slot, sim.current_sim_set(), cfg.particles, img_idx, do_step, take_screenshot, detailed_ts);
         vk_check(vkEndCommandBuffer(cmd), "end cmd");
 
         VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -1473,17 +1570,20 @@ int run_interactive(AppConfig cfg) {
             }
         }
 
-        const GpuPassTimingsMs timings = ctx.read_timings_ms(slot);
-        accum_sim_ms += timings.sim_total;
-        accum_ren_ms += timings.render_total;
+        const GpuPassTimingsMs timings = ctx.read_timings_ms(slot, detailed_ts);
+        if (detailed_ts) {
+            accum_sim_ms += timings.sim_total;
+            accum_ren_ms += timings.render_total;
+        }
         ++frames_since_title;
 
         const auto now = std::chrono::steady_clock::now();
         const double elapsed = std::chrono::duration<double>(now - last_title_time).count();
         if (elapsed >= 0.30) {
             const double fps = static_cast<double>(frames_since_title) / elapsed;
-            const double avg_sim = accum_sim_ms / frames_since_title;
-            const double avg_ren = accum_ren_ms / frames_since_title;
+            const double sampled = std::max(1.0, std::floor(frames_since_title / 16.0));
+            const double avg_sim = accum_sim_ms / sampled;
+            const double avg_ren = accum_ren_ms / sampled;
             const sim_abi::SimStats st = sim.read_stats(slot);
             const FrameTelemetry ft = decode_telemetry(frame_idx, sim_time, st, timings);
 

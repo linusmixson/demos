@@ -102,14 +102,19 @@ void main() {
         smem_u[l.z + 1][l.y + 1][l.x + 1] = f16vec3(u);
     }
 
-    // Step 2: Fill only the 1-voxel halo faces of 10x10x6 (skipping interior 8x8x4 already filled!)
-    for (uint i = tid; i < 600u; i += 256u) {
-        uint lx = i % 10u;
-        uint ly = (i / 10u) % 10u;
-        uint lz = i / 100u;
-        if (lx >= 1u && lx <= 8u && ly >= 1u && ly <= 8u && lz >= 1u && lz <= 4u) continue;
-        smem_u[lz][ly][lx] = loadCoarseVelFast(wg_base + ivec3(int(lx), int(ly), int(lz)));
+    // Step 2: Exact 256-cell axial halo load (2x 8x8 Z-faces + 2x 8x4 Y-faces + 2x 8x4 X-faces = 256!)
+    // Zero loops, zero integer division/modulo, zero wasted corner/edge loads!
+    ivec3 hl;
+    if (tid < 128u) {
+        hl = ivec3(int(tid & 7u) + 1, int((tid >> 3u) & 7u) + 1, int(tid >> 6u) * 5);
+    } else if (tid < 192u) {
+        uint t = tid - 128u;
+        hl = ivec3(int(t & 7u) + 1, int(t >> 5u) * 9, int((t >> 3u) & 3u) + 1);
+    } else {
+        uint t = tid - 192u;
+        hl = ivec3(int(t >> 5u) * 9, int(t & 7u) + 1, int((t >> 3u) & 3u) + 1);
     }
+    smem_u[hl.z][hl.y][hl.x] = loadCoarseVelFast(wg_base + hl);
     barrier();
 
     if (!in_bounds) return;

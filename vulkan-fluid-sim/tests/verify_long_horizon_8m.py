@@ -37,6 +37,7 @@ def run_long(
     stats_json: pathlib.Path,
     particles: int = TARGET_PARTICLES,
     stats_every: int = 1,
+    extra_args: list[str] | None = None,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("*.png"):
@@ -67,7 +68,7 @@ def run_long(
         str(out_dir),
         "--stats-json",
         str(stats_json),
-    ]
+    ] + (extra_args or [])
     print(f"\n>>> Running long-horizon {scenario} ({frames} frames): {' '.join(cmd)}")
     proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
     if proc.returncode != 0:
@@ -119,6 +120,20 @@ def print_trajectory(label: str, frames: list[dict[str, Any]], summary: dict[str
             f"wall={summary.get('wall_avg_frame_ms', 0):.2f}ms "
             f"({summary.get('wall_fps', 0):.1f} wall FPS)"
         )
+    if n >= 200:
+        early_win = frames[60:min(156, n)]
+        late_win = frames[max(0, n - 96):n]
+        early_gpu = sum(float(f["gpu_ms"]["frame_total"]) for f in early_win) / len(early_win)
+        late_gpu = sum(float(f["gpu_ms"]["frame_total"]) for f in late_win) / len(late_win)
+        early_p2g = sum(float(f["gpu_ms"].get("grid_clear", 0.0)) + float(f["gpu_ms"].get("p2g", 0.0)) for f in early_win) / len(early_win)
+        late_p2g = sum(float(f["gpu_ms"].get("grid_clear", 0.0)) + float(f["gpu_ms"].get("p2g", 0.0)) for f in late_win) / len(late_win)
+        early_g2p = sum(float(f["gpu_ms"].get("g2p_advect", 0.0)) for f in early_win) / len(early_win)
+        late_g2p = sum(float(f["gpu_ms"].get("g2p_advect", 0.0)) for f in late_win) / len(late_win)
+        print(
+            f"  [flatness] early(f60..f155)={early_gpu:.3f}ms (p2g={early_p2g:.3f}, g2p={early_g2p:.3f}) "
+            f"-> late(f{max(0,n-96)}..f{n-1})={late_gpu:.3f}ms (p2g={late_p2g:.3f}, g2p={late_g2p:.3f}) "
+            f"| drift={late_gpu - early_gpu:+.3f}ms"
+        )
 
 
 def main() -> int:
@@ -127,6 +142,12 @@ def main() -> int:
     parser.add_argument("--particles", type=int, default=TARGET_PARTICLES)
     parser.add_argument("--dam-frames", type=int, default=2400)
     parser.add_argument("--other-frames", type=int, default=1500)
+    parser.add_argument("--mg-mode", type=str, default=None)
+    parser.add_argument("--mg-sweeps", type=str, default=None)
+    parser.add_argument("--sort-every", type=int, default=None)
+    parser.add_argument("--sort-shift", type=int, default=None)
+    parser.add_argument("--sort-init", action="store_true")
+    parser.add_argument("--g2p-wg", type=int, default=None)
     parser.add_argument(
         "--out-dir",
         type=pathlib.Path,
@@ -141,6 +162,21 @@ def main() -> int:
     errors: list[str] = []
     report: dict[str, Any] = {}
 
+    mg_extra: list[str] = []
+    if args.mg_mode:
+        mg_extra.extend(["--mg-mode", args.mg_mode])
+    if args.mg_sweeps:
+        mg_extra.extend(["--mg-sweeps", args.mg_sweeps])
+    if args.sort_every is not None:
+        mg_extra.extend(["--sort-every", str(args.sort_every)])
+    if args.sort_shift is not None:
+        mg_extra.extend(["--sort-shift", str(args.sort_shift)])
+    if args.sort_init:
+        mg_extra.append("--sort-init")
+    if args.g2p_wg is not None:
+        mg_extra.extend(["--g2p-wg", str(args.g2p_wg)])
+    mg_extra = mg_extra or None
+
     # -------------------------------------------------------------------------
     # 1. dam_chamber: 2400 frames (must slam, compress air, then settle calmly!)
     # -------------------------------------------------------------------------
@@ -152,6 +188,7 @@ def main() -> int:
         args.out_dir / "dam_chamber",
         args.out_dir / "dam_chamber_stats.json",
         particles=args.particles,
+        extra_args=mg_extra,
     )
     df = dam["frames"]
     errors.extend(check_integrity("dam_chamber_long", df, args.particles))
@@ -233,6 +270,7 @@ def main() -> int:
         args.out_dir / "air_cannon",
         args.out_dir / "air_cannon_stats.json",
         particles=args.particles,
+        extra_args=mg_extra,
     )
     cf = can["frames"]
     errors.extend(check_integrity("air_cannon_long", cf, args.particles))
@@ -273,6 +311,7 @@ def main() -> int:
         args.out_dir / "pressure_drop",
         args.out_dir / "pressure_drop_stats.json",
         particles=args.particles,
+        extra_args=mg_extra,
     )
     pf = drp["frames"]
     errors.extend(check_integrity("pressure_drop_long", pf, args.particles))

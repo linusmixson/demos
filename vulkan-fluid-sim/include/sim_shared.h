@@ -47,6 +47,32 @@ constexpr float INV_CELL_SIZE = 32.0f;
 constexpr uint32_t DEFAULT_PARTICLES = 8000000;
 constexpr uint32_t DEFAULT_MG_CYCLES = 2;
 
+// v5/v7 Multigrid schedule & sweep modes
+constexpr uint32_t MG_MODE_V1 = 0; // 1 strong V-cycle: S(0,3) R(1) K P(0) S(0,3) (14 dispatches)
+constexpr uint32_t MG_MODE_W1 = 1; // 1 L0 visit + 2x coarse L1-L3 W-cycle: S(0,pre) R(1) K K P(0) S(0,post) (24 dispatches)
+constexpr uint32_t MG_MODE_V2 = 2; // Legacy 2x full V-cycles (28 dispatches)
+
+constexpr uint32_t MG_SWEEPS_33    = 0; // L0 pre=3, post=3, L1 pre=3
+constexpr uint32_t MG_SWEEPS_23    = 1; // L0 pre=2, post=3, L1 pre=3
+constexpr uint32_t MG_SWEEPS_22    = 2; // L0 pre=2, post=2, L1 pre=3
+constexpr uint32_t MG_SWEEPS_22C   = 3; // L0 pre=2, post=2, L1 pre=2
+constexpr uint32_t MG_SWEEPS_22CC  = 4; // L0 2/2, L1 2/2, L2 3/3, L3 4+4 (24 dispatches)
+constexpr uint32_t MG_SWEEPS_22CC6 = 5; // L0 2/2, L1 2/2, L2 3/3, L3 6   (22 dispatches)
+
+// v8 Periodic GPU Spatial Binning (2-pass hierarchical scan; S=1 -> 2^3 393,216 bins, S=2 -> 4^3 49,152 bins)
+constexpr uint32_t SORT_BLOCK_SIZE    = 1024;
+constexpr uint32_t SORT_MAX_BINS      = (GRID_X >> 1) * (GRID_Y >> 1) * (GRID_Z >> 1); // 393,216
+constexpr uint32_t SORT_MAX_BLOCKS    = SORT_MAX_BINS / SORT_BLOCK_SIZE;               // 384
+constexpr uint32_t DEFAULT_SORT_SHIFT = 2;  // 2 = 4^3 (49,152 bins, default), 1 = 2^3 (393,216 bins)
+constexpr uint32_t DEFAULT_SORT_EVERY = 64;
+
+inline uint32_t sort_num_bins(uint32_t shift) {
+    return (GRID_X >> shift) * (GRID_Y >> shift) * (GRID_Z >> shift);
+}
+inline uint32_t sort_num_blocks(uint32_t shift) {
+    return sort_num_bins(shift) / SORT_BLOCK_SIZE;
+}
+
 // Compute workgroup dimensions
 constexpr uint32_t WG_PARTICLE_X = 256;
 constexpr uint32_t WG_GRID_X = 8;
@@ -54,6 +80,8 @@ constexpr uint32_t WG_GRID_Y = 8;
 constexpr uint32_t WG_GRID_Z = 4;
 constexpr uint32_t WG_IMAGE_X = 16;
 constexpr uint32_t WG_IMAGE_Y = 16;
+constexpr uint32_t WG_AIR_RAY_X = 16;
+constexpr uint32_t WG_AIR_RAY_Y = 16;
 
 // Scenario IDs
 constexpr uint32_t SCENARIO_DAM_CHAMBER   = 0;
@@ -146,8 +174,8 @@ constexpr float DROP_CAVITY_RADIUS    = 0.62f;
 
 // Descriptor Set 0 bindings (14 bindings: Simulation buffers, shared with render shaders)
 constexpr uint32_t BIND_SIM_UBO          = 0;
-constexpr uint32_t BIND_POS_AUX          = 1;  // vec4[N] (FP32, 128 MB)
-constexpr uint32_t BIND_VEL_AUX          = 2;  // f16vec4[N] (FP16, 64 MB — v3 2x bandwidth cut!)
+constexpr uint32_t BIND_POS_AUX          = 1;  // uvec2[N] (20+19+19 pos + 6 foam, 64 MB — 16B/particle!)
+constexpr uint32_t BIND_VEL_AUX          = 2;  // f16vec4[N] (FP16, 64 MB)
 constexpr uint32_t BIND_P2G_ACCUM        = 3;  // int[4*GRID_CELLS]
 constexpr uint32_t BIND_GRID_FLUID_VEL   = 4;  // f16vec4[GRID_CELLS]
 constexpr uint32_t BIND_GRID_AIR_PREV    = 5;  // f16vec4[GRID_CELLS]

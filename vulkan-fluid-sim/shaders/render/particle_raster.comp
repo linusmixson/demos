@@ -1,10 +1,5 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#extension GL_KHR_shader_subgroup_basic : require
-#extension GL_KHR_shader_subgroup_vote : require
-#extension GL_KHR_shader_subgroup_ballot : require
-#extension GL_KHR_shader_subgroup_arithmetic : require
-#extension GL_KHR_shader_subgroup_shuffle : require
 
 #define USE_SIM_SET0
 #define USE_RASTER_SET1
@@ -41,8 +36,9 @@ void main() {
     uint f_add = 0u;
 
     if (in_range) {
-        vec4 pa = pos_aux[idx];
-        vec4 view_pos = ren.view * vec4(pa.xyz, 1.0);
+        uvec2 pa = pos_aux[idx];
+        vec3 world_pos = unpackPos(pa);
+        vec4 view_pos = ren.view * vec4(world_pos, 1.0);
         view_depth = -view_pos.z;
 
         if (view_depth > 0.08 && !isnan(view_depth) && !isinf(view_depth)) {
@@ -53,7 +49,7 @@ void main() {
             if (abs(ndc.x) <= 1.06 && abs(ndc.y) <= 1.06 && ndc.z >= 0.0 && ndc.z <= 1.0) {
                 fx = (ndc.x * 0.5 + 0.5) * ren.viewport_viz.x;
                 fy = (ndc.y * 0.5 + 0.5) * ren.viewport_viz.y;
-                foam = clamp(pa.w, 0.0, 1.0);
+                foam = unpackFoam(pa);
                 valid = true;
 
                 // 1-in-4 strided thickness accumulation (4x weight -> 4x less atomic contention, noiseless after 9-tap Gaussian!)
@@ -75,33 +71,10 @@ void main() {
         }
     }
 
-    // Stage 1: Subgroup-coalesced strided thickness accumulation
-    if (viz_mode == VIZ_COMBINED || viz_mode == VIZ_FLUID_ONLY) {
-        if (subgroupAny(do_thick_lane)) {
-            uint lane = gl_SubgroupInvocationID;
-            uint cur_t = do_thick_lane ? t_add : 0u;
-            uint cur_f = do_thick_lane ? f_add : 0u;
-            bool active_lane = do_thick_lane;
-
-            // Merge pairs separated by 4 lanes (since idx & 3 == 0 hits every 4th lane!)
-            uint p4_h = subgroupShuffleXor(hidx, 4u);
-            uint p4_t = subgroupShuffleXor(cur_t, 4u);
-            uint p4_f = subgroupShuffleXor(cur_f, 4u);
-            bool p4_v = subgroupShuffleXor(active_lane ? 1u : 0u, 4u) != 0u;
-            if (active_lane && p4_v && (p4_h == hidx)) {
-                if ((lane & 4u) == 0u) {
-                    cur_t += p4_t;
-                    cur_f += p4_f;
-                } else {
-                    active_lane = false;
-                }
-            }
-
-            if (active_lane && cur_t > 0u) {
-                atomicAdd(raster_thick[hidx * 2u], cur_t);
-                if (cur_f > 0u) atomicAdd(raster_thick[hidx * 2u + 1u], cur_f);
-            }
-        }
+    // Stage 1: Direct strided thickness accumulation (matches Wave v6 g2p_advect.comp — zero shuffle overhead)
+    if (do_thick_lane) {
+        atomicAdd(raster_thick[hidx * 2u], t_add);
+        if (f_add != 0u) atomicAdd(raster_thick[hidx * 2u + 1u], f_add);
     }
 
     if (!valid) return;
@@ -124,38 +97,25 @@ void main() {
     float inv_span = ren.depth_bounds.z;
     uint front_d16 = uint(round(clamp((front_d - z_min) * inv_span, 0.0, 1.0) * 65534.0));
 
-    // Center pixel probe first (fast pass for visible surface particles)
+    // Fast 5-point convex Early-Z culler (collapses duplicate probes when x0==x1 or y0==y1)
     int cx = clamp(int(fx), x0, x1);
     int cy = clamp(int(fy), y0, y1);
-    bool any_visible = ((raster_vis[uint(cy * W + cx)] >> 16u) > front_d16);
+    uint d_max = raster_vis[uint(cy * W + cx)] >> 16u;
+    if (d_max <= front_d16) {
+        if (x0 != cx) d_max = max(d_max, raster_vis[uint(cy * W + x0)] >> 16u);
+        if (x1 != cx) d_max = max(d_max, raster_vis[uint(cy * W + x1)] >> 16u);
+        if (y0 != cy) d_max = max(d_max, raster_vis[uint(y0 * W + cx)] >> 16u);
+        if (y1 != cy) d_max = max(d_max, raster_vis[uint(y1 * W + cx)] >> 16u);
+    }
+    if (d_max <= front_d16) return;
 
     float inv_r = 1.0 / r_px;
-    if (!any_visible) {
-        for (int py = y0; py <= y1; ++py) {
-            float dy = (float(py) + 0.5 - fy) * inv_r;
-            float dy2 = dy * dy;
-            if (dy2 >= 1.0) continue;
-            uint row_off = uint(py * W);
-            for (int px = x0; px <= x1; ++px) {
-                float dx = (float(px) + 0.5 - fx) * inv_r;
-                if (dx * dx + dy2 <= 1.0) {
-                    if ((raster_vis[row_off + uint(px)] >> 16u) > front_d16) {
-                        any_visible = true;
-                        break;
-                    }
-                }
-            }
-            if (any_visible) break;
-        }
-    }
-
-    if (!any_visible) return;
 
     // Lazy FP16 vel_aux load ONLY for the ~5% visible particles
     vec4 va = vec4(vel_aux[idx]);
     float speed = length(va.xyz);
     float local_p = va.w;
-    uint attr16 = packRasterVis(front_d, speed, foam, local_p, ren.depth_bounds) & 0xFFFFu;
+    uint attr16 = packRasterAttr16(speed, foam, local_p);
 
     for (int py = y0; py <= y1; ++py) {
         float dy = (float(py) + 0.5 - fy) * inv_r;
@@ -167,12 +127,15 @@ void main() {
             float r2 = dx * dx + dy2;
             if (r2 > 1.0) continue;
 
+            uint pidx = row_off + uint(px);
+            uint cur_d16 = raster_vis[pidx] >> 16u;
+            if (cur_d16 <= front_d16) continue;
+
             float nz = sqrt(max(0.0, 1.0 - r2));
             float sphere_d = view_depth - radius_w * nz;
             uint d16 = uint(round(clamp((sphere_d - z_min) * inv_span, 0.0, 1.0) * 65534.0));
-            uint pidx = row_off + uint(px);
 
-            if ((raster_vis[pidx] >> 16u) > d16) {
+            if (cur_d16 > d16) {
                 atomicMin(raster_vis[pidx], (d16 << 16u) | attr16);
             }
         }

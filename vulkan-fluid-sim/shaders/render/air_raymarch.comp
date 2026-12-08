@@ -4,6 +4,7 @@
 #define USE_RENDER_UBO
 #include "sim_shared.glsl"
 
+// Wave v7: restored 16x16 workgroup (verified faster than 8x8 on M5 Pro!)
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 // Half-resolution (W/2 x H/2) volumetric 3D air pressure raymarch pass (~4x fewer rays, SLC-resident 96x64x64 volumes!)
@@ -86,8 +87,8 @@ void main() {
     uint viz_mode    = uint(ren.viewport_viz.z + 0.5);
     uint scenario_id = uint(ren.viewport_viz.w + 0.5);
 
-    // Fluid-only mode skips volumetric air march completely!
-    if (viz_mode == VIZ_FLUID_ONLY) {
+    // Fluid-only or zero-opacity mode skips volumetric air march completely!
+    if (viz_mode == VIZ_FLUID_ONLY || ren.render_params.y <= 0.0) {
         imageStore(img_air_ray, hpix, vec4(0.0));
         return;
     }
@@ -134,15 +135,24 @@ void main() {
         return;
     }
 
-    int   n_steps      = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 28 : ((viz_mode == VIZ_AIR_VOLUME) ? 44 : 40);
+    // Wave v8: VIZ_COMBINED 40 -> 32 steps (dt/duvw/dp_w/dt_op exact; static IGN jitter; viz 2=44, viz 3=28)
+    int   n_steps      = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 28 : ((viz_mode == VIZ_AIR_VOLUME) ? 44 : 32);
     float opacity_mult = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 0.50 : ((viz_mode == VIZ_AIR_VOLUME) ? 1.08 : 1.0);
     float max_alpha    = (viz_mode == VIZ_PRESSURE_PARTICLES) ? 0.62 : 0.82;
 
-    float dt      = seg_len / float(n_steps);
-    float p_scale = max(ren.render_params.x, 0.20);
-    float air_op  = max(ren.render_params.y, 0.0) * opacity_mult;
-    float sim_t   = ren.domain_max.w;
-    float jitter  = ign(vec2(hpix));
+    float dt          = seg_len / float(n_steps);
+    float inv_p_scale = 1.0 / max(ren.render_params.x, 0.20);
+    float dt_op       = dt * max(ren.render_params.y, 0.0) * opacity_mult * 0.58;
+    float sim_t       = ren.domain_max.w;
+    float jitter      = ign(vec2(hpix));
+
+    // Wave v4: hoist ray-invariant world/UVW stepping and scenario check out of inner loop
+    vec3 inv_dom = 1.0 / (DOMAIN_MAX - DOMAIN_MIN);
+    vec3 dp_w    = rd * dt;
+    vec3 duvw    = dp_w * inv_dom;
+    vec3 p_w     = ro + rd * (t_start + jitter * dt);
+    vec3 uvw     = (p_w - DOMAIN_MIN) * inv_dom;
+    bool is_dam  = (scenario_id == SCENARIO_DAM_CHAMBER);
 
     vec3  accum_col   = vec3(0.0);
     float accum_alpha = 0.0;
@@ -150,57 +160,67 @@ void main() {
     for (int i = 0; i < n_steps; ++i) {
         if (accum_alpha >= max_alpha) break;
 
-        float t = t_start + (float(i) + jitter) * dt;
-        vec3 p_w = ro + rd * t;
-        if (isScenarioSolid(p_w, scenario_id)) continue;
+        if (!(is_dam && p_w.x >= DAM_BAFFLE_MIN.x && p_w.x <= DAM_BAFFLE_MAX.x && p_w.y >= DAM_BAFFLE_MIN.y)) {
+            vec2 aux = texture(tex_aux_vol, uvw).rg;
+            if (aux.r < 0.76) {
+                vec4 air = texture(tex_air_vol, uvw);
+                float p_raw    = air.r * inv_p_scale;
+                float abs_p    = abs(p_raw);
+                float air_spd2 = dot(air.gba, air.gba);
 
-        vec3 uvw = (p_w - DOMAIN_MIN) / (DOMAIN_MAX - DOMAIN_MIN);
-        vec4 air = texture(tex_air_vol, uvw);
-        vec2 aux = texture(tex_aux_vol, uvw).rg;
+                // Bit-exact fast skip for calm ambient air: avoids asinh/exp/sqrt/noise3 completely!
+                if (abs_p >= 0.035 || air_spd2 > 0.5625 || aux.g > 2.2) {
+                    float air_mask = 1.0 - smoothstep(0.28, 0.76, aux.r);
 
-        float air_mask = 1.0 - smoothstep(0.28, 0.76, aux.r);
-        if (air_mask <= 0.01) continue;
+                    float p_vis = 0.0;
+                    float p_dens = 0.0;
+                    float iso_shell = 0.0;
+                    if (abs_p >= 0.035) {
+                        float abs_log = asinh(abs_p * 2.6) * (1.0 / 2.6);
+                        p_vis   = sign(p_raw) * min(abs_log * (1.0 / 1.45), 1.0);
+                        float p_gate = smoothstep(0.035, 0.115, abs_p);
+                        p_dens  = 0.76 * (1.0 - exp(-abs_log * 1.65)) * p_gate;
+                        if (abs_log > 0.075) {
+                            float iso_phase = fract(abs_log * 3.8 + 0.5) - 0.5;
+                            iso_shell = exp(-iso_phase * iso_phase * 95.0) * smoothstep(0.075, 0.20, abs_log) * 0.40;
+                        }
+                    }
 
-        // Perceptual asinh transfer curve: makes subtle 0.2-3.0 kPa pressure waves & wakes vivid
-        // while compressing 15-50+ kPa peaks smoothly with zero milky washout!
-        float p_raw   = air.r / p_scale;
-        float abs_p   = abs(p_raw);
-        float abs_log = asinh(abs_p * 2.6) / 2.6;
-        float p_vis   = sign(p_raw) * clamp(abs_log / 1.45, 0.0, 1.0);
+                    float vort_glow = (aux.g > 2.2) ? (smoothstep(2.2, 12.5, aux.g) * 0.28) : 0.0;
+                    float air_spd   = (air_spd2 > 0.5625) ? sqrt(air_spd2) : 0.0;
+                    float wisp_max  = (air_spd > 0.75) ? (smoothstep(0.75, 5.2, air_spd) * 0.30) : 0.0;
 
-        // Clean ambient deadzone (< ~0.07 kPa stays transparent) + boosted low-to-mid response
-        float p_gate = smoothstep(0.035, 0.115, abs_p);
-        float p_dens = 0.76 * (1.0 - exp(-abs_log * 1.65)) * p_gate;
+                    // Wave v8: exact upper-bound rejection BEFORE 8-hash noise3(...)!
+                    if ((p_dens + iso_shell + vort_glow + wisp_max) * air_mask > 0.002) {
+                        float wisp = 0.0;
+                        if (wisp_max > 0.0) {
+                            vec3 u_dir = air.gba / air_spd;
+                            float n1 = noise3(p_w * 3.4 - u_dir * (sim_t * 4.0));
+                            wisp = smoothstep(0.54, 0.86, n1) * wisp_max;
+                        }
 
-        // Crisp log-spaced 3D iso-pressure contour shells / wavefront highlights
-        float iso_phase = fract(abs_log * 3.8 + 0.5) - 0.5;
-        float iso_shell = exp(-iso_phase * iso_phase * 95.0) * smoothstep(0.075, 0.20, abs_log) * 0.40;
+                        float total_sigma = (p_dens + iso_shell + wisp + vort_glow) * air_mask;
+                        if (total_sigma > 0.002) {
+                            vec3 p_col = airPressureColor(p_vis);
+                            vec3 emit_col = p_col * (1.02 + 0.38 * abs(p_vis));
+                            if (iso_shell > 0.0) {
+                                emit_col = mix(emit_col, vec3(1.0, 0.95, 0.84) * 1.24, min(iso_shell / (total_sigma + 1e-4) * 0.48, 0.48));
+                            }
+                            emit_col += vec3(0.38, 0.85, 1.00) * (wisp * 0.62 + vort_glow * 0.90);
 
-        // Velocity-aligned flowing air wisps & luminous vortex-ring highlights
-        vec3 air_vel = air.gba;
-        float air_spd = length(air_vel);
-        float wisp = 0.0;
-        if (air_spd > 0.75) {
-            vec3 u_dir = air_vel / air_spd;
-            float n1 = noise3(p_w * 3.4 - u_dir * (sim_t * 4.0));
-            wisp = smoothstep(0.54, 0.86, n1) * smoothstep(0.75, 5.2, air_spd) * 0.30;
+                            float alpha = 1.0 - exp(-total_sigma * dt_op);
+                            float remain = max(max_alpha - accum_alpha, 0.0);
+                            float step_a = min((1.0 - accum_alpha) * alpha, remain);
+                            accum_col   += emit_col * step_a;
+                            accum_alpha += step_a;
+                        }
+                    }
+                }
+            }
         }
-        float vort_glow = smoothstep(2.2, 12.5, aux.g) * 0.28;
 
-        float total_sigma = (p_dens + iso_shell + wisp + vort_glow) * air_mask;
-        if (total_sigma <= 0.002) continue;
-
-        vec3 p_col = airPressureColor(p_vis);
-        // Bounded chroma-preserving emission (<= 1.40) so ACES keeps amber-crimson & cyan-violet vivid
-        vec3 emit_col = p_col * (1.02 + 0.38 * abs(p_vis));
-        emit_col = mix(emit_col, vec3(1.0, 0.95, 0.84) * 1.24, clamp(iso_shell / (total_sigma + 1e-4) * 0.48, 0.0, 0.48));
-        emit_col += vec3(0.38, 0.85, 1.00) * (wisp * 0.62 + vort_glow * 0.90);
-
-        float alpha = 1.0 - exp(-total_sigma * dt * air_op * 0.58);
-        float remain = max(max_alpha - accum_alpha, 0.0);
-        float step_a = min((1.0 - accum_alpha) * alpha, remain);
-        accum_col   += emit_col * step_a;
-        accum_alpha += step_a;
+        p_w += dp_w;
+        uvw += duvw;
     }
 
     imageStore(img_air_ray, hpix, vec4(accum_col, accum_alpha));

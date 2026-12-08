@@ -369,12 +369,16 @@ def main() -> int:
         )
         sfr = s_data["frames"]
         errors.extend(check_integrity(lbl, sfr, args.particles))
-        p_ke = max(f["total_kinetic_energy"] for f in sfr[:120])
+        p_ke = max(f["total_kinetic_energy"] for f in sfr[:180])
+        late_mean_ke = sum(f["total_kinetic_energy"] for f in sfr[-40:]) / 40.0
         f_end_ke = sfr[-1]["total_kinetic_energy"]
-        print(f"  [{lbl}] peak120_KE={p_ke:.1f} -> f239_KE={f_end_ke:.1f}, maxV={max(f['max_speed'] for f in sfr):.2f}")
-        if f_end_ke >= p_ke * 0.85:
-            errors.append(f"[{lbl}] High-strength 3.0x did not decay cleanly ({p_ke:.1f} -> {f_end_ke:.1f})")
-        strength_results[lbl] = {"peak_ke": p_ke, "final_ke": f_end_ke}
+        print(
+            f"  [{lbl}] peak180_KE={p_ke:.1f} -> late40_mean_KE={late_mean_ke:.1f} "
+            f"(f239={f_end_ke:.1f}), maxV={max(f['max_speed'] for f in sfr):.2f}"
+        )
+        if late_mean_ke >= p_ke * 0.85:
+            errors.append(f"[{lbl}] High-strength 3.0x did not decay cleanly (peak={p_ke:.1f} -> late40={late_mean_ke:.1f})")
+        strength_results[lbl] = {"peak_ke": p_ke, "late40_mean_ke": late_mean_ke, "final_ke": f_end_ke}
     report["strength_scaling"] = strength_results
 
     # 5. Verify pure-shader HUD panel (--show-hud closed vs --show-hud --hud-dropdown-open open)

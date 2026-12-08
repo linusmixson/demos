@@ -39,7 +39,7 @@ void main() {
         uint cz = 0u;
 
         if (gid < sim.num_particles) {
-            vec3 p = pos_aux[gid].xyz;
+            vec3 p = unpackPos(pos_aux[gid]);
             vec3 v = vec3(vel_aux[gid].xyz);
 
             bool is_nan = any(isnan(p)) || any(isnan(v));

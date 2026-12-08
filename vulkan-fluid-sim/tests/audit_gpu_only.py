@@ -28,6 +28,10 @@ EXPECTED_SIM_SHADERS = [
     "grid_project_couple.comp",
     "g2p_advect.comp",
     "stats_reduce.comp",
+    "sort_hist.comp",
+    "sort_scan_blocks.comp",
+    "sort_scan_top.comp",
+    "sort_scatter.comp",
 ]
 
 EXPECTED_RENDER_SHADERS = [

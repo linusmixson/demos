@@ -189,8 +189,9 @@ def main() -> int:
             errs, st = analyze_image(p)
             errors.extend(errs)
             cap_stats.append(st)
+            disp = p.relative_to(ROOT) if p.is_relative_to(ROOT) else p
             print(
-                f"  {p.relative_to(ROOT)}: luma={st['mean_luma']}±{st['std_luma']} "
+                f"  {disp}: luma={st['mean_luma']}±{st['std_luma']} "
                 f"vivid={st['frac_vivid']:.3f} white={st['frac_white']:.3f}"
             )
         report["captures"][f"{scenario}_viz{viz}"] = cap_stats

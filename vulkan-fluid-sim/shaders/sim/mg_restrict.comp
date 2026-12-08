@@ -6,7 +6,7 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
 
 // Each 8x8x4 coarse workgroup covers a 16x16x8 fine tile + 1-cell halo = 18x18x10 = 3240 cells
-// Shared memory: 3240 * (4 + 2) = 19.44 KB (fits cleanly in M5 Pro 32 KB LDS!)
+// Shared memory: 3240 * (4 + 2) = 19.44 KB (higher GPU occupancy than 25.92 KB!)
 shared float     sh_p[3240];
 shared float16_t sh_ir[3240];
 
@@ -23,13 +23,14 @@ void main() {
     ivec3 cbase = ivec3(gl_WorkGroupID) * ivec3(8, 8, 4);
     ivec3 fbase = cbase * 2;
 
-    // 1. Cooperative load of 18x18x10 fine tile into shared memory (each fine cell loaded ONCE!)
+    // 1. Cooperative load of 18x18x10 fine tile into LDS (division-free index math!)
     uint lid = gl_LocalInvocationIndex;
     for (uint s = lid; s < 3240u; s += 256u) {
-        int lx = int(s % 18u);
-        int ly = int((s / 18u) % 18u);
-        int lz = int(s / 324u);
-        ivec3 fc = fbase + ivec3(lx - 1, ly - 1, lz - 1);
+        uint lz  = (s * 12946u) >> 22u;    // exact s / 324 for s < 3240
+        uint rem = s - lz * 324u;
+        uint ly  = (rem * 29128u) >> 19u;  // exact rem / 18 for rem < 324
+        uint lx  = rem - ly * 18u;
+        ivec3 fc = fbase + ivec3(int(lx) - 1, int(ly) - 1, int(lz) - 1);
         if (all(greaterThanEqual(fc, ivec3(0))) && all(lessThan(fc, fdim))) {
             sh_p[s]  = mgLoadP(fine_level, fdim, fc);
             sh_ir[s] = mgLoadRhsIR(fine_level, fdim, fc).y;

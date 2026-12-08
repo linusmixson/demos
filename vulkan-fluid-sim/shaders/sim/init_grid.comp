@@ -39,9 +39,9 @@ void main() {
     }
 
     f16vec4 air_h = f16vec4(air_vel, delta_p);
-    grid_air_prev[idx] = air_h;
-    grid_air_curr[idx] = air_h;
-    grid_pressure[idx] = delta_p;
+    grid_air_prev[idx]     = air_h;
+    grid_air_curr[idx]     = air_h;
+    grid_pressure[idx]     = delta_p;
 
     // Also zero coarse MG buffers on reset
     if (idx < MG_COARSE_CELLS) {

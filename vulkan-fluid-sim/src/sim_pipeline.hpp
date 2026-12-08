@@ -19,15 +19,22 @@ public:
     void destroy();
 
     // Pure-GPU initialization of all particles and 3D grid (zero CPU physics loops)
-    void reset(const sim_abi::SimUBO& initial_ubo);
+    void reset(const sim_abi::SimUBO& initial_ubo, bool sort_init = false, uint32_t sort_shift = sim_abi::DEFAULT_SORT_SHIFT);
+
+    // Pure-GPU periodic spatial binning (2-pass hierarchical scan; S=1 -> 2^3, S=2 -> 4^3; flips particle_bank_)
+    void record_sort(VkCommandBuffer cmd, const sim_abi::SimUBO& ubo, uint32_t sort_shift);
 
     // Records all simulation compute passes (including fused G2P + 8M raster + pass-0 stats)
     void record_step(VkCommandBuffer cmd,
                      uint32_t frame_slot,
                      const sim_abi::SimUBO& ubo,
                      uint32_t mg_cycles,
+                     uint32_t mg_mode,
+                     uint32_t mg_sweeps,
+                     uint32_t g2p_wg,
                      float sor_omega,
                      bool run_stats,
+                     bool detailed_timestamps,
                      VkDescriptorSet ds_raster,
                      bool fused_raster,
                      bool flip_z_order);
@@ -39,27 +46,42 @@ public:
     sim_abi::SimStats read_stats(uint32_t frame_slot) const;
 
     VkDescriptorSetLayout sim_set_layout() const { return set_layout_; }
-    VkDescriptorSet current_sim_set() const { return desc_sets_[sim_set_idx_]; }
+    VkDescriptorSet current_sim_set() const { return desc_sets_[sim_set_idx_][particle_bank_]; }
     uint32_t current_set_idx() const { return sim_set_idx_; }
     uint32_t num_particles() const { return num_particles_; }
 
 private:
-    VkPipeline create_compute_pipeline(const std::string& spv_rel_path, VkPipelineLayout layout);
+    VkPipeline create_compute_pipeline(const std::string& spv_rel_path,
+                                       VkPipelineLayout layout,
+                                       const VkSpecializationInfo* spec = nullptr);
 
     const VkContext* ctx_ = nullptr;
     uint32_t num_particles_ = sim_abi::DEFAULT_PARTICLES;
     uint32_t sim_set_idx_ = 0;
+    uint32_t particle_bank_ = 0;
 
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl_sort_ = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout g2p_pipeline_layout_ = VK_NULL_HANDLE;
+    VkPipelineLayout pl_sort_ = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool_ = VK_NULL_HANDLE;
-    VkDescriptorSet desc_sets_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    // [air_ping_pong][particle_bank]
+    VkDescriptorSet desc_sets_[2][2] = {
+        {VK_NULL_HANDLE, VK_NULL_HANDLE},
+        {VK_NULL_HANDLE, VK_NULL_HANDLE}
+    };
+    // [0]: bank A -> bank B; [1]: bank B -> bank A
+    VkDescriptorSet sort_sets_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
 
-    // GPU buffers (v3: FP16 vel_aux + FP16 grid SSBOs + 4-level MG + double-buffered UBO/stats)
+    // GPU buffers (v8: 16B ping-pong particles + 2-pass hierarchical sort + FP16 grid + 4-level MG)
     VkBufferResource sim_ubo_[2]{};
-    VkBufferResource pos_aux_{};
-    VkBufferResource vel_aux_{}; // f16vec4[N] (64 MB)
+    VkBufferResource pos_aux_a_{};
+    VkBufferResource vel_aux_a_{}; // f16vec4[N] (64 MB)
+    VkBufferResource pos_aux_b_{};
+    VkBufferResource vel_aux_b_{}; // f16vec4[N] (64 MB)
+    VkBufferResource sort_counts_{};     // max 393,216 * 4 B = 1.57 MB
+    VkBufferResource sort_block_base_{}; // max 384 * 4 B = 1,536 B
     VkBufferResource p2g_accum_{};
     VkBufferResource grid_fluid_vel_{};
     VkBufferResource grid_air_a_{};
@@ -76,6 +98,10 @@ private:
     // Compute pipelines (100% SPIR-V)
     VkPipeline pipe_init_particles_      = VK_NULL_HANDLE;
     VkPipeline pipe_init_grid_           = VK_NULL_HANDLE;
+    VkPipeline pipe_sort_hist_[2]        = {VK_NULL_HANDLE, VK_NULL_HANDLE}; // [0]: S=1 (2^3), [1]: S=2 (4^3)
+    VkPipeline pipe_sort_scan_blocks_    = VK_NULL_HANDLE;
+    VkPipeline pipe_sort_scan_top_       = VK_NULL_HANDLE;
+    VkPipeline pipe_sort_scatter_[2]     = {VK_NULL_HANDLE, VK_NULL_HANDLE}; // [0]: S=1 (2^3), [1]: S=2 (4^3)
     VkPipeline pipe_p2g_                 = VK_NULL_HANDLE;
     VkPipeline pipe_grid_normalize_air_  = VK_NULL_HANDLE;
     VkPipeline pipe_pressure_divergence_ = VK_NULL_HANDLE;
@@ -83,6 +109,9 @@ private:
     VkPipeline pipe_mg_restrict_         = VK_NULL_HANDLE;
     VkPipeline pipe_mg_prolong_          = VK_NULL_HANDLE;
     VkPipeline pipe_grid_project_couple_ = VK_NULL_HANDLE;
-    VkPipeline pipe_g2p_advect_          = VK_NULL_HANDLE;
+    VkPipeline pipe_g2p_advect_fast_256_ = VK_NULL_HANDLE; // STATS=0, WG=256
+    VkPipeline pipe_g2p_advect_stats_256_= VK_NULL_HANDLE; // STATS=1, WG=256
+    VkPipeline pipe_g2p_advect_fast_128_ = VK_NULL_HANDLE; // STATS=0, WG=128
+    VkPipeline pipe_g2p_advect_stats_128_= VK_NULL_HANDLE; // STATS=1, WG=128
     VkPipeline pipe_stats_reduce_        = VK_NULL_HANDLE;
 };

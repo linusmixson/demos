@@ -42,7 +42,8 @@ public:
                        uint32_t num_particles,
                        uint32_t swapchain_image_index,
                        bool already_rasterized,
-                       bool capture_screenshot);
+                       bool capture_screenshot,
+                       bool detailed_timestamps);
 
     // Interactive present; returns false if swapchain needs resize
     bool present(VkSemaphore render_finished, uint32_t image_index);
@@ -137,5 +138,6 @@ private:
     VkPipeline pipe_thick_blur_ = VK_NULL_HANDLE;
     VkPipeline pipe_smooth_ = VK_NULL_HANDLE;
     VkPipeline pipe_air_ray_ = VK_NULL_HANDLE;
-    VkPipeline pipe_composite_ = VK_NULL_HANDLE;
+    VkPipeline pipe_composite_[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    uint32_t last_viz_mode_[2] = {0u, 0u};
 };

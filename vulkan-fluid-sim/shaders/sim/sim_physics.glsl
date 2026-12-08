@@ -100,12 +100,16 @@ float airBetaAtLevel(int level, float dt) {
 }
 
 // Exact solid wall & scenario baffle collisions on particle (pos, vel)
-void collideParticleBounds(inout vec3 pos, inout vec3 vel, uint scenario_id, uint pid) {
+// Returns true if any wall/baffle collision modified vel; computes PCG jitter lazily ONLY on hit!
+bool collideParticleBounds(inout vec3 pos, inout vec3 vel, uint scenario_id, uint pid) {
+    bool hit = false;
+
     if (scenario_id == SCENARIO_DAM_CHAMBER) {
         const float pad = 0.008;
         vec3 bmin = DAM_BAFFLE_MIN - vec3(pad, pad, 0.0);
         vec3 bmax = DAM_BAFFLE_MAX + vec3(pad, 0.0, 0.0);
         if (pos.x > bmin.x && pos.x < bmax.x && pos.y > bmin.y) {
+            hit = true;
             float d_left  = pos.x - bmin.x;
             float d_right = bmax.x - pos.x;
             float d_bot   = pos.y - bmin.y;
@@ -128,14 +132,19 @@ void collideParticleBounds(inout vec3 pos, inout vec3 vel, uint scenario_id, uin
 
     vec3 lo = DOMAIN_MIN + vec3(WALL_PAD);
     vec3 hi = DOMAIN_MAX - vec3(WALL_PAD);
-    float eps = hash01(pid ^ 0x6C8E9CF5u) * 0.0012;
 
-    if (pos.x < lo.x) { pos.x = lo.x + eps; if (vel.x < 0.0) vel.x = -0.08 * vel.x; }
-    if (pos.x > hi.x) { pos.x = hi.x - eps; if (vel.x > 0.0) vel.x = -0.08 * vel.x; }
-    if (pos.y < lo.y) { pos.y = lo.y + eps; if (vel.y < 0.0) vel.y = -0.08 * vel.y; vel.xz *= 0.985; }
-    if (pos.y > hi.y) { pos.y = hi.y - eps; if (vel.y > 0.0) vel.y = -0.08 * vel.y; }
-    if (pos.z < lo.z) { pos.z = lo.z + eps; if (vel.z < 0.0) vel.z = -0.08 * vel.z; }
-    if (pos.z > hi.z) { pos.z = hi.z - eps; if (vel.z > 0.0) vel.z = -0.08 * vel.z; }
+    if (any(lessThan(pos, lo)) || any(greaterThan(pos, hi))) {
+        hit = true;
+        float eps = hash01(pid ^ 0x6C8E9CF5u) * 0.0012;
+        if (pos.x < lo.x) { pos.x = lo.x + eps; if (vel.x < 0.0) vel.x = -0.08 * vel.x; }
+        if (pos.x > hi.x) { pos.x = hi.x - eps; if (vel.x > 0.0) vel.x = -0.08 * vel.x; }
+        if (pos.y < lo.y) { pos.y = lo.y + eps; if (vel.y < 0.0) vel.y = -0.08 * vel.y; vel.xz *= 0.985; }
+        if (pos.y > hi.y) { pos.y = hi.y - eps; if (vel.y > 0.0) vel.y = -0.08 * vel.y; }
+        if (pos.z < lo.z) { pos.z = lo.z + eps; if (vel.z < 0.0) vel.z = -0.08 * vel.z; }
+        if (pos.z > hi.z) { pos.z = hi.z - eps; if (vel.z > 0.0) vel.z = -0.08 * vel.z; }
+    }
+
+    return hit;
 }
 
 #ifdef USE_SIM_SET0

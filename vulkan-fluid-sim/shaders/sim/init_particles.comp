@@ -66,6 +66,6 @@ void main() {
     vec3 vel = vec3(0.0);
     collideParticleBounds(pos, vel, sim.scenario_id, id);
 
-    pos_aux[id] = vec4(pos, 0.0);
+    pos_aux[id] = packPosFoam(pos, 0.0, id, 0u);
     vel_aux[id] = f16vec4(vel, 0.0);
 }

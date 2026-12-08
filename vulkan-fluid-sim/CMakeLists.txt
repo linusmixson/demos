@@ -46,6 +46,10 @@ set(SIM_SHADERS
     sim/grid_project_couple.comp
     sim/g2p_advect.comp
     sim/stats_reduce.comp
+    sim/sort_hist.comp
+    sim/sort_scan_blocks.comp
+    sim/sort_scan_top.comp
+    sim/sort_scatter.comp
 )
 
 set(RENDER_SHADERS

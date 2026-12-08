@@ -500,74 +500,92 @@ VkShaderModule VkContext::load_shader_module(const std::string& rel_spv_path) co
 
 void VkContext::transition_image(VkCommandBuffer cmd, VkImageResource& img,
                                  VkImageLayout new_layout, VkImageAspectFlags aspect) const {
-    if (img.current_layout == new_layout) return;
+    ImageTransition one{&img, new_layout, aspect};
+    transition_images(cmd, &one, 1);
+}
 
-    VkImageMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.oldLayout = img.current_layout;
-    barrier.newLayout = new_layout;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = img.image;
-    barrier.subresourceRange.aspectMask = aspect;
-    barrier.subresourceRange.baseMipLevel = 0;
-    barrier.subresourceRange.levelCount = 1;
-    barrier.subresourceRange.baseArrayLayer = 0;
-    barrier.subresourceRange.layerCount = 1;
+void VkContext::transition_images(VkCommandBuffer cmd, const ImageTransition* items, uint32_t count) const {
+    if (count == 0) return;
 
-    VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkImageMemoryBarrier barriers[8]{};
+    uint32_t n = 0;
+    VkPipelineStageFlags src_stages = 0;
+    VkPipelineStageFlags dst_stages = 0;
 
-    switch (img.current_layout) {
-        case VK_IMAGE_LAYOUT_UNDEFINED:
-            barrier.srcAccessMask = 0;
-            src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-            break;
-        case VK_IMAGE_LAYOUT_GENERAL:
-            barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
-            src_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-            break;
-        case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
-            barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            src_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            break;
-        case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-            barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            src_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-            break;
-        case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
-            barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-            break;
-        default:
-            barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-            break;
+    for (uint32_t i = 0; i < count && n < 8; ++i) {
+        VkImageResource& img = *items[i].img;
+        const VkImageLayout new_layout = items[i].new_layout;
+        if (img.current_layout == new_layout) continue;
+
+        VkImageMemoryBarrier& b = barriers[n++];
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.oldLayout = img.current_layout;
+        b.newLayout = new_layout;
+        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img.image;
+        b.subresourceRange.aspectMask = items[i].aspect;
+        b.subresourceRange.baseMipLevel = 0;
+        b.subresourceRange.levelCount = 1;
+        b.subresourceRange.baseArrayLayer = 0;
+        b.subresourceRange.layerCount = 1;
+
+        switch (img.current_layout) {
+            case VK_IMAGE_LAYOUT_UNDEFINED:
+                b.srcAccessMask = 0;
+                src_stages |= VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_GENERAL:
+                b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+                src_stages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+                b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                src_stages |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+                b.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                src_stages |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+                b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                src_stages |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+                break;
+            default:
+                b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+                src_stages |= VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+                break;
+        }
+
+        switch (new_layout) {
+            case VK_IMAGE_LAYOUT_GENERAL:
+                b.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+                dst_stages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+                b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                dst_stages |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+                b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+                dst_stages |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+                b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                dst_stages |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+                break;
+            default:
+                b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                dst_stages |= VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+                break;
+        }
+
+        img.current_layout = new_layout;
     }
 
-    switch (new_layout) {
-        case VK_IMAGE_LAYOUT_GENERAL:
-            barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
-            dst_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-            break;
-        case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            dst_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-            break;
-        case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
-            barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
-            dst_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            break;
-        case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
-            barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            dst_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-            break;
-        default:
-            barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-            break;
+    if (n > 0) {
+        vkCmdPipelineBarrier(cmd, src_stages, dst_stages, 0, 0, nullptr, 0, nullptr, n, barriers);
     }
-
-    vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-    img.current_layout = new_layout;
 }
 
 void VkContext::compute_barrier(VkCommandBuffer cmd) const {
@@ -609,11 +627,15 @@ void VkContext::end_single_time_cmd(VkCommandBuffer cmd) const {
     vkFreeCommandBuffers(device_, command_pool_, 1, &cmd);
 }
 
-void VkContext::reset_query_pool(VkCommandBuffer cmd, uint32_t frame_slot) const {
+void VkContext::reset_query_pool(VkCommandBuffer cmd, uint32_t frame_slot, bool detailed) const {
     if (!timestamps_supported_) return;
     VkQueryPool qp = query_pools_[frame_slot % MAX_FRAMES_IN_FLIGHT];
-    if (qp != VK_NULL_HANDLE) {
+    if (qp == VK_NULL_HANDLE) return;
+    if (detailed) {
         vkCmdResetQueryPool(cmd, qp, 0, TS_COUNT);
+    } else {
+        vkCmdResetQueryPool(cmd, qp, static_cast<uint32_t>(TS_SIM_START), 1);
+        vkCmdResetQueryPool(cmd, qp, static_cast<uint32_t>(TS_COMPOSITE_END), 1);
     }
 }
 
@@ -624,11 +646,25 @@ void VkContext::write_timestamp(VkCommandBuffer cmd, uint32_t frame_slot, GpuTim
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, static_cast<uint32_t>(slot));
 }
 
-GpuPassTimingsMs VkContext::read_timings_ms(uint32_t frame_slot) const {
+GpuPassTimingsMs VkContext::read_timings_ms(uint32_t frame_slot, bool detailed) const {
     GpuPassTimingsMs out{};
     if (!timestamps_supported_) return out;
     VkQueryPool qp = query_pools_[frame_slot % MAX_FRAMES_IN_FLIGHT];
     if (qp == VK_NULL_HANDLE) return out;
+
+    if (!detailed) {
+        uint64_t ts_start = 0, ts_end = 0;
+        VkResult r0 = vkGetQueryPoolResults(device_, qp, static_cast<uint32_t>(TS_SIM_START), 1,
+                                            sizeof(ts_start), &ts_start, sizeof(uint64_t),
+                                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        VkResult r1 = vkGetQueryPoolResults(device_, qp, static_cast<uint32_t>(TS_COMPOSITE_END), 1,
+                                            sizeof(ts_end), &ts_end, sizeof(uint64_t),
+                                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        if (r0 == VK_SUCCESS && r1 == VK_SUCCESS && ts_end >= ts_start) {
+            out.frame_total = static_cast<double>(ts_end - ts_start) * timestamp_period_ns_ * 1e-6;
+        }
+        return out;
+    }
 
     uint64_t ts[TS_COUNT] = {};
     VkResult r = vkGetQueryPoolResults(device_, qp, 0, TS_COUNT,

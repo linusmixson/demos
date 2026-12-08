@@ -5,6 +5,9 @@
 #define USE_RENDER_UBO
 #include "sim_shared.glsl"
 
+// Wave v6: compile-time visualization mode specialization (0..3) strips dead mode branches & registers!
+layout(constant_id = 0) const uint VIZ_MODE_SPEC = 0u;
+
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 out_color;
 
@@ -244,7 +247,7 @@ vec3 shadeFloor(vec3 p, vec3 rd, uint viz_mode) {
         }
         base *= mix(0.38, 1.0, exp(-fluid_occ * 1.1));
 
-        if (in_tank_xz && viz_mode != VIZ_AIR_VOLUME) {
+        if (in_tank_xz && viz_mode != VIZ_AIR_VOLUME && caust_acc > 0.01) {
             float n_c = noise3(vec3(p.xz * 4.5, ren.domain_max.w * 1.4));
             float caust = clamp(caust_acc * 0.65, 0.0, 1.0) * pow(n_c, 1.5);
             base += vec3(0.05, 0.38, 0.56) * caust * 0.90;
@@ -298,11 +301,12 @@ vec3 traceBackground(vec3 ro, vec3 rd, uint viz_mode, out float t_bg) {
 // =============================================================================
 // Screen-Space Fluid Normal Reconstruction & Physical Water Shading
 // =============================================================================
+// Fast exact linear perspective unprojection (2 muls vs mat4*vec4 + normalize + div!)
 vec3 reconstructViewPos(vec2 uv, float lin_depth) {
     vec2 ndc = uv * 2.0 - 1.0;
-    vec4 vh = ren.inv_proj * vec4(ndc, 0.5, 1.0);
-    vec3 vray = normalize(vh.xyz / vh.w);
-    return vray * (lin_depth / max(-vray.z, 1e-4));
+    return vec3(ndc.x * ren.inv_proj[0][0] * lin_depth,
+                ndc.y * ren.inv_proj[1][1] * lin_depth,
+                -lin_depth);
 }
 
 vec3 computeFluidNormalView(vec2 uv, vec2 texel, float center_rel_d, float ref_depth, vec3 center_vpos, vec3 view_ray) {
@@ -1172,20 +1176,15 @@ void main() {
     int W = int(vp.x + 0.5);
     int H = int(vp.y + 0.5);
     vec2 texel = 1.0 / max(vp, vec2(1.0));
-    uint viz_mode    = uint(ren.viewport_viz.z + 0.5);
+    const uint viz_mode = VIZ_MODE_SPEC;
     uint scenario_id = uint(ren.viewport_viz.w + 0.5);
 
     vec2 ndc = v_uv * 2.0 - 1.0;
-    vec4 view_h = ren.inv_proj * vec4(ndc, 0.5, 1.0);
-    vec3 view_ray = normalize(view_h.xyz / view_h.w);
+    vec3 view_ray = normalize(vec3(ndc.x * ren.inv_proj[0][0], ndc.y * ren.inv_proj[1][1], -1.0));
     vec3 ray_orig = ren.cam_pos.xyz;
     vec3 ray_dir  = normalize((ren.inv_view * vec4(view_ray, 0.0)).xyz);
 
     float ref_depth = ren.depth_bounds.w;
-
-    // 1. Studio backdrop, floor, caustics & back tank interior
-    float t_bg = 1e5;
-    vec3 color = traceBackground(ray_orig, ray_dir, viz_mode, t_bg);
 
     vec2 box_t = intersectBox(ray_orig, ray_dir, DOMAIN_MIN, DOMAIN_MAX);
     bool hit_box = (box_t.y > max(box_t.x, 0.0));
@@ -1205,31 +1204,56 @@ void main() {
         hit_nozzle = intersectNozzle(ray_orig, ray_dir, t_nozzle, n_nozzle, nozzle_ring);
     }
 
-    // 2. Sample smoothed fluid buffer
+    // 1. Sample smoothed fluid buffer FIRST so opaque bulk fluid skips redundant background trace!
     vec4 fluid_smooth = texture(tex_fluid_smooth, v_uv);
     bool has_fluid = isFluidDepth(fluid_smooth.r);
     float t_fluid = 1e5;
     vec3 fluid_world_pos = vec3(0.0);
     vec3 fluid_N_world   = vec3(0.0, 1.0, 0.0);
 
+    float t_floor_fast = (ray_dir.y < -1e-4) ? ((-0.005 - ray_orig.y) / ray_dir.y) : 1e5;
+    if (t_floor_fast <= 0.001 || t_floor_fast >= 120.0) t_floor_fast = 1e5;
+
     if (has_fluid) {
         float lin_d = max(fluid_smooth.r + ref_depth, 0.05);
-        t_fluid = lin_d / max(-view_ray.z, 1e-4);
-        vec3 vpos = view_ray * t_fluid;
+        vec3 vpos = vec3(ndc.x * ren.inv_proj[0][0] * lin_d,
+                         ndc.y * ren.inv_proj[1][1] * lin_d,
+                         -lin_d);
+        t_fluid = length(vpos);
         fluid_world_pos = ray_orig + ray_dir * t_fluid;
-        vec3 N_view = computeFluidNormalView(v_uv, texel, fluid_smooth.r, ref_depth, vpos, view_ray);
-        fluid_N_world = normalize((ren.inv_view * vec4(N_view, 0.0)).xyz);
+        if (t_fluid < t_floor_fast + 0.05 || viz_mode == VIZ_AIR_VOLUME) {
+            vec3 N_view = computeFluidNormalView(v_uv, texel, fluid_smooth.r, ref_depth, vpos, view_ray);
+            fluid_N_world = normalize((ren.inv_view * vec4(N_view, 0.0)).xyz);
+        }
     }
 
-    if (hit_baffle && baf_t.x >= t_fluid && viz_mode != VIZ_AIR_VOLUME) {
-        vec4 baf = shadeBaffleWall(ray_orig, ray_dir, baf_t.x, DAM_BAFFLE_MIN, DAM_BAFFLE_MAX);
-        color = mix(color, baf.rgb, baf.a);
+    // 2. Trace background ONLY when visible (non-fluid, viz 2, or thin translucent spray droplets!)
+    bool fluid_visible = has_fluid && (t_fluid < t_floor_fast + 0.05);
+    vec2 fluid_thick = vec2(0.0);
+    bool need_bg = true;
+    if (fluid_visible) {
+        if (viz_mode == VIZ_COMBINED || viz_mode == VIZ_FLUID_ONLY) {
+            fluid_thick = texture(tex_fluid_thick, v_uv).rg;
+            // Opaque bulk water (raw_thick >= 0.15) has droplet_alpha == 1.0 -> skips bg_direct completely!
+            need_bg = (fluid_thick.r < 0.15);
+        } else if (viz_mode == VIZ_PRESSURE_PARTICLES) {
+            need_bg = false;
+        }
+    }
+
+    float t_bg = t_floor_fast;
+    vec3 color = vec3(0.0);
+    if (need_bg) {
+        color = traceBackground(ray_orig, ray_dir, viz_mode, t_bg);
+        if (hit_baffle && baf_t.x >= t_fluid && viz_mode != VIZ_AIR_VOLUME) {
+            vec4 baf = shadeBaffleWall(ray_orig, ray_dir, baf_t.x, DAM_BAFFLE_MIN, DAM_BAFFLE_MAX);
+            color = mix(color, baf.rgb, baf.a);
+        }
     }
 
     // 3. Shade fluid surface
-    if (has_fluid && t_fluid < t_bg + 0.05) {
+    if (fluid_visible) {
         if (viz_mode == VIZ_COMBINED || viz_mode == VIZ_FLUID_ONLY) {
-            vec2 fluid_thick = texture(tex_fluid_thick, v_uv).rg;
             color = shadeRealisticWater(
                 fluid_world_pos, fluid_N_world, ray_dir,
                 fluid_smooth, fluid_thick, color, viz_mode

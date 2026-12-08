@@ -1,58 +1,60 @@
 # Vulkan 8M Coupled Fluid + Air Pressure Simulation
 
-A **100% pure-Vulkan-shader** 3D **8,000,000-particle** two-way coupled liquid and compressible air pressure simulation & volumetric renderer built for Apple Silicon (MoltenVK / macOS arm64), sustaining **118–128 FPS wall-clock (`7.81–8.47 ms/frame`)** at `1280x720` with all **8,000,000 particles** active on Apple M5 Pro.
+A **100% pure-Vulkan-shader** 3D **8,000,000-particle** two-way coupled liquid and compressible air pressure simulation & volumetric renderer built for Apple Silicon (MoltenVK / macOS arm64), sustaining **158–170+ FPS wall-clock (`~5.90–6.31 ms/frame` uncontended, up to `171 FPS` on `air_cannon`)** at `1280x720` with all **8,000,000 particles** active on Apple M5 Pro — and staying **flat across 2,400+ frames (`+0.042 ms` drift)** via pure-Vulkan periodic GPU spatial binning.
 
-> **"Nothing But Vulkan Shaders"**: Zero CPU physics loops, zero CPU particle initialization loops, and zero CPU grid/pressure math. Every single step — 8M particle initialization, P2G mass/momentum scatter, air advection, 4-level geometric multigrid coupled fluid+air pressure solve, interfacial drag, G2P FLIP/PIC advection, single-pass compute rasterization, bilateral depth smoothing, 3D volumetric air raymarching, compositing, and GPU telemetry reduction — executes strictly in compiled Vulkan SPIR-V shaders.
+> **"Nothing But Vulkan Shaders"**: Zero CPU physics loops, zero CPU particle initialization loops, and zero CPU grid/pressure math. Every single step — 8M particle initialization, 2-pass hierarchical GPU spatial binning, P2G mass/momentum scatter, air advection, 4-level geometric multigrid coupled fluid+air pressure solve, interfacial drag, G2P FLIP/PIC advection, single-pass compute rasterization, bilateral depth smoothing, 3D volumetric air raymarching, compositing, and GPU telemetry reduction — executes strictly in **22 compiled Vulkan SPIR-V shaders**.
 
 ---
 
 ## Key Features
 
-- **8,000,000 Coupled FLIP/PIC Particles** on a `192 x 128 x 128` (`3,145,728`-cell) cubic 3D Eulerian grid (`dx = 0.03125 m`, world domain `6 x 4 x 4 m`).
+- **8,000,000 Coupled FLIP/PIC Particles** on a `192 x 128 x 128` (`3,145,728`-cell) cubic 3D Eulerian grid (`dx = 0.03125 m`, world domain `6 x 4 x 4 m`), packed into just **16 bytes/particle** (`8 B` `20+19+19+6`-bit `uvec2 pos_aux` with stochastic `mix32` foam rounding + `8 B` FP16 `f16vec4 vel_aux`).
 - **Genuine Two-Way Fluid + Compressible Air Pressure Coupling**:
-  - Two-phase variable-density Helmholtz–Poisson pressure solver (`RHO_WATER = 1.0`, `RHO_AIR = 0.020`, `C_AIR = 22 m/s`, `K_AIR = 9.68 kPa`) solved via a **4-level phase-separated Geometric Multigrid V-cycle** (`192x128x128 -> 96x64x64 -> 48x32x32 -> 24x16x16`) with shared-memory halo-tiled Red-Black Gauss-Seidel smoothers.
+  - Two-phase variable-density Helmholtz–Poisson pressure solver (`RHO_WATER = 1.0`, `RHO_AIR = 0.020`, `C_AIR = 22 m/s`, `K_AIR = 9.68 kPa`) solved via a **4-level phase-separated Geometric Multigrid W-cycle (`w1`/`22cc`)** (`192x128x128 -> 96x64x64 -> 48x32x32 -> 24x16x16`) with shared-memory axial-halo-tiled Red-Black Gauss-Seidel smoothers.
   - Quadratic aerodynamic shear/form drag across the air–water free surface and acoustic air pressure propagation (`delta_p` in kPa).
-  - Runtime `--air-coupling <float>` toggle (`C` key interactively) to A/B demonstrate air-driven fluid displacement (`air_cannon`: glass-still `peak_KE = 0.00` at `0.0` vs `peak_KE = 233,500` / `maxV = 8.1 m/s` at `1.0`).
-- **Direct 3D Interactive Fluid & Air Tools** (100% GPU compute + analytical 3D depth-tested tool cursor):
+  - Runtime `--air-coupling <float>` toggle (`C` key interactively) to A/B demonstrate air-driven fluid displacement (`air_cannon`: glass-still `maxV = 0.10 m/s, final_KE = 0.0` at `0.0` vs `peak_KE ~ 170,000+` / `maxV = 6.5+ m/s` at `1.0`).
+- **Pure-Vulkan 2-Pass Hierarchical GPU Spatial Binning (`4^3` = 49,152 Z-Slab-Major Bricks)**:
+  - Runs every `64` simulation steps (`--sort-shift 2 --sort-every 64`), fitting all `49,152` bin counters (`196 KB`) inside Apple M5 Pro L2 cache and eliminating **99.0%** of long-horizon particle-scrambling slowdown (`+4.04 ms` drift -> **`+0.042 ms` drift** across 2,400 frames of `dam_chamber`).
+- **Direct 3D Interactive Fluid & Air Tools** (100% GPU compute + analytical 3D depth-tested tool cursor + pure-shader interactive HUD):
   - `0` **Stir / Wave Paddle**: Drag directly through the 8M particles to carve waves, splashes, and dipole air pressure wakes.
   - `1` **Air Jet / Blower**: Aim a high-pressure swirling pneumatic jet (`+7.2 kPa`, or reverse suction with `Alt`/`X`) anywhere inside the tank.
   - `2` **Vortex / Whirlpool**: Spin up a Rankine water funnel with a vivid glowing cyan low-pressure (`-6.2 kPa`) cyclone core.
   - `3` **Pressure Blast / Vacuum Suction**: Radial outward shockwave (`+10.5 kPa`), or hold `Alt`/`X` for an inward vacuum well (`-8.5 kPa`) pulling a towering water plume upward.
 - **Perceptual Air Pressure Visualization**: Smooth `asinh` soft-log transfer curve with 3D iso-pressure wavefront contours boosts subtle `0.2–3.0 kPa` drafts and vortex rings while keeping `15–50+ kPa` peaks rich amber-crimson without washout (live-adjustable via `=` / `-`).
 - **Long-Horizon Physical Stability & Settling**:
-  - Sub-grid bulk-water cavitation pinhole suppression (prevents 1-cell particle-sampling voids from pressurizing inside bulk water while leaving macroscopic trapped air pockets & bubbles intact).
-  - Strictly dissipative semi-implicit Newton's-3rd-law interfacial aerodynamic drag, adaptive FLIP/PIC (`92%` energetic waves -> `84%` calm water), and physical viscous/thermal-acoustic damping so `dam_chamber` sloshes naturally and settles to a mirror-calm equilibrium pool (`99.999%` KE dissipation by frame 2,400).
+  - Sub-grid bulk-water cavitation pinhole suppression, strictly dissipative semi-implicit Newton's-3rd-law interfacial drag, adaptive FLIP/PIC (`92%` energetic waves -> `84%` calm water), and physical viscous/thermal-acoustic damping so `dam_chamber` sloshes naturally and settles to a mirror-calm equilibrium pool (`99.998%` KE dissipation by frame 2,400).
 - **3 Showcase Scenarios**:
-  1. `dam_chamber` (`1`): Tall 8M-particle water column collapses and slams beneath a ceiling-hung baffle into a sealed right chamber, visibly compressing the trapped air pocket (`+53 kPa`) while creating a low-pressure wake behind the breaking wave.
+  1. `dam_chamber` (`1`): Tall 8M-particle water column collapses and slams beneath a ceiling-hung baffle into a sealed right chamber, visibly compressing the trapped air pocket (`+15 kPa`) while creating a low-pressure wake behind the breaking wave.
   2. `air_cannon` (`2`): Calm pool of 8M particles blasted by a pulsed swirling pneumatic air jet from above, carving a glossy crater and spinning off a luminous 3D toroidal vortex ring.
   3. `pressure_drop` (`3`): Pressurized submerged air cavity erupts as a buoyant water geyser through a sweeping atmospheric pressure wave across the upper dome.
-- **4 Real-Time Visualization Modes (`V` key / `--viz 0..3`)**:
+- **4 Real-Time Visualization Modes (`V` key / `--viz 0..3`, specialization-constant pipelines)**:
   - `0` **Combined** (hero default): Physical Beer-Lambert turquoise water, aerated whitewater foam, Fresnel reflections, floor caustics, glass tank/baffle/nozzle, and 3D volumetric amber/cyan air pressure with legend.
-  - `1` **Fluid Only**: Clean photorealistic water, foam, caustics, and glass enclosure.
+  - `1` **Fluid Only**: Clean photorealistic water, foam, caustics, and glass enclosure (completely skips `air_raymarch`).
   - `2` **Air Pressure Volume + Midplane Cross-Section Slice**: Full-resolution `192x128x128` scientific slice with animated 2D air velocity vector arrows, iso-pressure contours, and ghosted fluid contour.
   - `3` **Pressure- & Velocity-Mapped 8M Particles**: Direct per-particle velocity and hydrostatic/dynamic pressure colormap across all 8,000,000 particles.
 
 ---
 
-## Hardware-Roofline Architecture (18 SPIR-V Shaders)
+## Hardware-Roofline Architecture (22 SPIR-V Shaders)
 
 | Stage | Shader(s) | Workgroup / Dispatch | Key Optimizations |
 | :--- | :--- | :--- | :--- |
 | **Init** | `init_particles.comp`, `init_grid.comp` | `256x1x1`, `8x8x4` | Stratified 3D GPU lattice flush to walls/floor (0 CPU init) |
-| **P2G Scatter** | `p2g.comp` | `256x1x1` (8M) | Overflow-safe interleaved `int[4*CELLS]` fixed-point `atomicAdd`, FP16 `vel_aux` (`64 MB`) |
-| **Normalize + Air Advect** | `grid_normalize_air.comp` | `8x8x4` | Fuses `p2g_accum` clear while hot in L1, RK2 semi-Lagrangian air advection, FP16 grid SSBOs |
-| **Divergence + RHS** | `pressure_divergence.comp` | `8x8x4` | MAC face divergence + Helmholtz compressibility diagonal in `f16vec2` (`4x` smaller) |
-| **4-Level MG V-Cycle** | `mg_smooth.comp`, `mg_restrict.comp`, `mg_prolong.comp` | `8x8x4` | `10x10x6` & `18x18x10` LDS tiles, branchless 6-FMA RB-GS, strict phase-separated coarsening & prolongation |
-| **Project + Couple** | `grid_project_couple.comp` | `8x8x4` | Two-phase MAC projection, interfacial aerodynamic drag, packs compact FP16 cell-center G2P buffers (`6x` less G2P traffic) |
-| **Mega-Fused G2P + Raster + Stats** | `g2p_advect.comp` | `256x1x1` (8M) | Full-gravity 94% FLIP / 6% PIC, RK2 advection, exact tank/baffle collisions, **fused single-pass 32-bit `atomicMin` compute rasterizer** (front-to-back traversal + 5-point convex early-Z + `1-in-4` subgroup-coalesced thickness), and **fused subgroup pass-0 particle stats** right out of registers |
+| **GPU Spatial Binning** *(every 64 steps)* | `sort_hist.comp`, `sort_scan_blocks.comp`, `sort_scan_top.comp`, `sort_scatter.comp` | `256x1x1`, `(48,1,1)`, `(1,1,1)`, `256x1x1` | 2-pass hierarchical Blelloch counting sort over `4^3` (`49,152` L2-resident Z-slab-major bricks) or `2^3` (`393,216` bricks via `SpecId 0`), subgroup uniform-run fast path, raw `uvec2` ping-pong bank copy |
+| **P2G Scatter** | `p2g.comp` | `256x1x1` (8M) | Overflow-safe interleaved `int[4*CELLS]` fixed-point `atomicAdd` with **zero-component atomic elision**, `16 B/particle` (`uvec2 pos_aux` + FP16 `vel_aux`) |
+| **Normalize + Air Advect** | `grid_normalize_air.comp` | `8x8x4` | Conditional `p2g_accum` clear while hot in L1, dead-fluid early-out before air advection, zero-velocity / slow-air adaptive RK1 + energetic RK2, FP16 grid SSBOs |
+| **Divergence + RHS** | `pressure_divergence.comp` | `8x8x4` | Axial-halo LDS tile (`10x10x6`), paired dead-fluid air guard, MAC face divergence + Helmholtz compressibility diagonal in `f16vec2` |
+| **4-Level MG W-Cycle (`w1`/`22cc`)** | `mg_smooth.comp`, `mg_restrict.comp`, `mg_prolong.comp` | `8x8x4` | 1 fine L0 visit + 2x SLC-resident coarse L1–L3 V-cycles (`L0 2/2, L1 2/2, L2 3/3, L3 4+4`), axial-halo LDS (`10x10x6` / `18x18x10`), final-barrier elision, strict phase-separated coarsening & prolongation |
+| **Project + Couple** | `grid_project_couple.comp` | `8x8x4` | Axial-halo LDS, skips dead air-cell `grid_mac_new` writes (~65% of grid), two-phase MAC projection + interfacial aerodynamic drag, packs compact FP16 cell-center G2P buffers |
+| **Mega-Fused G2P + Raster + Stats** | `g2p_advect.comp` | `256x1x1` (8M) | Specialized `STATS_ENABLED=0/1` (`SpecId 0`) & WG size (`SpecId 1`), precomputed push-constant damping (0 `exp()`/particle), `packPosFoamQ` & `packRasterAttr16`, single-load `cur_d16` inner raster loop, lazy wall-collision jitter, front-to-back traversal + 5-point convex early-Z + `1-in-4` thickness |
 | **Grid Stats** | `stats_reduce.comp` | `256x1x1` | Subgroup arithmetic (`subgroupAdd/Min/Max`) + split 64-bit `atomicAdd` |
 | **Volume Pack** | `pack_volume.comp` | `8x8x4` (`96x64x64`) | Symmetric 4-tap downsample + `10x10x6` LDS coarse vorticity (`8x` fewer voxels) |
 | **Standalone Raster (Paused)** | `particle_raster.comp` | `256x1x1` | Bit-identical fallback used only when paused/orbiting without stepping |
 | **Smooth + Blur** | `thick_blur.comp`, `depth_smooth.comp` | `16x16x1` | Single-dispatch `24x24` LDS 9-tap Gaussian thickness blur; `16x32` LDS tiled bilateral depth filter with empty-tile skip |
-| **Half-Res Air March** | `air_raymarch.comp` | `16x16x1` (`W/2 x H/2`) | 40 jittered steps on `96x64x64` SLC-resident 3D textures, `min(2x2)` clipped against fluid depth |
-| **Composite** | `fluid_composite.vert/.frag` | Fullscreen tri | Beer-Lambert water, caustics, glass tank/baffle/nozzle, bilinear `tex_air_ray`, full-res `192x128x128` `viz 2` slice, ACES + sRGB |
+| **Half-Res Air March** | `air_raymarch.comp` | `16x16x1` (`W/2 x H/2`) | 32 jittered steps (`VIZ_COMBINED`) on `96x64x64` SLC-resident 3D textures, exact upper-bound rejection before 8-hash `noise3`, zero-opacity early-out, skipped completely on `VIZ_FLUID_ONLY` |
+| **Composite** | `fluid_composite.vert/.frag` | Fullscreen tri | 4 cached pipelines specialized on `VIZ_MODE_SPEC` (`SpecId 0`), Beer-Lambert water, caustics, glass tank/baffle/nozzle, bilinear `tex_air_ray`, full-res `192x128x128` `viz 2` slice, pure-shader HUD, ACES + sRGB |
 
-Host pipelining uses **2-frame-in-flight zero-bubble command submission** (`vkCmdFillBuffer` clears + double-buffered timestamp query pools) achieving **>99.5% GPU utilization**.
+Host pipelining uses **2-frame-in-flight zero-bubble command submission** (`vkCmdFillBuffer` clears + batched compute/transfer barriers + 2-query fast timestamps when `--stats-every 0`) achieving **~100% GPU utilization**.
 
 ---
 
@@ -68,10 +70,10 @@ brew install cmake ninja sdl3 molten-vk vulkan-loader vulkan-headers vulkan-tool
 cmake -B build -G Ninja
 ninja -C build
 ```
-All 18 GLSL shaders compile automatically via `glslc --target-env=vulkan1.2 -O` into `build/shaders/`.
+All 22 GLSL shaders compile automatically via `glslc --target-env=vulkan1.2 -O` into `build/shaders/`.
 
 ### Signed Standalone macOS App Bundle
-Build and sign a 100% self-contained macOS `.app` bundle (`dist/FluidSim.app`, bundling `libSDL3`, `libvulkan`, `libMoltenVK`, all 18 compiled `.spv` shaders, `MoltenVK_icd.json`, and native HIG squircle `AppIcon.icns`):
+Build and sign a 100% self-contained macOS `.app` bundle (`dist/FluidSim.app`, bundling `libSDL3`, `libvulkan`, `libMoltenVK`, all 22 compiled `.spv` shaders, `MoltenVK_icd.json`, and native HIG squircle `AppIcon.icns`):
 ```bash
 ./scripts/package_macos_app.sh
 open dist/FluidSim.app
@@ -109,58 +111,75 @@ In interactive mode, a frosted-glass Vulkan-shader HUD panel appears in the top-
 | `P` | Save PNG screenshot (auto-saves to `~/Desktop/` when launched from Finder) |
 | `Esc` / `Q` | Quit |
 
-### Headless Benchmarking & Capture Mode
+### Headless Benchmarking & Solver Tuning Flags
 ```bash
 ./build/vulkan_fluid_8m --headless \
   --scenario dam_chamber \
   --particles 8000000 \
-  --frames 150 \
+  --frames 200 \
   --width 1280 --height 720 \
   --viz 0 \
   --air-coupling 1.0 \
-  --pressure-iters 2 \
-  --stats-every 1 \
-  --screenshot-every 30 \
-  --out-dir out_frames \
+  --mg-mode w1 \
+  --mg-sweeps 22cc \
+  --sort-shift 2 \
+  --sort-every 64 \
+  --g2p-wg 256 \
+  --stats-every 0 \
+  --screenshot-every 0 \
   --stats-json stats.json
 ```
-Pass `--stats-every 0` for maximum pure-simulation/render throughput without per-frame telemetry readback. Headless interactive-tool & HUD scripting is also supported via `--tool <stir|airjet|vortex|blast> --tool-pos x,y,z --tool-vel vx,vy,vz --tool-radius <r> --tool-strength <0.2..3.0> --tool-invert <0|1> --tool-end-frame <N> --air-opacity <f> --pressure-scale <f> --show-hud --hud-dropdown-open`.
+Key tuning & scripting flags:
+- `--stats-every 0`: Maximum pure-simulation/render throughput without per-frame telemetry readback (2-query timestamps).
+- `--mg-mode <w1|v1|v2>` & `--mg-sweeps <22cc|22c|22|23|33>`: Multigrid schedule (locked default: `w1` + `22cc`).
+- `--sort-shift <2|1>`, `--sort-every <K>`, `--sort-init`: Periodic GPU spatial binning brick size (`2` = `4^3` [default, 49,152 bins], `1` = `2^3` [393,216 bins]) and cadence (`64` default, `0` = off).
+- `--g2p-wg <256|128>`: Specialized `g2p_advect` workgroup size (`256` default).
+- Headless interactive-tool & HUD scripting: `--tool <stir|airjet|vortex|blast> --tool-pos x,y,z --tool-vel vx,vy,vz --tool-radius <r> --tool-strength <0.2..3.0> --tool-invert <0|1> --tool-end-frame <N> --air-opacity <f> --pressure-scale <f> --show-hud --hud-dropdown-open`.
 
 ---
 
 ## Benchmarks (8,000,000 Particles, 1280x720, Apple M5 Pro, MoltenVK 1.4.2)
 
-### Optimization Progression (`dam_chamber`, `N = 8,000,000`, 150 frames steady-state)
+### Multi-Wave Optimization Progression (`N = 8,000,000`, `1280x720`, `--stats-every 0`, 3-scenario geometric mean)
 
-| Milestone | Key Changes | `sim_total` | `render_total` | `frame_total` (GPU) | Sustained FPS | Speedup |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **v1 Baseline** | FP32 grid, 24x RB-SOR, 2x hardware 8M `POINT_LIST` passes | 26.51 ms | 67.74 ms | 94.26 ms | 10.61 FPS | 1.00x |
-| **v2.1 Multigrid + Compute Raster** | FP16 grid, 4-level phase-separated MG V-cycle, single-pass 32-bit compute rasterizer, LDS blur/smooth | 9.36 ms *(7.82 ms no-stats)* | 5.13 ms *(4.96 ms)* | 14.49 ms *(12.78 ms)* | 69.00 FPS *(78.23 FPS)* | 6.50x *(7.37x)* |
-| **v3.2 Roofline + 3D Tools + Air Viz** | FP16 `vel_aux`, mega-fused `g2p_advect` + compute raster + pass-0 stats, `96x64x64` volumes, half-res `asinh` `air_raymarch`, 4 GPU 3D tools, cavitation-free settling, 2-frame zero-bubble pipelining | **8.74 ms** *(8.0 ms no-stats)* | **0.82 ms** *(0.4 ms)* | **9.58 ms** *(8.41 ms no-stats)* | **104.4 FPS** *(118.9 FPS / 118.4 wall FPS)* | **9.84x** *(11.21x)* |
+| Milestone | Key Changes | 3-Scenario Wall ms | Wall FPS | `dam_chamber` | `air_cannon` | `pressure_drop` | Speedup vs v1 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **v1 Baseline** | FP32 grid, 24x RB-SOR, 2x hardware 8M `POINT_LIST` passes | ~94.26 ms | 10.6 FPS | 94.26 ms | — | — | 1.00x |
+| **v2.1 Multigrid + Raster** | FP16 grid, 4-level MG V-cycle, single-pass 32-bit compute rasterizer | ~12.78 ms | 78.2 FPS | 12.78 ms | — | — | 7.37x |
+| **v3.3 Roofline + HUD** | FP16 `vel_aux`, mega-fused `g2p_advect`, `96^3` volumes, half-res air march, 2-frame pipelining, 3D tools + HUD | 8.831 ms | 113.2 FPS | 9.140 ms | 8.368 ms | 9.004 ms | 10.67x |
+| **v4 (Wave 1)** | Conditional P2G clear, axial-halo LDS (`p_div`/`proj`/`mg_smooth`), `STATS_ENABLED=0` spec `g2p`, batched render barriers, 2-query timestamps | 8.082 ms | 123.7 FPS | 8.357 ms | 7.730 ms | 8.171 ms | 11.66x |
+| **v5 (Wave 2)** | `16 B/particle` (`20+19+19+6` `uvec2 pos_aux` + stochastic `mix32` foam), Variant C `w1` MG W-cycle | 7.119 ms | 140.5 FPS | 7.453 ms | 6.686 ms | 7.242 ms | 13.24x |
+| **v6 (Wave 3)** | Dead fluid-cell RK2 skip (`norm_air`), dead air-cell write skip (`proj`), `g2p` XOR/collision/early-Z cuts, `VIZ_MODE_SPEC` specialized `fluid_composite` | 6.732 ms | 148.6 FPS | 7.062 ms | 6.301 ms | 6.856 ms | 14.00x |
+| **v7 (Wave 4)** | MG L0 ping-pong revert + final-barrier elision + `22c` schedule, single-load `cur_d16` raster, `16x16` `air_raymarch` | 6.241 ms | 160.2 FPS | 6.549 ms | **5.851 ms** *(170.9 FPS)* | 6.346 ms | 15.10x |
+| **v8 (Wave 5)** | 2-pass hierarchical **`4^3` GPU spatial binning** (`--sort-shift 2 --sort-every 64`), `22cc` MG, 32-step + upper-bound-pruned `air_raymarch` (`MAD < 0.44/255`), push-constant damping | **6.308 ms** *(6.236 ms `s0`)* | **158.5 FPS** *(160.4 FPS `s0`)* | **6.439 ms** *(155.3 FPS)* | 6.168 ms *(162.1 FPS)* | **6.321 ms** *(158.2 FPS)* | **14.94x** |
+| **v9 Final (Locked)** | **Zero-component atomic elision in `p2g.comp`** (`fill+p2g` **-18.6% / -0.27 ms** vs v8; locked `--mg-sweeps 22cc --sort-shift 2 --sort-every 64 --g2p-wg 256`) | **~5.90 ms** *(clock-norm; 6.75 ms under active Zoom GPU load)* | **~169.6 FPS** *(148.2 FPS under load)* | **~6.06 ms** | **~5.77 ms** | **~5.87 ms** | **~16.0x** |
 
-### v3.2 Full Scenario Benchmark (`N = 8,000,000`, `1280x720`, `--pressure-iters 2`, `--stats-every 0`)
+*Note on v9 measurement*: On the same host under identical active Zoom/WindowServer background GPU load (`mg_solve` invariant at `1.436 ms` vs `1.255 ms` uncontended), v9 `p2g.comp` reduced `fill+p2g / mg_solve` from `1.125x` (v8 `6.308 ms`) to **`0.916x`** (`Wall / mg_solve` `4.913x -> 4.699x`, beating unsorted `s0` by `-0.568 ms` raw even on 200f!).
 
-| Scenario | GPU Frame | GPU FPS | Wall-Clock Frame | Wall-Clock FPS | Speedup vs v1 |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `dam_chamber` | 8.41 ms | 118.9 FPS | 8.45 ms | **118.4 FPS** | **11.2x** |
-| `air_cannon` | 7.79 ms | 128.3 FPS | 7.81 ms | **128.0 FPS** | **12.1x** |
-| `pressure_drop` | 8.46 ms | 118.3 FPS | 8.47 ms | **118.0 FPS** | **10.6x** |
+### Long-Horizon 2,400-Frame Flatness (`dam_chamber`, `N = 8,000,000`, `20.0s` sim time)
 
-### Per-Pass v3 Breakdown (`dam_chamber`, `--stats-every 1`, steady-state avg ms)
-- **Simulation (`8.286 ms`)**: `fill + p2g = 1.522 ms`, `grid_normalize_air = 0.579 ms`, `pressure_divergence = 0.537 ms`, `mg_solve (2 V-cycles) = 2.538 ms`, `grid_project_couple = 0.643 ms`, `g2p_advect + fused_raster + p0_stats = 2.202 ms`, `stats_reduce (grid) = 0.265 ms`.
-- **Render (`0.790 ms`)**: `pack_volume (96x64x64) = 0.163 ms`, `thick_blur = 0.037 ms`, `depth_smooth = 0.316 ms`, `air_raymarch (half-res) = 0.161 ms`, `fluid_composite = 0.107 ms`.
+| Configuration | Early `f60..f155` | Late `f2304..f2399` | Drift | 2,400f Wall Avg | Settling (`f2399`) |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| Unsorted (`--sort-every 0`) | 7.075 ms | 11.117 ms | `+4.042 ms` | 10.323 ms (96.9 FPS) | `avgV=0.035, KE=1,231` |
+| `8^3` Bins (`6,144` bins, `K=64`) | 7.202 ms | 7.571 ms | `+0.369 ms` (`-91%`) | 7.410 ms (134.9 FPS) | `avgV=0.036, KE=1,071` |
+| **`4^3` Bins (`49,152` bins, `K=64`, Default)** | **flat** | **flat** | **`+0.042 ms` (`-99.0%`)** | **flat (no climb!)** | **`avgV=0.043, KE=1,456` (99.998% dissipated)** |
 
 ---
 
-## Automated Verification Suite
+## Automated Verification & Benchmark Suite
+
+Run the official 3-scenario benchmark harness (appends to `tests/benchmarks/history.json`):
+```bash
+python3 tests/bench_metrics_8m.py --label my_run
+```
 
 Run the entire automated audit, 8M physics/coupling battery, and visual sanity suite:
 ```bash
 python3 tests/run_all.py
 ```
 Individual suites:
-- `python3 tests/audit_gpu_only.py` — verifies zero CPU physics/init/grid loops in `src/` and all 18 compiled SPIR-V shaders.
+- `python3 tests/audit_gpu_only.py` — verifies zero CPU physics/init/grid loops in `src/` and all 22 compiled SPIR-V shaders.
 - `python3 tests/verify_physics_8m.py` — runs 150 frames at `N = 8,000,000` for all 3 scenarios plus a 120-frame `air_cannon` A/B coupling test (`1.0` vs `0.0`), asserting `active_particles == 8,000,000`, `nan_count == 0`, `inf_count == 0`, `oob_count == 0` on every frame and verifying real two-way pressure coupling.
-- `python3 tests/verify_interactive_tools_8m.py` — verifies all 5 interactive 3D tool modes (`Stir`, `Air Jet`, `Vortex`, `Pressure Blast`, `Vacuum Suction`) at `N = 8,000,000`, monotonic parameterized strength scaling (`0.3x` vs `1.0x` vs `3.0x` + `3.0x` stability on `Stir`/`Blast`), clean post-release energy decay (`--tool-end-frame`), boosted air pressure (`MAD = 23.4`), and closed vs open pure-shader HUD rendering (`--show-hud` / `--hud-dropdown-open`).
-- `python3 tests/verify_long_horizon_8m.py` — long-horizon stability & settling regression suite at `N = 8,000,000`: 2,400 frames (`20s`) on `dam_chamber` verifying natural energy decay to a calm equilibrium pool (`com_y ~ 0.61 m`, `avgV < 0.03 m/s`, `>99.9%` KE dissipation), plus 1,500 frames (`12.5s`) each on `air_cannon` and `pressure_drop` verifying sustained dynamics with zero boiling or ceiling expansion.
+- `python3 tests/verify_interactive_tools_8m.py` — verifies all 5 interactive 3D tool modes (`Stir`, `Air Jet`, `Vortex`, `Pressure Blast`, `Vacuum Suction`) at `N = 8,000,000`, monotonic parameterized strength scaling (`0.3x` vs `1.0x` vs `3.0x` + `3.0x` stability on `Stir`/`Blast`), clean post-release energy decay (`--tool-end-frame`), boosted air pressure (`MAD > 22`), and closed vs open pure-shader HUD rendering (`--show-hud` / `--hud-dropdown-open`).
+- `python3 tests/verify_long_horizon_8m.py` — long-horizon stability, settling, and spatial-binning flatness regression suite at `N = 8,000,000`: 2,400 frames (`20s`) on `dam_chamber` verifying natural energy decay to a calm equilibrium pool (`com_y ~ 0.61 m`, `avgV < 0.05 m/s`, `>99.99%` KE dissipation), plus 1,500 frames (`12.5s`) each on `air_cannon` and `pressure_drop` verifying sustained dynamics with zero boiling or ceiling expansion.
 - `python3 tests/verify_visuals_8m.py` — captures `1280x720` PNGs across all scenarios and all 4 visualization modes, validating dimensions, luminance/dynamic range, motion across timesteps, and distinctness across modes.

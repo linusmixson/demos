@@ -97,14 +97,21 @@ public:
     void transition_image(VkCommandBuffer cmd, VkImageResource& img,
                           VkImageLayout new_layout, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT) const;
 
+    struct ImageTransition {
+        VkImageResource* img;
+        VkImageLayout new_layout;
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    };
+    void transition_images(VkCommandBuffer cmd, const ImageTransition* items, uint32_t count) const;
+
     void compute_barrier(VkCommandBuffer cmd) const;
 
     VkCommandBuffer begin_single_time_cmd() const;
     void end_single_time_cmd(VkCommandBuffer cmd) const;
 
-    void reset_query_pool(VkCommandBuffer cmd, uint32_t frame_slot) const;
+    void reset_query_pool(VkCommandBuffer cmd, uint32_t frame_slot, bool detailed = true) const;
     void write_timestamp(VkCommandBuffer cmd, uint32_t frame_slot, GpuTimestampSlot slot) const;
-    GpuPassTimingsMs read_timings_ms(uint32_t frame_slot) const;
+    GpuPassTimingsMs read_timings_ms(uint32_t frame_slot, bool detailed = true) const;
 
     VkInstance instance() const { return instance_; }
     VkPhysicalDevice physical_device() const { return physical_device_; }

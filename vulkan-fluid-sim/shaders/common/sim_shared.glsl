@@ -47,6 +47,13 @@ const uint WG_GRID_Y = 8u;
 const uint WG_GRID_Z = 4u;
 const uint WG_IMAGE_X = 16u;
 const uint WG_IMAGE_Y = 16u;
+const uint WG_AIR_RAY_X = 16u;
+const uint WG_AIR_RAY_Y = 16u;
+
+// v8 Periodic GPU Spatial Binning (2-pass hierarchical scan; S=1 -> 2^3 393,216 bins, S=2 -> 4^3 49,152 bins)
+const uint SORT_BLOCK_SIZE = 1024u;
+const uint SORT_MAX_BINS   = 393216u;
+const uint SORT_MAX_BLOCKS = 384u;
 
 // Scenario IDs
 const uint SCENARIO_DAM_CHAMBER   = 0u;
@@ -188,6 +195,57 @@ bool isBoundaryCell(ivec3 c) {
 }
 
 // =============================================================================
+// v5 16-Byte Particle Position + Foam Packing (uvec2: 20+19+19 XYZ + 6-bit foam)
+// Precision over 6x4x4 m: 5.72 / 7.63 / 7.63 um; temporal stochastic foam round
+// =============================================================================
+const uvec3 POS_MASK    = uvec3(0xFFFFFu, 0x7FFFFu, 0x7FFFFu);
+const vec3  POS_MAXF    = vec3(1048575.0, 524287.0, 524287.0);
+const vec3  POS_INV_EXT = 1.0 / (DOMAIN_MAX - DOMAIN_MIN);
+const vec3  POS_STEP    = (DOMAIN_MAX - DOMAIN_MIN) / POS_MAXF;
+
+uint mix32(uint x) {
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    return x ^ (x >> 16u);
+}
+
+uvec2 packPosFoam(vec3 p, float foam, uint pid, uint step_idx) {
+    vec3 t = clamp((p - DOMAIN_MIN) * POS_INV_EXT, 0.0, 1.0);
+    uvec3 q = uvec3(roundEven(t * POS_MAXF));
+    float fs = clamp(foam, 0.0, 1.0) * 63.0;
+    float rnd = float(mix32(pid ^ mix32(step_idx)) >> 8u) * (1.0 / 16777216.0);
+    uint fq = min(63u, uint(floor(fs)) + uint(rnd < fract(fs)));
+    return uvec2(q.x | ((q.y & 0xFFFu) << 20u),
+                 (q.y >> 12u) | (q.z << 7u) | ((fq & 63u) << 26u));
+}
+
+// Packs position + foam and returns exact committed decoded pos/foam without shift/mask round-trip
+uvec2 packPosFoamQ(vec3 p, float foam, uint pid, uint step_idx, out vec3 out_pos, out float out_foam) {
+    vec3 t = clamp((p - DOMAIN_MIN) * POS_INV_EXT, 0.0, 1.0);
+    uvec3 q = uvec3(roundEven(t * POS_MAXF));
+    float fs = clamp(foam, 0.0, 1.0) * 63.0;
+    float rnd = float(mix32(pid ^ mix32(step_idx)) >> 8u) * (1.0 / 16777216.0);
+    uint fq = min(63u, uint(floor(fs)) + uint(rnd < fract(fs)));
+    out_pos = DOMAIN_MIN + vec3(q) * POS_STEP;
+    out_foam = float(fq) * (1.0 / 63.0);
+    return uvec2(q.x | ((q.y & 0xFFFu) << 20u),
+                 (q.y >> 12u) | (q.z << 7u) | ((fq & 63u) << 26u));
+}
+
+vec3 unpackPos(uvec2 a) {
+    uvec3 q = uvec3(a.x & POS_MASK.x,
+                    (a.x >> 20u) | ((a.y & 127u) << 12u),
+                    (a.y >> 7u) & POS_MASK.z);
+    return DOMAIN_MIN + vec3(q) * POS_STEP;
+}
+
+float unpackFoam(uvec2 a) {
+    return float(a.y >> 26u) * (1.0 / 63.0);
+}
+
+// =============================================================================
 // 32-bit Compute Rasterizer Visibility Packing (100% shared across sim & render)
 // Layout: [31:16] depth_u16 (0..65534, 65535=empty)
 //         [15:10] speed_u6  (0..63  -> [0, 12] m/s)
@@ -200,13 +258,17 @@ const float RASTER_PRESS_MIN   = -8.0;
 const float RASTER_PRESS_SPAN  = 31.0;
 const float RASTER_THICK_SCALE = 1024.0;
 
+uint packRasterAttr16(float speed, float foam, float local_p) {
+    uint s6 = uint(round(clamp(speed * (1.0 / RASTER_SPEED_MAX), 0.0, 1.0) * 63.0));
+    uint f5 = uint(round(clamp(foam, 0.0, 1.0) * 31.0));
+    uint p5 = uint(round(clamp((local_p - RASTER_PRESS_MIN) * (1.0 / RASTER_PRESS_SPAN), 0.0, 1.0) * 31.0));
+    return (s6 << 10u) | (f5 << 5u) | p5;
+}
+
 uint packRasterVis(float linear_depth, float speed, float foam, float local_p, vec4 depth_bounds) {
     float dn = clamp((linear_depth - depth_bounds.x) * depth_bounds.z, 0.0, 1.0);
     uint d16 = uint(round(dn * 65534.0));
-    uint s6  = uint(round(clamp(speed / RASTER_SPEED_MAX, 0.0, 1.0) * 63.0));
-    uint f5  = uint(round(clamp(foam, 0.0, 1.0) * 31.0));
-    uint p5  = uint(round(clamp((local_p - RASTER_PRESS_MIN) / RASTER_PRESS_SPAN, 0.0, 1.0) * 31.0));
-    return (d16 << 16u) | (s6 << 10u) | (f5 << 5u) | p5;
+    return (d16 << 16u) | packRasterAttr16(speed, foam, local_p);
 }
 
 vec4 unpackRasterVis(uint packed, vec4 depth_bounds) {
@@ -293,10 +355,10 @@ layout(std140, set = 0, binding = 0) uniform SimUBO {
     uvec4 tool_params;        // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
 } sim;
 
-// Particle SoA buffers:
-// pos_aux (FP32, 128 MB): xyz = world pos, w = foam [0..1]
-// vel_aux (FP16,  64 MB): xyz = velocity,  w = local pressure (delta_p kPa)
-layout(std430, set = 0, binding = 1)  buffer PosAuxBuf          { vec4    pos_aux[]; };
+// Particle SoA buffers (v5: 16 bytes/particle total = 128 MB for 8M particles!):
+// pos_aux (uvec2,   64 MB): packed 20+19+19 world pos + 6-bit foam via packPosFoam/unpackPos/unpackFoam
+// vel_aux (f16vec4, 64 MB): xyz = velocity, w = local pressure (delta_p kPa)
+layout(std430, set = 0, binding = 1)  buffer PosAuxBuf          { uvec2   pos_aux[]; };
 layout(std430, set = 0, binding = 2)  buffer VelAuxBuf          { f16vec4 vel_aux[]; };
 // P2G fixed-point accumulator: 4 ints per cell [mass, px, py, pz]
 layout(std430, set = 0, binding = 3)  buffer P2GAccumBuf        { int     p2g_accum[]; };
@@ -319,12 +381,21 @@ layout(std430, set = 0, binding = 12) buffer MgPCoarseBuf       { float   mg_p_c
 layout(std430, set = 0, binding = 13) buffer MgRhsCoarseBuf     { f16vec2 mg_rhs_coarse[]; };
 #endif
 
+// v8 Periodic GPU Spatial Binning Set 1 bindings (2-pass hierarchical scan, no sort_cursors)
+#ifdef USE_SORT_SET1
+layout(std430, set = 1, binding = 0) buffer SortCountsBuf           { uint  sort_counts[];     };
+layout(std430, set = 1, binding = 1) buffer SortBlockBaseBuf        { uint  sort_block_base[]; };
+layout(std430, set = 1, binding = 3) readonly  buffer SortVelInBuf  { uvec2 sort_vel_in[];     };
+layout(std430, set = 1, binding = 4) writeonly buffer SortPosOutBuf { uvec2 sort_pos_out[];    };
+layout(std430, set = 1, binding = 5) writeonly buffer SortVelOutBuf { uvec2 sort_vel_out[];    };
+#endif
+
 #ifdef USE_SIM_PUSH
 layout(push_constant) uniform SimPush {
-    int   pass_param; // mg_smooth: level(0..3); mg_restrict: coarse_level(1..3); mg_prolong: fine_level(0..2); stats: 0/1
+    int   pass_param; // mg_smooth: level(0..3); mg_restrict/prolong: level; stats: 0/1; sort_scan_top: num_blocks
     int   iter_idx;   // mg_smooth: num_sweeps in LDS
-    float sor_omega;  // mg_smooth: RB-SOR relaxation omega
-    float param_f;    // auxiliary float
+    float sor_omega;  // mg_smooth: RB-SOR omega; g2p_advect: precomputed vel_damp = exp(-0.15*dt)
+    float param_f;    // g2p_advect: precomputed foam_damp = exp(-1.5*dt)
 } pc;
 #endif
 

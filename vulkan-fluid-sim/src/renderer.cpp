@@ -438,7 +438,13 @@ void Renderer::create_pipelines() {
         ci.renderPass = rp_composite_;
         ci.subpass = 0;
 
-        vk_check(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe_composite_), "pipe_composite");
+        for (uint32_t viz = 0; viz < 4; ++viz) {
+            VkSpecializationMapEntry map_e{0, 0, sizeof(uint32_t)};
+            VkSpecializationInfo spec{1, &map_e, sizeof(uint32_t), &viz};
+            stages[1].pSpecializationInfo = &spec;
+            vk_check(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe_composite_[viz]),
+                     "pipe_composite");
+        }
         vkDestroyShaderModule(dev, fm, nullptr);
         vkDestroyShaderModule(dev, vm, nullptr);
     }
@@ -450,7 +456,9 @@ void Renderer::destroy_pipelines() {
     auto kill_p = [&](VkPipeline& p) {
         if (p != VK_NULL_HANDLE) { vkDestroyPipeline(dev, p, nullptr); p = VK_NULL_HANDLE; }
     };
-    kill_p(pipe_composite_);
+    for (uint32_t i = 0; i < 4; ++i) {
+        kill_p(pipe_composite_[i]);
+    }
     kill_p(pipe_air_ray_);
     kill_p(pipe_smooth_);
     kill_p(pipe_thick_blur_);
@@ -694,7 +702,9 @@ bool Renderer::acquire_next_image(VkSemaphore image_available, uint32_t& out_ima
 }
 
 void Renderer::upload_ubo(uint32_t frame_slot, const sim_abi::RenderUBO& ubo) {
-    std::memcpy(render_ubo_[frame_slot % 2u].mapped, &ubo, sizeof(sim_abi::RenderUBO));
+    const uint32_t s = frame_slot % 2u;
+    std::memcpy(render_ubo_[s].mapped, &ubo, sizeof(sim_abi::RenderUBO));
+    last_viz_mode_[s] = std::min(static_cast<uint32_t>(ubo.viewport_viz[2] + 0.5f), 3u);
 }
 
 void Renderer::record_prepare_raster(VkCommandBuffer cmd) {
@@ -720,79 +730,146 @@ void Renderer::record_render(VkCommandBuffer cmd,
                              uint32_t num_particles,
                              uint32_t swapchain_image_index,
                              bool already_rasterized,
-                             bool capture_screenshot) {
+                             bool capture_screenshot,
+                             bool detailed_timestamps) {
     const uint32_t s = frame_slot % 2u;
-
-    ctx_->write_timestamp(cmd, frame_slot, TS_RENDER_START);
-
-    // -------------------------------------------------------------------------
-    // Pass 1: pack_volume.comp (96x64x64 downsampled 3D volumes, 8x fewer voxels!)
-    // -------------------------------------------------------------------------
-    ctx_->transition_image(cmd, air_vol_, VK_IMAGE_LAYOUT_GENERAL);
-    ctx_->transition_image(cmd, aux_vol_, VK_IMAGE_LAYOUT_GENERAL);
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_pack_);
-    VkDescriptorSet pack_sets[2] = {sim_set, ds_pack_};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_pack_, 0, 2, pack_sets, 0, nullptr);
-    vkCmdDispatch(cmd,
-                  sim_abi::VOL_X / sim_abi::WG_GRID_X,
-                  sim_abi::VOL_Y / sim_abi::WG_GRID_Y,
-                  sim_abi::VOL_Z / sim_abi::WG_GRID_Z);
-
-    ctx_->transition_image(cmd, air_vol_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    ctx_->transition_image(cmd, aux_vol_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    ctx_->write_timestamp(cmd, frame_slot, TS_PACK_VOLUME_END);
-
-    // -------------------------------------------------------------------------
-    // Pass 2: Standalone particle_raster.comp (SKIPPED when fused into g2p_advect!)
-    // -------------------------------------------------------------------------
-    if (!already_rasterized) {
-        vkCmdFillBuffer(cmd, raster_vis_.buffer, 0, raster_vis_.size, 0xFFFFFFFFu);
-        vkCmdFillBuffer(cmd, raster_thick_.buffer, 0, raster_thick_.size, 0u);
-
-        VkMemoryBarrier fill_bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
-                                 VK_ACCESS_TRANSFER_WRITE_BIT,
-                                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 1, &fill_bar, 0, nullptr, 0, nullptr);
-
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_raster_);
-        VkDescriptorSet sets[2] = {sim_set, ds_raster_[s]};
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_raster_, 0, 2, sets, 0, nullptr);
-        const uint32_t px = (num_particles + sim_abi::WG_PARTICLE_X - 1) / sim_abi::WG_PARTICLE_X;
-        vkCmdDispatch(cmd, px, 1, 1);
-
-        ctx_->compute_barrier(cmd);
-    }
-    ctx_->write_timestamp(cmd, frame_slot, TS_PARTICLE_SPLAT_END);
-
-    // -------------------------------------------------------------------------
-    // Pass 3: thick_blur.comp (single-pass LDS H+V Gaussian blur -> fluid_thick)
-    // -------------------------------------------------------------------------
+    const uint32_t viz_mode = last_viz_mode_[s];
+    const bool run_air_ray = (viz_mode != sim_abi::VIZ_FLUID_ONLY);
     const uint32_t hw = std::max(1u, width_ / 2);
     const uint32_t hh = std::max(1u, height_ / 2);
     const uint32_t tx = (hw + sim_abi::WG_IMAGE_X - 1) / sim_abi::WG_IMAGE_X;
     const uint32_t ty = (hh + sim_abi::WG_IMAGE_Y - 1) / sim_abi::WG_IMAGE_Y;
-    {
-        ctx_->transition_image(cmd, fluid_thick_, VK_IMAGE_LAYOUT_GENERAL);
+    const uint32_t ax = (hw + sim_abi::WG_AIR_RAY_X - 1) / sim_abi::WG_AIR_RAY_X;
+    const uint32_t ay = (hh + sim_abi::WG_AIR_RAY_Y - 1) / sim_abi::WG_AIR_RAY_Y;
+    const uint32_t dx = (width_ + sim_abi::WG_IMAGE_X - 1) / sim_abi::WG_IMAGE_X;
+    const uint32_t dy = (height_ + sim_abi::WG_IMAGE_Y - 1) / sim_abi::WG_IMAGE_Y;
+
+    if (detailed_timestamps) ctx_->write_timestamp(cmd, frame_slot, TS_RENDER_START);
+
+    if (!detailed_timestamps && already_rasterized) {
+        // Wave v4 fast path: batch all 4 independent GENERAL transitions into 1 barrier and
+        // dispatch pack_volume + thick_blur + depth_smooth H back-to-back with zero bubbles!
+        VkContext::ImageTransition pre_gen[4] = {
+            {&air_vol_,     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&aux_vol_,     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&fluid_thick_, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&fluid_tmp_,   VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT},
+        };
+        ctx_->transition_images(cmd, pre_gen, 4);
+
+        // Pass 1: pack_volume (96x64x64)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_pack_);
+        VkDescriptorSet pack_sets[2] = {sim_set, ds_pack_};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_pack_, 0, 2, pack_sets, 0, nullptr);
+        vkCmdDispatch(cmd,
+                      sim_abi::VOL_X / sim_abi::WG_GRID_X,
+                      sim_abi::VOL_Y / sim_abi::WG_GRID_Y,
+                      sim_abi::VOL_Z / sim_abi::WG_GRID_Z);
+
+        // Pass 3: thick_blur (independent: reads raster_thick -> writes fluid_thick)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_thick_blur_);
-        VkDescriptorSet sets[2] = {sim_set, ds_thick_blur_[s]};
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_thick_blur_, 0, 2, sets, 0, nullptr);
+        VkDescriptorSet tb_sets[2] = {sim_set, ds_thick_blur_[s]};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_thick_blur_, 0, 2, tb_sets, 0, nullptr);
         vkCmdDispatch(cmd, tx, ty, 1);
 
-        ctx_->transition_image(cmd, fluid_thick_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    }
-    ctx_->write_timestamp(cmd, frame_slot, TS_PARTICLE_THICK_END);
+        // Pass 4a: depth_smooth H (independent: reads raster_vis -> writes fluid_tmp)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_smooth_);
+        VkDescriptorSet sets_h[2] = {sim_set, ds_smooth_h_[s]};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_smooth_, 0, 2, sets_h, 0, nullptr);
+        sim_abi::SmoothPushConstants pc_h{1, 0, 6, 0};
+        vkCmdPushConstants(cmd, pl_smooth_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc_h), &pc_h);
+        vkCmdDispatch(cmd, dx, dy, 1);
 
-    // -------------------------------------------------------------------------
-    // Pass 4: depth_smooth.comp (LDS tiled bilateral filter H then V)
-    // -------------------------------------------------------------------------
-    {
-        const uint32_t dx = (width_ + sim_abi::WG_IMAGE_X - 1) / sim_abi::WG_IMAGE_X;
-        const uint32_t dy = (height_ + sim_abi::WG_IMAGE_Y - 1) / sim_abi::WG_IMAGE_Y;
+        // Single batched barrier: air_vol/aux_vol/fluid_thick/fluid_tmp -> READ_ONLY, fluid_smooth -> GENERAL
+        VkContext::ImageTransition mid[5] = {
+            {&air_vol_,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&aux_vol_,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&fluid_thick_,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&fluid_tmp_,    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&fluid_smooth_, VK_IMAGE_LAYOUT_GENERAL,                  VK_IMAGE_ASPECT_COLOR_BIT},
+        };
+        ctx_->transition_images(cmd, mid, 5);
+
+        // Pass 4b: depth_smooth V (reads fluid_tmp -> writes fluid_smooth)
+        VkDescriptorSet sets_v[2] = {sim_set, ds_smooth_v_[s]};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_smooth_, 0, 2, sets_v, 0, nullptr);
+        sim_abi::SmoothPushConstants pc_v{0, 1, 6, 1};
+        vkCmdPushConstants(cmd, pl_smooth_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc_v), &pc_v);
+        vkCmdDispatch(cmd, dx, dy, 1);
+
+        // Pass 5: air_raymarch (skipped when viz_mode == VIZ_FLUID_ONLY!)
+        if (run_air_ray) {
+            VkContext::ImageTransition pre_ray[2] = {
+                {&fluid_smooth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+                {&air_ray_,      VK_IMAGE_LAYOUT_GENERAL,                  VK_IMAGE_ASPECT_COLOR_BIT},
+            };
+            ctx_->transition_images(cmd, pre_ray, 2);
+
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_air_ray_);
+            VkDescriptorSet ray_sets[2] = {sim_set, ds_air_ray_[s]};
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_air_ray_, 0, 2, ray_sets, 0, nullptr);
+            vkCmdDispatch(cmd, ax, ay, 1);
+
+            ctx_->transition_image(cmd, air_ray_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        } else {
+            VkContext::ImageTransition post_sm[2] = {
+                {&fluid_smooth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+                {&air_ray_,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            };
+            ctx_->transition_images(cmd, post_sm, 2);
+        }
+    } else {
+        // Detailed-timestamp or paused/standalone-raster path
+        VkContext::ImageTransition pack_in[2] = {
+            {&air_vol_, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&aux_vol_, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT},
+        };
+        ctx_->transition_images(cmd, pack_in, 2);
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_pack_);
+        VkDescriptorSet pack_sets[2] = {sim_set, ds_pack_};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_pack_, 0, 2, pack_sets, 0, nullptr);
+        vkCmdDispatch(cmd,
+                      sim_abi::VOL_X / sim_abi::WG_GRID_X,
+                      sim_abi::VOL_Y / sim_abi::WG_GRID_Y,
+                      sim_abi::VOL_Z / sim_abi::WG_GRID_Z);
+
+        VkContext::ImageTransition pack_out[2] = {
+            {&air_vol_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&aux_vol_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+        };
+        ctx_->transition_images(cmd, pack_out, 2);
+        if (detailed_timestamps) ctx_->write_timestamp(cmd, frame_slot, TS_PACK_VOLUME_END);
+
+        if (!already_rasterized) {
+            vkCmdFillBuffer(cmd, raster_vis_.buffer, 0, raster_vis_.size, 0xFFFFFFFFu);
+            vkCmdFillBuffer(cmd, raster_thick_.buffer, 0, raster_thick_.size, 0u);
+
+            VkMemoryBarrier fill_bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                                     VK_ACCESS_TRANSFER_WRITE_BIT,
+                                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 1, &fill_bar, 0, nullptr, 0, nullptr);
+
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_raster_);
+            VkDescriptorSet sets[2] = {sim_set, ds_raster_[s]};
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_raster_, 0, 2, sets, 0, nullptr);
+            const uint32_t px = (num_particles + sim_abi::WG_PARTICLE_X - 1) / sim_abi::WG_PARTICLE_X;
+            vkCmdDispatch(cmd, px, 1, 1);
+
+            ctx_->compute_barrier(cmd);
+        }
+        if (detailed_timestamps) ctx_->write_timestamp(cmd, frame_slot, TS_PARTICLE_SPLAT_END);
+
+        ctx_->transition_image(cmd, fluid_thick_, VK_IMAGE_LAYOUT_GENERAL);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_thick_blur_);
+        VkDescriptorSet tb_sets[2] = {sim_set, ds_thick_blur_[s]};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_thick_blur_, 0, 2, tb_sets, 0, nullptr);
+        vkCmdDispatch(cmd, tx, ty, 1);
+        ctx_->transition_image(cmd, fluid_thick_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (detailed_timestamps) ctx_->write_timestamp(cmd, frame_slot, TS_PARTICLE_THICK_END);
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_smooth_);
-
         ctx_->transition_image(cmd, fluid_tmp_, VK_IMAGE_LAYOUT_GENERAL);
         VkDescriptorSet sets_h[2] = {sim_set, ds_smooth_h_[s]};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_smooth_, 0, 2, sets_h, 0, nullptr);
@@ -800,8 +877,11 @@ void Renderer::record_render(VkCommandBuffer cmd,
         vkCmdPushConstants(cmd, pl_smooth_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc_h), &pc_h);
         vkCmdDispatch(cmd, dx, dy, 1);
 
-        ctx_->transition_image(cmd, fluid_tmp_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        ctx_->transition_image(cmd, fluid_smooth_, VK_IMAGE_LAYOUT_GENERAL);
+        VkContext::ImageTransition sm_mid[2] = {
+            {&fluid_tmp_,    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            {&fluid_smooth_, VK_IMAGE_LAYOUT_GENERAL,                  VK_IMAGE_ASPECT_COLOR_BIT},
+        };
+        ctx_->transition_images(cmd, sm_mid, 2);
 
         VkDescriptorSet sets_v[2] = {sim_set, ds_smooth_v_[s]};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_smooth_, 0, 2, sets_v, 0, nullptr);
@@ -809,22 +889,29 @@ void Renderer::record_render(VkCommandBuffer cmd,
         vkCmdPushConstants(cmd, pl_smooth_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc_v), &pc_v);
         vkCmdDispatch(cmd, dx, dy, 1);
 
-        ctx_->transition_image(cmd, fluid_smooth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    }
-    ctx_->write_timestamp(cmd, frame_slot, TS_DEPTH_SMOOTH_END);
+        if (run_air_ray) {
+            VkContext::ImageTransition pre_ray[2] = {
+                {&fluid_smooth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+                {&air_ray_,      VK_IMAGE_LAYOUT_GENERAL,                  VK_IMAGE_ASPECT_COLOR_BIT},
+            };
+            ctx_->transition_images(cmd, pre_ray, 2);
+            if (detailed_timestamps) ctx_->write_timestamp(cmd, frame_slot, TS_DEPTH_SMOOTH_END);
 
-    // -------------------------------------------------------------------------
-    // Pass 5: air_raymarch.comp (half-res W/2 x H/2 volumetric 3D air raymarch!)
-    // -------------------------------------------------------------------------
-    {
-        ctx_->transition_image(cmd, air_ray_, VK_IMAGE_LAYOUT_GENERAL);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_air_ray_);
-        VkDescriptorSet sets[2] = {sim_set, ds_air_ray_[s]};
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_air_ray_, 0, 2, sets, 0, nullptr);
-        vkCmdDispatch(cmd, tx, ty, 1);
-        ctx_->transition_image(cmd, air_ray_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_air_ray_);
+            VkDescriptorSet ray_sets[2] = {sim_set, ds_air_ray_[s]};
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_air_ray_, 0, 2, ray_sets, 0, nullptr);
+            vkCmdDispatch(cmd, ax, ay, 1);
+            ctx_->transition_image(cmd, air_ray_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        } else {
+            VkContext::ImageTransition post_sm[2] = {
+                {&fluid_smooth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+                {&air_ray_,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT},
+            };
+            ctx_->transition_images(cmd, post_sm, 2);
+            if (detailed_timestamps) ctx_->write_timestamp(cmd, frame_slot, TS_DEPTH_SMOOTH_END);
+        }
+        if (detailed_timestamps) ctx_->write_timestamp(cmd, frame_slot, TS_AIR_RAYMARCH_END);
     }
-    ctx_->write_timestamp(cmd, frame_slot, TS_AIR_RAYMARCH_END);
 
     // -------------------------------------------------------------------------
     // Pass 6: fluid_composite (fullscreen triangle: water + bilinear air_ray + sharp viz 2 slice)
@@ -843,7 +930,7 @@ void Renderer::record_render(VkCommandBuffer cmd,
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &sc);
 
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_composite_);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_composite_[viz_mode]);
         VkDescriptorSet sets[2] = {sim_set, ds_composite_[s]};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl_composite_, 0, 2, sets, 0, nullptr);
         vkCmdDraw(cmd, 3, 1, 0, 0);

@@ -267,6 +267,12 @@ def main() -> int:
     parser.add_argument("--particles", type=int, default=TARGET_PARTICLES)
     parser.add_argument("--frames", type=int, default=150)
     parser.add_argument("--ab-frames", type=int, default=120)
+    parser.add_argument("--mg-mode", type=str, default=None)
+    parser.add_argument("--mg-sweeps", type=str, default=None)
+    parser.add_argument("--sort-every", type=int, default=None)
+    parser.add_argument("--sort-shift", type=int, default=None)
+    parser.add_argument("--sort-init", action="store_true")
+    parser.add_argument("--g2p-wg", type=int, default=None)
     parser.add_argument(
         "--out-dir",
         type=pathlib.Path,
@@ -285,6 +291,21 @@ def main() -> int:
         "scenarios": {},
     }
 
+    mg_extra: list[str] = []
+    if args.mg_mode:
+        mg_extra.extend(["--mg-mode", args.mg_mode])
+    if args.mg_sweeps:
+        mg_extra.extend(["--mg-sweeps", args.mg_sweeps])
+    if args.sort_every is not None:
+        mg_extra.extend(["--sort-every", str(args.sort_every)])
+    if args.sort_shift is not None:
+        mg_extra.extend(["--sort-shift", str(args.sort_shift)])
+    if args.sort_init:
+        mg_extra.append("--sort-init")
+    if args.g2p_wg is not None:
+        mg_extra.extend(["--g2p-wg", str(args.g2p_wg)])
+    mg_extra = mg_extra or None
+
     # 1. dam_chamber
     dam_data = run_sim(
         args.bin,
@@ -296,6 +317,7 @@ def main() -> int:
         viz=0,
         air_coupling=1.0,
         screenshot_every=30,
+        extra_args=mg_extra,
     )
     dam_frames = extract_frames(dam_data)
     errs, dam_m = validate_basic_stability("dam_chamber", dam_frames, args.particles, args.frames)
@@ -337,6 +359,7 @@ def main() -> int:
         viz=0,
         air_coupling=1.0,
         screenshot_every=30,
+        extra_args=mg_extra,
     )
     cannon_on_frames = extract_frames(cannon_on_data)
     errs, can_on_m = validate_basic_stability(
@@ -358,6 +381,7 @@ def main() -> int:
         viz=0,
         air_coupling=0.0,
         screenshot_every=0,
+        extra_args=mg_extra,
     )
     cannon_off_frames = extract_frames(cannon_off_data)
     errs, can_off_m = validate_basic_stability(
@@ -426,6 +450,7 @@ def main() -> int:
         viz=0,
         air_coupling=1.0,
         screenshot_every=30,
+        extra_args=mg_extra,
     )
     drop_frames = extract_frames(drop_data)
     errs, drop_m = validate_basic_stability(
