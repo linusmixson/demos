@@ -51,6 +51,8 @@ set(SIM_SHADERS
     sim/sort_scan_top.comp
     sim/sort_scatter.comp
     sim/resample_particles.comp
+    sim/portal_emit.comp
+    sim/portal_compact.comp
 )
 
 set(RENDER_SHADERS

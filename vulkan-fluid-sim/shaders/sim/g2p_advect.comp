@@ -48,6 +48,12 @@ void main() {
     float foam     = 0.0;
     float p_loc    = 0.0;
 
+    // Uniform fast check: zero overhead when Blue Portal Pump is inactive!
+    bool pump_active = (sim.tool_params.y != 0u)
+                    && (effectiveToolMode(sim.tool_params.x, sim.tool_params.z) == TOOL_PUMP)
+                    && (sim.num_particles > PUMP_MIN_PARTICLES);
+    bool devoured = false;
+
     // =========================================================================
     // STAGE A: FP16 Fluid-Masked G2P + Full-Gravity FLIP/PIC + RK2 Advection
     // =========================================================================
@@ -166,15 +172,28 @@ void main() {
         pos_next = clamp(pos_next, DOMAIN_MIN + vec3(WALL_PAD), DOMAIN_MAX - vec3(WALL_PAD));
         p_loc    = clamp(p_loc, -MAX_PRESSURE, MAX_PRESSURE);
 
-        // Pack ONCE via shared packPosFoamQ (zero redundant post-pack shift/mask decode!)
-        vec3  q_pos;
-        float q_foam;
-        pos_aux[id] = packPosFoamQ(pos_next, foam, id, sim.frame_idx, q_pos, q_foam);
-        vel_aux[id] = f16vec4(v_new, p_loc);
+        // v11 Blue Portal Pump capture: stamp devoured particles for portal_compact.comp
+        // Guard id >= 1024u guarantees N_survived >= 1024 without extra global atomics!
+        if (pump_active && id >= 1024u) {
+            vec3  d_portal = pos_next - sim.tool_pos_radius.xyz;
+            float cap_r    = max(sim.tool_pos_radius.w, 0.20) * 0.72;
+            if (dot(d_portal, d_portal) < cap_r * cap_r) {
+                pos_aux[id] = uvec2(PARTICLE_DEAD_SENTINEL);
+                devoured    = true;
+            }
+        }
 
-        // Committed quantized values -> Stage B stats & Stage C raster match paused redraws bit-for-bit!
-        pos_next = q_pos;
-        foam     = q_foam;
+        if (!devoured) {
+            // Pack ONCE via shared packPosFoamQ (zero redundant post-pack shift/mask decode!)
+            vec3  q_pos;
+            float q_foam;
+            pos_aux[id] = packPosFoamQ(pos_next, foam, id, sim.frame_idx, q_pos, q_foam);
+            vel_aux[id] = f16vec4(v_new, p_loc);
+
+            // Committed quantized values -> Stage B stats & Stage C raster match paused redraws bit-for-bit!
+            pos_next = q_pos;
+            foam     = q_foam;
+        }
     }
 
     // =========================================================================
@@ -191,7 +210,7 @@ void main() {
         int max_spd = -2147483647;
         uint cz = 0u;
 
-        if (in_range) {
+        if (in_range && !devoured) {
             bool is_nan = any(isnan(pos_next)) || any(isnan(v_new));
             bool is_inf = !is_nan && (any(isinf(pos_next)) || any(isinf(v_new)));
             bool is_oob = !is_nan && !is_inf &&
@@ -263,7 +282,7 @@ void main() {
     // STAGE C: Fused Single-Pass Compute Rasterizer (Zero DRAM re-read!)
     // Bit-identical to standalone particle_raster.comp
     // =========================================================================
-    if ((sim.flags & SIM_FLAG_FUSED_RASTER) == 0u || !in_range) return;
+    if ((sim.flags & SIM_FLAG_FUSED_RASTER) == 0u || !in_range || devoured) return;
 
     vec4 view_pos = ren.view * vec4(pos_next, 1.0);
     float view_depth = -view_pos.z;

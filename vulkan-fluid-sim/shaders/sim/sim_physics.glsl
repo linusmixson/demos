@@ -247,8 +247,8 @@ f16vec2 mgLoadRhsIR(int level, ivec3 dim, ivec3 c) {
 vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
     if (sim.tool_params.y == 0u || sim.tool_vel_strength.w <= 1e-4) return vec3(0.0);
 
-    uint  mode   = sim.tool_params.x;
-    if (mode == TOOL_AIRJET) return vec3(0.0);
+    uint  mode   = effectiveToolMode(sim.tool_params.x, sim.tool_params.z);
+    if (mode == TOOL_AIRJET || mode == TOOL_HOSE) return vec3(0.0);
 
     bool  invert = (sim.tool_params.z != 0u);
     vec3  tpos   = sim.tool_pos_radius.xyz;
@@ -310,6 +310,19 @@ vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
             vec3 pull = (-rad * 11.0 + vec3(0.0, 16.5, 0.0)) * (str * w * dt);
             return clampSpeed(pull, 2.8);
         }
+    } else if (mode == TOOL_PUMP) {
+        // Portal-Blue drain suction: smooth radial funnel + gentle vortex swirl toward portal mouth
+        float r_max = R * 2.15;
+        if (r2 >= r_max * r_max) return vec3(0.0);
+        float r      = sqrt(r2);
+        float w      = smoothstep(r_max, 0.0, r) * (0.45 + 0.55 * exp(-r2 / (0.65 * R * R)));
+        vec3  inward = (r > 1e-4) ? (-rel / r) : vec3(0.0);
+        float r_xz   = length(rel.xz);
+        vec3  swirl  = (r_xz > 1e-4) ? (vec3(-rel.z, 0.0, rel.x) / r_xz) : vec3(0.0);
+        float pull_spd = (11.5 * str) * (0.55 + 0.45 * smoothstep(r_max, 0.30 * R, r));
+        vec3  v_tgt  = clampSpeed(inward * pull_spd + swirl * (3.6 * str), 22.0);
+        float k_blend = clamp(w * mix(0.18, 0.44, str_t), 0.0, 0.48);
+        return k_blend * (v_tgt - cur_vel);
     }
     return vec3(0.0);
 }
@@ -318,7 +331,7 @@ vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
 void applyInteractiveToolAir(vec3 pos, inout vec3 u_air, inout float dp, float dt) {
     if (sim.tool_params.y == 0u || sim.tool_vel_strength.w <= 1e-4) return;
 
-    uint  mode   = sim.tool_params.x;
+    uint  mode   = effectiveToolMode(sim.tool_params.x, sim.tool_params.z);
     bool  invert = (sim.tool_params.z != 0u);
     vec3  tpos   = sim.tool_pos_radius.xyz;
     float R      = max(sim.tool_pos_radius.w, 0.20);
@@ -402,6 +415,32 @@ void applyInteractiveToolAir(vec3 pos, inout vec3 u_air, inout float dp, float d
             u_air = mix(u_air, v_in,                          clamp(w * 0.78, 0.0, 0.86));
             dp    = mix(dp,    clamp(-8.5 * str, -28.0, 0.0), clamp(w * 0.82, 0.0, 0.90));
         }
+    } else if (mode == TOOL_HOSE) {
+        // Portal-Orange inflow: air entrainment wake + warm positive displacement pressure (+dP)
+        float r_max = R * 1.90;
+        if (r2 >= r_max * r_max) return;
+        float r        = sqrt(r2);
+        float w        = smoothstep(r_max, 0.0, r) * (0.45 + 0.55 * exp(-r2 / (0.60 * R * R)));
+        float dlen     = length(tvel);
+        vec3  pour_dir = (dlen > 0.10)
+            ? normalize(tvel / dlen + vec3(0.0, -0.35, 0.0))
+            : vec3(0.0, -1.0, 0.0);
+        vec3  rad   = (r > 1e-4) ? (rel / r) : pour_dir;
+        vec3  v_tgt = clampSpeed(pour_dir * (10.5 * sqrt(max(str, 0.1))) + rad * (3.0 * str), MAX_AIR_SPEED);
+        u_air = mix(u_air, v_tgt,                   clamp(w * 0.58, 0.0, 0.72));
+        dp    = mix(dp,    clamp(5.2 * str, 0.0, 18.0), clamp(w * 0.68, 0.0, 0.80));
+    } else if (mode == TOOL_PUMP) {
+        // Portal-Blue drain: inward suction draft + vivid cyan negative pressure well (-dP)
+        float r_max = R * 2.25;
+        if (r2 >= r_max * r_max) return;
+        float r      = sqrt(r2);
+        float w      = smoothstep(r_max, 0.0, r) * (0.45 + 0.55 * exp(-r2 / (0.65 * R * R)));
+        vec3  inward = (r > 1e-4) ? (-rel / r) : vec3(0.0);
+        float r_xz   = length(rel.xz);
+        vec3  swirl  = (r_xz > 1e-4) ? (vec3(-rel.z, 0.0, rel.x) / r_xz) : vec3(0.0);
+        vec3  v_tgt  = clampSpeed(inward * (13.5 * sqrt(max(str, 0.1))) + swirl * (4.5 * str), MAX_AIR_SPEED);
+        u_air = mix(u_air, v_tgt,                      clamp(w * 0.65, 0.0, 0.78));
+        dp    = mix(dp,    clamp(-6.8 * str, -24.0, 0.0), clamp(w * 0.76, 0.0, 0.86));
     }
 }
 #endif

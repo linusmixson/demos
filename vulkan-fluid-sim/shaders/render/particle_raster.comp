@@ -38,6 +38,7 @@ void main() {
 
     if (in_range) {
         uvec2 pa = pos_aux[idx];
+        if (pa.x != PARTICLE_DEAD_SENTINEL) {
         vec3 world_pos = unpackPos(pa);
         vec4 view_pos = ren.view * vec4(world_pos, 1.0);
         view_depth = -view_pos.z;
@@ -70,6 +71,7 @@ void main() {
                     do_thick_lane = true;
                 }
             }
+        }
         }
     }
 

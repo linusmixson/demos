@@ -112,9 +112,9 @@ uint32_t hud_hit_test(float mx, float my, const HudUiState& hud) {
     if (!hud.show_hud) return sim_abi::HUD_HOVER_NONE;
     if (hud.dropdown_open &&
         mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
-        my >= sim_abi::HUD_MENU_Y0 && my < sim_abi::HUD_MENU_Y0 + 4.0f * sim_abi::HUD_MENU_ROW_H) {
+        my >= sim_abi::HUD_MENU_Y0 && my < sim_abi::HUD_MENU_Y0 + static_cast<float>(sim_abi::TOOL_COUNT) * sim_abi::HUD_MENU_ROW_H) {
         int row = static_cast<int>((my - sim_abi::HUD_MENU_Y0) / sim_abi::HUD_MENU_ROW_H);
-        row = std::clamp(row, 0, 3);
+        row = std::clamp(row, 0, static_cast<int>(sim_abi::TOOL_COUNT) - 1);
         return sim_abi::HUD_HOVER_ITEM_0 + static_cast<uint32_t>(row);
     }
     if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
@@ -219,7 +219,7 @@ struct OrbitCamera {
 
     void fill_render_ubo(sim_abi::RenderUBO& ubo, uint32_t width, uint32_t height,
                          uint32_t viz_mode, uint32_t scenario_id, uint32_t num_particles,
-                         float sim_time, float pressure_scale, float air_opacity,
+                         float mass_scale, float sim_time, float pressure_scale, float air_opacity,
                          bool output_is_srgb, float slice_z_norm,
                          const float blast_pos_strength[4],
                          const ToolState& tool,
@@ -270,7 +270,7 @@ struct OrbitCamera {
         std::memcpy(ubo.inv_proj, ip, sizeof(ip));
 
         const float focal_y_px = 0.5f * static_cast<float>(height) * fy;
-        const float p_scale = std::cbrt(8000000.0f / static_cast<float>(std::max(num_particles, 1u)));
+        const float p_scale = std::cbrt(std::max(1.0e-5f, mass_scale));
         const float particle_radius = 0.0165f * std::clamp(p_scale, 0.38f, 2.60f);
 
         ubo.cam_pos[0] = eye.x;
@@ -365,8 +365,7 @@ struct OrbitCamera {
         const uint32_t safe_n = std::max(num_particles, 1u);
         const uint32_t safe_max = std::max(hud.max_particles, safe_n);
         const uint32_t t_stride = sim_abi::compute_thick_stride(safe_n);
-        const float m_scale = static_cast<float>(sim_abi::REFERENCE_PARTICLES) / static_cast<float>(safe_n);
-        const float t_weight = static_cast<float>(t_stride) * m_scale;
+        const float t_weight = static_cast<float>(t_stride) * mass_scale;
         const uint32_t disp_n = (hud.particles > 0u) ? hud.particles : safe_n;
         ubo.hud_particles[0] = hud_particle_norm_from_count(disp_n, safe_max);
         ubo.hud_particles[1] = static_cast<float>(disp_n);
@@ -416,6 +415,7 @@ struct AppConfig {
     uint32_t tool_invert = 0;
     uint32_t tool_end_frame = 0; // 0 = active all frames; >0 = release tool at frame N
     bool tool_cli_set = false;
+    bool tool_pos_set = false;
     bool tool_vel_set = false;
     bool tool_strength_set = false;
 
@@ -455,15 +455,19 @@ const char* tool_name(uint32_t id, uint32_t invert = 0) {
         case sim_abi::TOOL_AIRJET: return "AirJet";
         case sim_abi::TOOL_VORTEX: return invert ? "Vortex(CCW)" : "Vortex";
         case sim_abi::TOOL_BLAST:  return invert ? "Suction" : "Blast";
+        case sim_abi::TOOL_HOSE:   return invert ? "Pump(Portal)" : "Hose(Portal)";
+        case sim_abi::TOOL_PUMP:   return invert ? "Hose(Portal)" : "Pump(Portal)";
         default:                   return "Unknown";
     }
 }
 
 uint32_t parse_tool(const std::string& s) {
-    if (s == "0" || s == "stir" || s == "paddle")     return sim_abi::TOOL_STIR;
-    if (s == "1" || s == "airjet" || s == "jet")      return sim_abi::TOOL_AIRJET;
-    if (s == "2" || s == "vortex" || s == "spin")     return sim_abi::TOOL_VORTEX;
-    if (s == "3" || s == "blast" || s == "suction")   return sim_abi::TOOL_BLAST;
+    if (s == "0" || s == "stir" || s == "paddle")                       return sim_abi::TOOL_STIR;
+    if (s == "1" || s == "airjet" || s == "jet")                        return sim_abi::TOOL_AIRJET;
+    if (s == "2" || s == "vortex" || s == "spin")                       return sim_abi::TOOL_VORTEX;
+    if (s == "3" || s == "blast" || s == "suction")                     return sim_abi::TOOL_BLAST;
+    if (s == "4" || s == "hose" || s == "inflow" || s == "add")         return sim_abi::TOOL_HOSE;
+    if (s == "5" || s == "pump" || s == "drain" || s == "remove")       return sim_abi::TOOL_PUMP;
     throw std::runtime_error("Unknown tool mode: " + s);
 }
 
@@ -550,7 +554,7 @@ void print_usage(const char* prog) {
         << "  --slice-z <0..1>                 Midplane cross-section Z for viz 2 (default 0.5)\n"
         << "  --pressure-scale <float>         Air pressure visualization scale kPa (default 2.0)\n"
         << "  --air-opacity <float>            Air volume visualization opacity (default 1.55)\n"
-        << "  --tool <0..3|stir|airjet|vortex|blast>  Interactive 3D tool mode\n"
+        << "  --tool <0..5|stir|airjet|vortex|blast|hose|pump>  Interactive 3D tool mode\n"
         << "  --tool-pos <x,y,z>               3D tool world position inside tank\n"
         << "  --tool-vel <vx,vy,vz>            3D tool velocity (stir) or ray dir (airjet)\n"
         << "  --tool-radius <float>            3D tool brush radius in meters (default 0.55)\n"
@@ -642,6 +646,7 @@ AppConfig parse_args(int argc, char** argv) {
             cfg.tool_cli_set = true;
         } else if (a == "--tool-pos") {
             parse_vec3_csv(need("--tool-pos"), cfg.tool_pos);
+            cfg.tool_pos_set = true;
         } else if (a == "--tool-vel") {
             parse_vec3_csv(need("--tool-vel"), cfg.tool_vel);
             cfg.tool_vel_set = true;
@@ -678,11 +683,24 @@ AppConfig parse_args(int argc, char** argv) {
     if (cfg.tool_cli_set && !cfg.tool_strength_set) {
         cfg.tool_strength = 1.0f;
     }
+    if (cfg.tool_cli_set && !cfg.tool_pos_set) {
+        const uint32_t eff = sim_abi::effective_tool_mode(cfg.tool_mode, cfg.tool_invert);
+        if (eff == sim_abi::TOOL_HOSE) {
+            cfg.tool_pos[0] = 3.0f; cfg.tool_pos[1] = 2.45f; cfg.tool_pos[2] = 2.0f;
+        } else if (eff == sim_abi::TOOL_PUMP) {
+            cfg.tool_pos[0] = 3.0f; cfg.tool_pos[1] = 1.05f; cfg.tool_pos[2] = 2.0f;
+        }
+    }
     if (cfg.tool_cli_set && !cfg.tool_vel_set) {
-        if (cfg.tool_mode == sim_abi::TOOL_STIR) {
+        const uint32_t eff = sim_abi::effective_tool_mode(cfg.tool_mode, cfg.tool_invert);
+        if (eff == sim_abi::TOOL_STIR) {
             cfg.tool_vel[0] = 6.0f; cfg.tool_vel[1] = 0.0f; cfg.tool_vel[2] = 0.0f;
-        } else if (cfg.tool_mode == sim_abi::TOOL_AIRJET) {
+        } else if (eff == sim_abi::TOOL_AIRJET) {
             cfg.tool_vel[0] = 0.3192252f; cfg.tool_vel[1] = -0.9476789f; cfg.tool_vel[2] = 0.0f;
+        } else if (eff == sim_abi::TOOL_HOSE) {
+            cfg.tool_vel[0] = 0.24f; cfg.tool_vel[1] = -0.9707729f; cfg.tool_vel[2] = 0.0f;
+        } else if (eff == sim_abi::TOOL_PUMP) {
+            cfg.tool_vel[0] = 0.0f; cfg.tool_vel[1] = 0.25f; cfg.tool_vel[2] = 0.9682458f;
         }
     }
     return cfg;
@@ -866,7 +884,7 @@ void write_stats_json(const std::string& path, const VkContext& ctx,
 }
 
 sim_abi::SimUBO make_sim_ubo(const AppConfig& cfg, uint32_t frame_idx, float sim_time,
-                             bool interactive_blast, float blast_strength,
+                             float mass_scale, bool interactive_blast, float blast_strength,
                              const OrbitCamera& cam, const ToolState& tool) {
     sim_abi::SimUBO ubo{};
     ubo.num_particles = cfg.particles;
@@ -918,10 +936,10 @@ sim_abi::SimUBO make_sim_ubo(const AppConfig& cfg, uint32_t frame_idx, float sim
 
     const uint32_t safe_n = std::max(cfg.particles, 1u);
     const uint32_t t_stride = sim_abi::compute_thick_stride(safe_n);
-    ubo.mass_scale = static_cast<float>(sim_abi::REFERENCE_PARTICLES) / static_cast<float>(safe_n);
-    ubo.thick_weight_scale = static_cast<float>(t_stride) * ubo.mass_scale;
+    ubo.mass_scale = mass_scale;
+    ubo.thick_weight_scale = static_cast<float>(t_stride) * mass_scale;
     ubo.thick_mask = t_stride - 1u;
-    ubo.particle_spacing = 0.0175f * std::cbrt(ubo.mass_scale);
+    ubo.particle_spacing = 0.0175f * std::cbrt(std::max(1.0e-5f, mass_scale));
     return ubo;
 }
 
@@ -959,7 +977,7 @@ int run_headless(AppConfig cfg) {
     }
 
     ToolState idle_tool{};
-    sim_abi::SimUBO init_ubo = make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool);
+    sim_abi::SimUBO init_ubo = make_sim_ubo(cfg, 0, 0.0f, sim.mass_scale(), false, 1.0f, cam, idle_tool);
     sim.reset(init_ubo, cfg.sort_init, cfg.sort_shift);
 
     // 2-frame-in-flight double-buffered command buffers & fences (zero CPU-GPU submission bubble)
@@ -1045,7 +1063,9 @@ int run_headless(AppConfig cfg) {
             if (resample_target > sim.capacity()) {
                 retire_slot(0);
                 retire_slot(1);
-                const sim_abi::SimUBO grow_ubo = make_sim_ubo(cfg, frame, sim_time, false, 1.0f, cam, idle_tool);
+                const float next_ms = sim.mass_scale() *
+                    (static_cast<float>(sim.num_particles()) / static_cast<float>(resample_target));
+                const sim_abi::SimUBO grow_ubo = make_sim_ubo(cfg, frame, sim_time, next_ms, false, 1.0f, cam, idle_tool);
                 sim.grow_and_resample(grow_ubo, resample_target, cfg.sort_shift);
                 std::cout << "[Resample] Frame " << frame << " -> N=" << sim.num_particles()
                           << " (grew capacity=" << sim.capacity() << ")\n";
@@ -1076,6 +1096,30 @@ int run_headless(AppConfig cfg) {
             tool.preview = 0u;
         }
 
+        // Portal HOSE inflow / PUMP drain setup (true volume addition/removal at constant mass_scale)
+        const uint32_t eff_tool = sim_abi::effective_tool_mode(tool.mode, tool.invert);
+        uint32_t hose_emit_count = 0u;
+        if (!do_resample_in_cmd && tool.active && eff_tool == sim_abi::TOOL_HOSE) {
+            hose_emit_count = sim.compute_hose_emit_count(tool.strength, tool.radius);
+            if (hose_emit_count > 0u) {
+                const uint32_t needed = sim.num_particles() + hose_emit_count;
+                if (needed > sim.capacity()) {
+                    retire_slot(0);
+                    retire_slot(1);
+                    const sim_abi::SimUBO grow_ubo = make_sim_ubo(cfg, frame, sim_time, sim.mass_scale(), false, 1.0f, cam, tool);
+                    sim.ensure_capacity_preserve(needed, grow_ubo);
+                }
+                cfg.particles = needed;
+            }
+        }
+        const bool pump_active = !do_resample_in_cmd && (tool.active != 0u) &&
+                                 (eff_tool == sim_abi::TOOL_PUMP) &&
+                                 (sim.num_particles() > sim_abi::PUMP_MIN_PARTICLES);
+
+        const float effective_ms = do_resample_in_cmd
+            ? sim.mass_scale() * (static_cast<float>(sim.num_particles()) / static_cast<float>(resample_target))
+            : sim.mass_scale();
+
         HudUiState hud{};
         hud.show_hud = cfg.show_hud;
         hud.dropdown_open = cfg.hud_dropdown_open;
@@ -1087,10 +1131,10 @@ int run_headless(AppConfig cfg) {
         hud.particles = cfg.particles;
         hud.max_particles = sim.max_particles();
 
-        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame, sim_time, false, 1.0f, cam, tool);
+        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame, sim_time, effective_ms, false, 1.0f, cam, tool);
         sim_abi::RenderUBO ren_ubo{};
         cam.fill_render_ubo(ren_ubo, renderer.width(), renderer.height(),
-                            cfg.viz_mode, cfg.scenario_id, cfg.particles, sim_time,
+                            cfg.viz_mode, cfg.scenario_id, cfg.particles, effective_ms, sim_time,
                             cfg.pressure_scale, cfg.air_opacity, renderer.output_is_srgb(),
                             cfg.slice_z, sim_ubo.blast_pos_strength, tool, hud);
 
@@ -1109,7 +1153,7 @@ int run_headless(AppConfig cfg) {
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vk_check(vkBeginCommandBuffer(cmd, &bi), "begin cmd");
 
-        const bool do_sort = !do_resample_in_cmd && (cfg.sort_every > 0u) &&
+        const bool do_sort = !do_resample_in_cmd && !pump_active && (cfg.sort_every > 0u) &&
                              (cfg.sort_init
                                   ? (frame > 0u && (frame % cfg.sort_every) == 0u)
                                   : (frame >= 16u && (((frame - 16u) % cfg.sort_every) == 0u)));
@@ -1122,9 +1166,15 @@ int run_headless(AppConfig cfg) {
         } else if (do_sort) {
             sim.record_sort(cmd, sim_ubo, cfg.sort_shift);
         }
+        if (hose_emit_count > 0u) {
+            sim.record_portal_emit(cmd, sim_ubo, hose_emit_count, 5.5f + 2.8f * tool.strength);
+        }
         renderer.record_clear_raster_buffers(cmd);
         sim.record_step(cmd, slot, sim_ubo, cfg.pressure_iters, cfg.mg_mode, cfg.mg_sweeps, cfg.g2p_wg, cfg.sor_omega, run_stats, detailed_ts,
                         renderer.raster_set(slot), true, flip_z);
+        if (pump_active) {
+            sim.record_portal_compact(cmd, slot);
+        }
         renderer.record_render(cmd, slot, sim.current_sim_set(), sim.num_particles(), 0, true, want_png, detailed_ts);
 
         vk_check(vkEndCommandBuffer(cmd), "end cmd");
@@ -1149,6 +1199,13 @@ int run_headless(AppConfig cfg) {
             pending[slot].png_path = oss.str();
             // Retire immediately on PNG frames so readback staging buffer isn't overwritten
             retire_slot(slot);
+        }
+        if (pump_active) {
+            // Retire immediately on active PUMP frames so next frame binds exact compacted N_survived
+            retire_slot(slot);
+            const uint32_t survived = sim.read_pump_survived_count(slot);
+            sim.set_active_particles_after_pump(survived);
+            cfg.particles = survived;
         }
 
         sim.advance_ping_pong();
@@ -1231,7 +1288,7 @@ int run_interactive(AppConfig cfg) {
     uint32_t frame_idx = 0;
     float sim_time = 0.0f;
     ToolState idle_tool{};
-    sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
+    sim.reset(make_sim_ubo(cfg, 0, 0.0f, sim.mass_scale(), false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
 
     VkCommandBufferAllocateInfo cb_ai{};
     cb_ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -1291,9 +1348,9 @@ int run_interactive(AppConfig cfg) {
               << format_particle_count(hud.max_particles) << ")\n"
               << "  H                        : Show / Hide top-left Tool HUD panel\n"
               << "  Left-Drag / Wheel        : Orbit / Zoom camera\n"
-              << "  Right-Drag / Shift+Drag  : Direct 3D Fluid & Air Tool (Stir / AirJet / Vortex / Blast)\n"
-              << "  T                        : Cycle 3D Tool (Stir -> AirJet -> Vortex -> Blast/Suction)\n"
-              << "  Alt / X (hold)           : Momentarily invert Tool (Suction / reverse Vortex)\n"
+              << "  Right-Drag / Shift+Drag  : Direct 3D Fluid & Air Tool (Stir / AirJet / Vortex / Blast / Hose Portal / Pump Portal)\n"
+              << "  T                        : Cycle 3D Tool (Stir -> AirJet -> Vortex -> Blast -> Hose Portal -> Pump Portal)\n"
+              << "  Alt / X (hold)           : Momentarily invert Tool (Suction / reverse Vortex / Hose <-> Pump Portal)\n"
               << "  Up / Down                : Adjust 3D Tool brush radius\n"
               << "  = / -                    : Adjust Air Pressure visibility (opacity)\n"
               << "  Space (hold)             : Fire pneumatic overhead air-cannon pulse\n"
@@ -1327,7 +1384,7 @@ int run_interactive(AppConfig cfg) {
                     const uint32_t hit = hud_hit_test(mouse_x, mouse_y, hud);
                     if (hit == sim_abi::HUD_HOVER_DROPDOWN) {
                         hud.dropdown_open = !hud.dropdown_open;
-                    } else if (hit >= sim_abi::HUD_HOVER_ITEM_0 && hit <= sim_abi::HUD_HOVER_ITEM_3) {
+                    } else if (hit >= sim_abi::HUD_HOVER_ITEM_0 && hit <= sim_abi::HUD_HOVER_ITEM_5) {
                         cfg.tool_mode = hit - sim_abi::HUD_HOVER_ITEM_0;
                         hud.active_tool = cfg.tool_mode;
                         hud.dropdown_open = false;
@@ -1419,7 +1476,7 @@ int run_interactive(AppConfig cfg) {
                         x_invert = true;
                         break;
                     case SDLK_T:
-                        cfg.tool_mode = (cfg.tool_mode + 1u) % 4u;
+                        cfg.tool_mode = (cfg.tool_mode + 1u) % sim_abi::TOOL_COUNT;
                         hud.active_tool = cfg.tool_mode;
                         break;
                     case SDLK_EQUALS:
@@ -1442,17 +1499,23 @@ int run_interactive(AppConfig cfg) {
                     case SDLK_1:
                         cfg.scenario_id = sim_abi::SCENARIO_DAM_CHAMBER;
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, 8000000.0f / static_cast<float>(std::max(cfg.particles, 1u)), false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
+                        cfg.particles = sim.num_particles();
+                        hud.particles = cfg.particles;
                         break;
                     case SDLK_2:
                         cfg.scenario_id = sim_abi::SCENARIO_AIR_CANNON;
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, 8000000.0f / static_cast<float>(std::max(cfg.particles, 1u)), false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
+                        cfg.particles = sim.num_particles();
+                        hud.particles = cfg.particles;
                         break;
                     case SDLK_3:
                         cfg.scenario_id = sim_abi::SCENARIO_PRESSURE_DROP;
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, 8000000.0f / static_cast<float>(std::max(cfg.particles, 1u)), false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
+                        cfg.particles = sim.num_particles();
+                        hud.particles = cfg.particles;
                         break;
                     case SDLK_V:
                         cfg.viz_mode = (cfg.viz_mode + 1u) % 4u;
@@ -1462,7 +1525,9 @@ int run_interactive(AppConfig cfg) {
                         break;
                     case SDLK_R:
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, 8000000.0f / static_cast<float>(std::max(cfg.particles, 1u)), false, 1.0f, cam, idle_tool), cfg.sort_init, cfg.sort_shift);
+                        cfg.particles = sim.num_particles();
+                        hud.particles = cfg.particles;
                         break;
                     case SDLK_RETURN:
                     case SDLK_PAUSE:
@@ -1535,6 +1600,10 @@ int run_interactive(AppConfig cfg) {
         tool.pos[1] = hit.y;
         tool.pos[2] = hit.z;
 
+        const uint32_t eff_tool = sim_abi::effective_tool_mode(tool.mode, tool.invert);
+        const Vec3 hose_dir = normalize3({ray_dir.x * 0.32f, -0.92f, ray_dir.z * 0.32f});
+        const Vec3 pump_dir = normalize3({-ray_dir.x, -ray_dir.y, -ray_dir.z});
+
         if (tool_drag) {
             if (tool_just_started) {
                 prev_tool_hit = hit;
@@ -1556,10 +1625,18 @@ int run_interactive(AppConfig cfg) {
             tool.active = 1u;
             tool.preview = 1u;
             tool.strength = hud.strength;
-            if (tool.mode == sim_abi::TOOL_AIRJET) {
+            if (eff_tool == sim_abi::TOOL_AIRJET) {
                 tool.vel[0] = ray_dir.x;
                 tool.vel[1] = ray_dir.y;
                 tool.vel[2] = ray_dir.z;
+            } else if (eff_tool == sim_abi::TOOL_HOSE) {
+                tool.vel[0] = hose_dir.x;
+                tool.vel[1] = hose_dir.y;
+                tool.vel[2] = hose_dir.z;
+            } else if (eff_tool == sim_abi::TOOL_PUMP) {
+                tool.vel[0] = pump_dir.x;
+                tool.vel[1] = pump_dir.y;
+                tool.vel[2] = pump_dir.z;
             } else {
                 tool.vel[0] = smooth_tool_vel.x;
                 tool.vel[1] = smooth_tool_vel.y;
@@ -1570,10 +1647,18 @@ int run_interactive(AppConfig cfg) {
             tool.active = 0u;
             tool.strength = 0.0f;
             tool.preview = (shift_held && over_tank) ? 1u : 0u;
-            if (tool.mode == sim_abi::TOOL_AIRJET) {
+            if (eff_tool == sim_abi::TOOL_AIRJET) {
                 tool.vel[0] = ray_dir.x;
                 tool.vel[1] = ray_dir.y;
                 tool.vel[2] = ray_dir.z;
+            } else if (eff_tool == sim_abi::TOOL_HOSE) {
+                tool.vel[0] = hose_dir.x;
+                tool.vel[1] = hose_dir.y;
+                tool.vel[2] = hose_dir.z;
+            } else if (eff_tool == sim_abi::TOOL_PUMP) {
+                tool.vel[0] = pump_dir.x;
+                tool.vel[1] = pump_dir.y;
+                tool.vel[2] = pump_dir.z;
             }
         }
 
@@ -1598,16 +1683,41 @@ int run_interactive(AppConfig cfg) {
                     std::chrono::steady_clock::now() - last_particle_drag_time).count();
                 if (!hud.dragging_particles || drag_idle_s >= 0.12) {
                     cfg.particles = desired;
-                    const sim_abi::SimUBO grow_ubo = make_sim_ubo(cfg, frame_idx, sim_time, blast_active, hud.strength, cam, tool);
+                    const float next_ms = sim.mass_scale() *
+                        (static_cast<float>(sim.num_particles()) / static_cast<float>(desired));
+                    const sim_abi::SimUBO grow_ubo = make_sim_ubo(cfg, frame_idx, sim_time, next_ms, blast_active, hud.strength, cam, tool);
                     sim.grow_and_resample(grow_ubo, desired, cfg.sort_shift);
                 }
             }
         }
 
-        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame_idx, sim_time, blast_active, hud.strength, cam, tool);
+        // Portal HOSE inflow / PUMP drain setup (true volume addition/removal at constant mass_scale)
+        uint32_t hose_emit_count = 0u;
+        if (do_step && !do_resample_in_cmd && tool.active && eff_tool == sim_abi::TOOL_HOSE) {
+            hose_emit_count = sim.compute_hose_emit_count(tool.strength, tool.radius);
+            if (hose_emit_count > 0u) {
+                const uint32_t needed = sim.num_particles() + hose_emit_count;
+                if (needed > sim.capacity()) {
+                    const sim_abi::SimUBO grow_ubo = make_sim_ubo(cfg, frame_idx, sim_time, sim.mass_scale(), blast_active, hud.strength, cam, tool);
+                    sim.ensure_capacity_preserve(needed, grow_ubo);
+                }
+                cfg.particles = needed;
+                hud.particles = needed;
+            }
+        }
+        const bool pump_active = do_step && !do_resample_in_cmd && (tool.active != 0u) &&
+                                 (eff_tool == sim_abi::TOOL_PUMP) &&
+                                 (sim.num_particles() > sim_abi::PUMP_MIN_PARTICLES);
+
+        const float effective_ms = do_resample_in_cmd
+            ? sim.mass_scale() * (static_cast<float>(sim.num_particles()) / static_cast<float>(resample_target))
+            : sim.mass_scale();
+        hud_render.particles = hud.particles;
+
+        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame_idx, sim_time, effective_ms, blast_active, hud.strength, cam, tool);
         sim_abi::RenderUBO ren_ubo{};
         cam.fill_render_ubo(ren_ubo, renderer.width(), renderer.height(),
-                            cfg.viz_mode, cfg.scenario_id, cfg.particles, sim_time,
+                            cfg.viz_mode, cfg.scenario_id, cfg.particles, effective_ms, sim_time,
                             cfg.pressure_scale, cfg.air_opacity, renderer.output_is_srgb(),
                             cfg.slice_z, sim_ubo.blast_pos_strength, tool, hud_render);
 
@@ -1626,7 +1736,7 @@ int run_interactive(AppConfig cfg) {
 
         const bool flip_z = (cam.position().z >= 0.5f * (sim_abi::DOMAIN_MIN_Z + sim_abi::DOMAIN_MAX_Z));
         if (do_step) {
-            const bool do_sort = !do_resample_in_cmd && (cfg.sort_every > 0u) &&
+            const bool do_sort = !do_resample_in_cmd && !pump_active && (cfg.sort_every > 0u) &&
                                  (cfg.sort_init
                                       ? (frame_idx > 0u && (frame_idx % cfg.sort_every) == 0u)
                                       : (frame_idx >= 16u && (((frame_idx - 16u) % cfg.sort_every) == 0u)));
@@ -1637,9 +1747,15 @@ int run_interactive(AppConfig cfg) {
             } else if (do_sort) {
                 sim.record_sort(cmd, sim_ubo, cfg.sort_shift);
             }
+            if (hose_emit_count > 0u) {
+                sim.record_portal_emit(cmd, sim_ubo, hose_emit_count, 5.5f + 2.8f * tool.strength);
+            }
             renderer.record_clear_raster_buffers(cmd);
             sim.record_step(cmd, slot, sim_ubo, cfg.pressure_iters, cfg.mg_mode, cfg.mg_sweeps, cfg.g2p_wg, cfg.sor_omega, run_stats, detailed_ts,
                             renderer.raster_set(slot), true, flip_z);
+            if (pump_active) {
+                sim.record_portal_compact(cmd, slot);
+            }
         } else {
             ctx.write_timestamp(cmd, slot, TS_SIM_START);
             if (do_resample_in_cmd) {
@@ -1670,6 +1786,14 @@ int run_interactive(AppConfig cfg) {
         }
 
         vk_check(vkWaitForFences(ctx.device(), 1, &fence, VK_TRUE, UINT64_MAX), "wait fence post");
+        if (pump_active) {
+            const uint32_t survived = sim.read_pump_survived_count(slot);
+            sim.set_active_particles_after_pump(survived);
+            cfg.particles = survived;
+            if (!hud.dragging_particles) {
+                hud.particles = survived;
+            }
+        }
         if (do_step) {
             sim.advance_ping_pong();
             ++frame_idx;

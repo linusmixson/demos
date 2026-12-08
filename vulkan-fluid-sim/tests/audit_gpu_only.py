@@ -33,6 +33,8 @@ EXPECTED_SIM_SHADERS = [
     "sort_scan_top.comp",
     "sort_scatter.comp",
     "resample_particles.comp",
+    "portal_emit.comp",
+    "portal_compact.comp",
 ]
 
 EXPECTED_RENDER_SHADERS = [

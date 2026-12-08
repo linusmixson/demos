@@ -547,22 +547,158 @@ vec3 shadeNozzle(vec3 p, vec3 n, vec3 rd, bool is_inner_ring) {
 }
 
 vec3 toolAccentColor(uint mode, bool invert) {
-    if (mode == TOOL_STIR)   return vec3(0.30, 0.96, 1.00); // crisp cyan-white paddle
-    if (mode == TOOL_AIRJET) return vec3(1.00, 0.62, 0.14); // warm golden-amber blower
-    if (mode == TOOL_VORTEX) return invert ? vec3(0.76, 0.34, 1.00) : vec3(0.14, 0.88, 1.00);
+    uint eff = effectiveToolMode(mode, invert ? 1u : 0u);
+    if (eff == TOOL_STIR)   return vec3(0.30, 0.96, 1.00); // crisp cyan-white paddle
+    if (eff == TOOL_AIRJET) return vec3(1.00, 0.62, 0.14); // warm golden-amber blower
+    if (eff == TOOL_VORTEX) return invert ? vec3(0.76, 0.34, 1.00) : vec3(0.14, 0.88, 1.00);
+    if (eff == TOOL_HOSE)   return vec3(1.00, 0.48, 0.08); // iconic Portal-Orange (#FF7A1A)
+    if (eff == TOOL_PUMP)   return vec3(0.10, 0.66, 1.00); // iconic Portal-Blue   (#19A8FF)
     return invert ? vec3(0.22, 0.76, 1.00) : vec3(1.00, 0.32, 0.10); // suction cyan vs blast coral-amber
 }
 
 // =============================================================================
-// Interactive 3D Tool Cursor (v3.2: Stir / AirJet / Vortex / PressureBlast)
-// Pure analytical ray-sphere + 3D velocity arrow, depth-tested against fluid!
+// v11 Portal-Inspired 3D Aperture Visual (Orange Hose Inflow / Blue Pump Drain)
+// Pure analytical oval ray-plane SDF with swirling plasma rim, event horizon,
+// and cute miniature Aperture-style ceramic-white/charcoal stabilizer pods!
+// =============================================================================
+vec3 shadePortalCursor(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, bool is_hose, bool is_active) {
+    vec3  c_pos = ren.tool_pos_radius.xyz;
+    float rad   = max(ren.tool_pos_radius.w, 0.14);
+    float sim_t = ren.domain_max.w;
+
+    // Billboard horizontally toward camera with a sleek faucet/drain pitch tilt
+    vec3 to_cam = ro - c_pos;
+    float horiz_len = length(to_cam.xz);
+    vec2 hdir = (horiz_len > 1e-4) ? (to_cam.xz / horiz_len) : vec2(0.0, 1.0);
+    vec3 p_n = normalize(vec3(hdir.x, is_hose ? -0.22 : 0.16, hdir.y));
+    vec3 p_right = normalize(cross(vec3(0.0, 1.0, 0.0), p_n));
+    vec3 p_up    = cross(p_n, p_right);
+
+    float denom = dot(rd, p_n);
+    if (abs(denom) < 1e-4) return base_col;
+    float t_pl = dot(c_pos - ro, p_n) / denom;
+    if (t_pl <= 0.02) return base_col;
+
+    // Iconic 1 : 1.48 Portal oval aspect ratio
+    float rx = rad * 0.72;
+    float ry = rad * 1.06;
+    vec3 hp = ro + rd * t_pl;
+    vec3 d_w = hp - c_pos;
+    vec2 uv_e = vec2(dot(d_w, p_right) / rx, dot(d_w, p_up) / ry);
+    float er = length(uv_e);
+    if (er > 1.72) return base_col;
+
+    float state_gain = is_active ? 1.0 : 0.56;
+    float vis_depth  = (t_pl <= t_fluid + 0.04) ? 1.0 : 0.44;
+    float ang = atan(uv_e.y, uv_e.x);
+
+    // Animated swirling Portal plasma flames along the oval rim
+    float spin  = (is_hose ? 1.0 : -1.0) * sim_t * 5.2;
+    float flame = 0.036 * sin(ang * 7.0 + spin)
+                + 0.024 * sin(ang * 13.0 - spin * 1.6)
+                + 0.015 * cos(ang * 19.0 + spin * 2.4);
+    float er_w  = er + flame * smoothstep(0.60, 1.05, er) * (is_active ? 1.15 : 0.65);
+
+    vec3 rim_col  = is_hose ? vec3(1.00, 0.44, 0.04) : vec3(0.06, 0.64, 1.00);
+    vec3 hot_col  = is_hose ? vec3(1.00, 0.90, 0.58) : vec3(0.74, 0.96, 1.00);
+    vec3 halo_col = is_hose ? vec3(1.00, 0.28, 0.02) : vec3(0.04, 0.34, 1.00);
+
+    vec3 col = base_col;
+    float inner_m = 1.0 - smoothstep(0.90, 0.99, er_w);
+
+    // 1. Portal Interior Opening (aqueous fountain glow for Hose / dark swirling vortex for Pump)
+    if (inner_m > 0.001) {
+        if (is_hose) {
+            float rip = 0.5 + 0.5 * sin(er * 18.0 - sim_t * 11.0);
+            float swirl = 0.5 + 0.5 * sin(ang * 5.0 - er * 10.0 + sim_t * 7.5);
+            vec3 inner_col = mix(vec3(0.16, 0.72, 0.94), vec3(1.00, 0.66, 0.22), 0.30 + 0.52 * er * er)
+                           + vec3(0.50, 0.92, 1.00) * pow(rip, 3.0) * 0.42
+                           + hot_col * pow(swirl, 4.0) * er * 0.35;
+            float ia = inner_m * (is_active ? 0.66 : 0.36) * vis_depth;
+            col = mix(col, inner_col, ia);
+        } else {
+            // Deep indigo event horizon + electric cyan-blue inward suction ribbons
+            float ia = inner_m * (is_active ? 0.84 : 0.50) * vis_depth;
+            col = mix(col, vec3(0.012, 0.028, 0.115), ia);
+
+            float sw1 = pow(0.5 + 0.5 * sin(ang * 4.0 + er * 13.0 + sim_t * 9.5), 4.2);
+            float sw2 = pow(0.5 + 0.5 * sin(ang * 7.0 - er * 9.0 + sim_t * 6.5), 5.0);
+            float ribbons = (sw1 * 0.85 + sw2 * 0.45) * smoothstep(0.05, 0.86, er) * inner_m;
+            float singul  = exp(-er * er * 38.0) * 0.65 * inner_m;
+            col += (rim_col * ribbons * 1.35 + hot_col * (ribbons * 0.45 + singul)) * state_gain * vis_depth;
+        }
+    }
+
+    // 2. Iconic Incandescent Plasma Rim + Outer Halo
+    float rim_hot  = exp(-pow((er_w - 0.975) / 0.046, 2.0));
+    float rim_main = exp(-pow((er_w - 1.010) / 0.115, 2.0));
+    float rim_halo = exp(-pow(max(er_w - 0.98, 0.0) / 0.30, 2.0)) * 0.48;
+    float lick     = 0.80 + 0.20 * sin(ang * 9.0 + spin * 1.4);
+
+    vec3 plasma = (rim_col * rim_main * 1.45 + hot_col * rim_hot * 1.75 + halo_col * rim_halo) * lick;
+    col += plasma * state_gain * vis_depth;
+
+    // 3. Cute Miniature Aperture-Style Tech Stabilizer Pods (4 diagonal ceramic-white/charcoal clamps!)
+    vec2 q_e = abs(uv_e);
+    vec2 pod_c   = vec2(0.80, 0.80); // sits cleanly on outer rim at +/-45, +/-135 deg
+    vec2 pod_dir = vec2(0.70710678, 0.70710678);
+    vec2 pod_tan = vec2(-0.70710678, 0.70710678);
+    vec2 rel = q_e - pod_c;
+    vec2 lp  = vec2(dot(rel, pod_dir), dot(rel, pod_tan));
+
+    // Tiny titanium rim clamp claw connecting pod to plasma ring
+    float d_claw = length(max(abs(lp - vec2(-0.095, 0.0)) - vec2(0.045, 0.045), 0.0)) - 0.015;
+    if (d_claw < 0.02) {
+        float claw_m = smoothstep(0.018, -0.008, d_claw) * state_gain * vis_depth;
+        col = mix(col, vec3(0.24, 0.29, 0.36), claw_m * 0.92);
+    }
+
+    // Rounded glossy Aperture ceramic-white shell + charcoal-slate inset + glowing LED pip
+    float d_pod = length(max(abs(lp) - vec2(0.048, 0.105), 0.0)) - 0.062;
+    if (d_pod < 0.025) {
+        float pod_m = smoothstep(0.020, -0.008, d_pod);
+        float pod_shade = clamp(0.76 + 0.28 * (0.45 - lp.y * 2.2) + 0.18 * (0.3 - lp.x * 2.5), 0.55, 1.15);
+        vec3 pod_col = vec3(0.92, 0.95, 0.98) * pod_shade;
+
+        // Crisp dark outline bevel
+        float bevel = smoothstep(0.022, 0.002, abs(d_pod));
+        pod_col = mix(pod_col, vec3(0.16, 0.20, 0.26), bevel * 0.55);
+
+        // Recessed charcoal-slate tech trim plate
+        float d_trim = length(max(abs(lp) - vec2(0.024, 0.068), 0.0)) - 0.036;
+        if (d_trim < 0.012) {
+            pod_col = mix(pod_col, vec3(0.11, 0.14, 0.19), smoothstep(0.010, -0.006, d_trim));
+        }
+
+        // Cute glowing orange/blue LED indicator pip + soft pip halo
+        float d_pip = length(lp - vec2(0.012, 0.0)) - 0.032;
+        if (d_pip < 0.05) {
+            float pip_glow = exp(-max(d_pip, 0.0) * 28.0) * 0.65;
+            pod_col += rim_col * pip_glow;
+            pod_col = mix(pod_col, mix(rim_col, vec3(1.0), 0.35) * 1.45, smoothstep(0.010, -0.006, d_pip));
+        }
+
+        col = mix(col, pod_col, pod_m * clamp(state_gain * 1.15, 0.0, 0.96) * vis_depth);
+    }
+
+    return col;
+}
+
+// =============================================================================
+// Interactive 3D Tool Cursor (v3.2..v11: Stir / AirJet / Vortex / Blast / Hose / Pump)
+// Pure analytical ray-sphere/portal + 3D velocity arrow, depth-tested against fluid!
 // =============================================================================
 vec3 shadeToolCursor(vec3 base_col, vec3 ro, vec3 rd, float t_fluid) {
+    uint  mode      = ren.tool_params.x;
+    bool  is_active = (ren.tool_params.y != 0u);
+    uint  eff_mode  = effectiveToolMode(mode, ren.tool_params.z);
+    if (eff_mode == TOOL_HOSE || eff_mode == TOOL_PUMP) {
+        return shadePortalCursor(base_col, ro, rd, t_fluid, eff_mode == TOOL_HOSE, is_active);
+    }
+
     vec3  c_pos   = ren.tool_pos_radius.xyz;
     float rad     = max(ren.tool_pos_radius.w, 0.12);
     vec3  t_vel   = ren.tool_vel_strength.xyz;
-    uint  mode    = ren.tool_params.x;
-    bool  is_active = (ren.tool_params.y != 0u);
     bool  invert  = (ren.tool_params.z != 0u);
     float sim_t   = ren.domain_max.w;
 
@@ -725,15 +861,22 @@ float sdRoundBox(vec2 p, vec2 bmin, vec2 bmax, float r) {
 
 // Lookup character at index `slot` for each tool name (zero loop overhead!)
 int toolNameChar(uint tool_id, bool invert, bool menu_mode, int slot) {
-    if (tool_id == TOOL_STIR) {
+    uint eff = menu_mode ? tool_id : effectiveToolMode(tool_id, invert ? 1u : 0u);
+    if (eff == TOOL_STIR) {
         const int s[11] = int[](83,84,73,82,32,80,65,68,68,76,69); // "STIR PADDLE"
         return (slot >= 0 && slot < 11) ? s[slot] : 0;
-    } else if (tool_id == TOOL_AIRJET) {
+    } else if (eff == TOOL_AIRJET) {
         const int s[7] = int[](65,73,82,32,74,69,84); // "AIR JET"
         return (slot >= 0 && slot < 7) ? s[slot] : 0;
-    } else if (tool_id == TOOL_VORTEX) {
+    } else if (eff == TOOL_VORTEX) {
         const int s[6] = int[](86,79,82,84,69,88); // "VORTEX"
         return (slot >= 0 && slot < 6) ? s[slot] : 0;
+    } else if (eff == TOOL_HOSE) {
+        const int s[11] = int[](72,79,83,69,32,80,79,82,84,65,76); // "HOSE PORTAL"
+        return (slot >= 0 && slot < 11) ? s[slot] : 0;
+    } else if (eff == TOOL_PUMP) {
+        const int s[11] = int[](80,85,77,80,32,80,79,82,84,65,76); // "PUMP PORTAL"
+        return (slot >= 0 && slot < 11) ? s[slot] : 0;
     } else {
         if (menu_mode) {
             const int s[15] = int[](66,76,65,83,84,32,47,32,83,85,67,84,73,79,78); // "BLAST / SUCTION"
@@ -769,7 +912,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
     bool drag_rad      = (flags & HUD_FLAG_DRAG_RADIUS) != 0u;
     bool drag_part     = (flags & HUD_FLAG_DRAG_PARTICLES) != 0u;
     uint hover_id      = ren.hud_state.y;
-    uint active_tool   = min(ren.hud_state.z, 3u);
+    uint active_tool   = min(ren.hud_state.z, TOOL_COUNT - 1u);
     vec3 accent        = toolAccentColor(active_tool, invert_on);
 
     // 1. Frosted obsidian-navy glass panel + soft drop shadow
@@ -1088,10 +1231,10 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
         }
     }
 
-    // 5. Open Dropdown Menu Popover (rendered ON TOP of sliders when HUD_FLAG_DROPDOWN is set!)
+    // 5. Open Dropdown Menu Popover (6 rows, rendered ON TOP of sliders when HUD_FLAG_DROPDOWN is set!)
     if (dropdown_open) {
         vec2 mmin = vec2(HUD_INNER_X0, HUD_MENU_Y0);
-        vec2 mmax = vec2(HUD_INNER_X1, HUD_MENU_Y0 + 4.0 * HUD_MENU_ROW_H);
+        vec2 mmax = vec2(HUD_INNER_X1, HUD_MENU_Y0 + float(TOOL_COUNT) * HUD_MENU_ROW_H);
         float d_menu = sdRoundBox(p, mmin, mmax, 7.0);
         float d_mshd = sdRoundBox(p - vec2(0.0, 4.0), mmin, mmax, 7.0);
         if (d_menu > 0.0 && d_mshd < 10.0) {
@@ -1102,8 +1245,8 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
             float mbdr = smoothstep(1.25, 0.0, abs(d_menu));
             res = mix(res, vec3(0.052, 0.078, 0.128), mcov * 0.97);
 
-            // Identify row 0..3
-            int row = clamp(int(floor((p.y - HUD_MENU_Y0) / HUD_MENU_ROW_H)), 0, 3);
+            // Identify row 0..5 (Stir, Air Jet, Vortex, Blast/Suction, Hose Portal, Pump Portal)
+            int row = clamp(int(floor((p.y - HUD_MENU_Y0) / HUD_MENU_ROW_H)), 0, int(TOOL_COUNT) - 1);
             uint urow = uint(row);
             float row_y0 = HUD_MENU_Y0 + float(row) * HUD_MENU_ROW_H;
             float row_cy = row_y0 + 0.5 * HUD_MENU_ROW_H;

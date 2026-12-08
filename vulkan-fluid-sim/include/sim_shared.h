@@ -97,11 +97,26 @@ constexpr uint32_t VIZ_FLUID_ONLY         = 1;
 constexpr uint32_t VIZ_AIR_VOLUME         = 2;
 constexpr uint32_t VIZ_PRESSURE_PARTICLES = 3;
 
-// v3.2 Interactive 3D Tool Modes & v3.3 Parameter Ranges
+// v3.2/v11 Interactive 3D Tool Modes & Parameter Ranges
 constexpr uint32_t TOOL_STIR   = 0; // Spherical velocity-coupling wave paddle
 constexpr uint32_t TOOL_AIRJET = 1; // Aimed pneumatic jet along mouse ray
 constexpr uint32_t TOOL_VORTEX = 2; // Swirling whirlpool + low-pressure core
 constexpr uint32_t TOOL_BLAST  = 3; // Radial pressure shockwave (or suction when invert=1)
+constexpr uint32_t TOOL_HOSE   = 4; // Portal-Orange water inflow aperture (adds fluid volume)
+constexpr uint32_t TOOL_PUMP   = 5; // Portal-Blue water drain aperture (removes fluid volume)
+constexpr uint32_t TOOL_COUNT  = 6;
+
+// Sentinel value stamped into pos_aux.x/y by g2p_advect when consumed by Blue Portal Pump
+constexpr uint32_t PARTICLE_DEAD_SENTINEL = 0xFFFFFFFFu;
+constexpr uint32_t PUMP_MIN_PARTICLES     = 50000u; // Safety floor so tank never empties to 0
+
+inline uint32_t effective_tool_mode(uint32_t mode, uint32_t invert) {
+    if (invert != 0u) {
+        if (mode == TOOL_HOSE) return TOOL_PUMP;
+        if (mode == TOOL_PUMP) return TOOL_HOSE;
+    }
+    return mode;
+}
 
 constexpr float TOOL_STRENGTH_MIN = 0.20f;
 constexpr float TOOL_STRENGTH_MAX = 3.00f;
@@ -122,12 +137,14 @@ constexpr uint32_t HUD_HOVER_ITEM_0    = 2u;
 constexpr uint32_t HUD_HOVER_ITEM_1    = 3u;
 constexpr uint32_t HUD_HOVER_ITEM_2    = 4u;
 constexpr uint32_t HUD_HOVER_ITEM_3    = 5u;
-constexpr uint32_t HUD_HOVER_STRENGTH  = 6u;
-constexpr uint32_t HUD_HOVER_RADIUS    = 7u;
-constexpr uint32_t HUD_HOVER_INVERT    = 8u;
-constexpr uint32_t HUD_HOVER_PARTICLES = 9u;
+constexpr uint32_t HUD_HOVER_ITEM_4    = 6u;
+constexpr uint32_t HUD_HOVER_ITEM_5    = 7u;
+constexpr uint32_t HUD_HOVER_STRENGTH  = 8u;
+constexpr uint32_t HUD_HOVER_RADIUS    = 9u;
+constexpr uint32_t HUD_HOVER_INVERT    = 10u;
+constexpr uint32_t HUD_HOVER_PARTICLES = 11u;
 
-// v3.3/v10 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
+// v3.3/v10/v11 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
 constexpr float HUD_PANEL_X       = 18.0f;
 constexpr float HUD_PANEL_Y       = 18.0f;
 constexpr float HUD_PANEL_W       = 244.0f;
@@ -139,7 +156,7 @@ constexpr float HUD_TRACK_X1      = 244.0f; // slider track width = 208
 constexpr float HUD_DROPDOWN_Y0   = 40.0f;
 constexpr float HUD_DROPDOWN_Y1   = 68.0f;
 constexpr float HUD_MENU_Y0       = 70.0f;
-constexpr float HUD_MENU_ROW_H    = 30.0f;  // 4 rows: y = 70..190
+constexpr float HUD_MENU_ROW_H    = 28.0f;  // 6 rows: y = 70..238 (fits cleanly inside panel y<=260)
 constexpr float HUD_STRENGTH_Y0   = 92.0f;
 constexpr float HUD_STRENGTH_Y1   = 114.0f; // track center y = 103
 constexpr float HUD_RADIUS_Y0     = 138.0f;
@@ -225,9 +242,9 @@ static_assert(sizeof(SimUBO) == 128, "SimUBO size mismatch");
 
 // Compute push constants for simulation passes (16 bytes)
 struct SimPushConstants {
-    int32_t pass_param; // mg_smooth: level; mg_restrict/prolong: level; stats: 0/1; sort_scan_top: num_blocks; resample: N_old
-    int32_t iter_idx;   // mg_smooth: num_sweeps; resample: N_new
-    float   sor_omega;  // mg_smooth: RB-SOR omega; g2p_advect: vel_damp; resample: jitter_radius
+    int32_t pass_param; // mg: level; stats: 0/1; sort_scan_top: num_blocks; resample: N_old; emit: start_idx; compact: N_in
+    int32_t iter_idx;   // mg_smooth: num_sweeps; resample: N_new; emit: emit_count
+    float   sor_omega;  // mg_smooth: RB-SOR omega; g2p_advect: vel_damp; resample: jitter_radius; emit: jet_speed
     float   param_f;    // g2p_advect: foam_damp
 };
 static_assert(sizeof(SimPushConstants) == 16, "SimPushConstants size mismatch");

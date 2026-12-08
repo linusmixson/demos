@@ -30,6 +30,20 @@ public:
     // Tiered on-demand GPU buffer growth + single-pass GPU resample when n_new > capacity_ (minimal peak VRAM)
     void grow_and_resample(const sim_abi::SimUBO& ubo, uint32_t n_new, uint32_t sort_shift);
 
+    // Grow particle buffer capacity while preserving exact existing particles & mass_scale_ (for Portal HOSE emit)
+    void ensure_capacity_preserve(uint32_t needed_particles, const sim_abi::SimUBO& ubo);
+
+    // Computes volume-consistent emit count for Portal HOSE (0 if tank safety volume cap reached)
+    uint32_t compute_hose_emit_count(float strength, float radius) const;
+
+    // Appends emit_count fresh water particles into active bank BEFORE P2G (holds mass_scale_ constant!)
+    void record_portal_emit(VkCommandBuffer cmd, const sim_abi::SimUBO& ubo, uint32_t emit_count, float jet_speed);
+
+    // Compacts surviving particles after active Blue Portal PUMP frame (flips particle_bank_, copies survivor count)
+    void record_portal_compact(VkCommandBuffer cmd, uint32_t frame_slot);
+    uint32_t read_pump_survived_count(uint32_t frame_slot) const;
+    void set_active_particles_after_pump(uint32_t n_survived);
+
     // Records all simulation compute passes (including fused G2P + raster + pass-0 stats)
     void record_step(VkCommandBuffer cmd,
                      uint32_t frame_slot,
@@ -57,6 +71,7 @@ public:
     uint32_t num_particles() const { return num_particles_; }
     uint32_t capacity() const { return capacity_; }
     uint32_t max_particles() const { return max_particles_; }
+    float mass_scale() const { return mass_scale_; }
 
 private:
     VkPipeline create_compute_pipeline(const std::string& spv_rel_path,
@@ -69,6 +84,7 @@ private:
     uint32_t num_particles_ = sim_abi::DEFAULT_PARTICLES;
     uint32_t capacity_ = sim_abi::DEFAULT_PARTICLES;
     uint32_t max_particles_ = sim_abi::DEFAULT_PARTICLES;
+    float mass_scale_ = 1.0f;
     uint32_t sim_set_idx_ = 0;
     uint32_t particle_bank_ = 0;
     uint32_t steps_since_sort_ = 0;
@@ -105,6 +121,7 @@ private:
     VkBufferResource grid_pressure_rhs_{};
     VkBufferResource stats_buf_{};
     VkBufferResource stats_readback_[2]{};
+    VkBufferResource pump_count_readback_[2]{};
     VkBufferResource mg_p_coarse_{};
     VkBufferResource mg_rhs_coarse_{};
 
@@ -116,6 +133,8 @@ private:
     VkPipeline pipe_sort_scan_top_       = VK_NULL_HANDLE;
     VkPipeline pipe_sort_scatter_[2]     = {VK_NULL_HANDLE, VK_NULL_HANDLE}; // [0]: S=1 (2^3), [1]: S=2 (4^3)
     VkPipeline pipe_resample_particles_  = VK_NULL_HANDLE;
+    VkPipeline pipe_portal_emit_         = VK_NULL_HANDLE;
+    VkPipeline pipe_portal_compact_      = VK_NULL_HANDLE;
     VkPipeline pipe_p2g_                 = VK_NULL_HANDLE;
     VkPipeline pipe_grid_normalize_air_  = VK_NULL_HANDLE;
     VkPipeline pipe_pressure_divergence_ = VK_NULL_HANDLE;

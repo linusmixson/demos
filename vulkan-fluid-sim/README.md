@@ -2,7 +2,7 @@
 
 A **100% pure-Vulkan-shader** 3D **8,000,000-particle (scalable live from `0.5M` up to `500,000,000` particles!)** two-way coupled liquid and compressible air pressure simulation & volumetric renderer built for Apple Silicon (MoltenVK / macOS arm64), sustaining **158–170+ FPS wall-clock (`~5.90–6.31 ms/frame` uncontended, up to `171 FPS` on `air_cannon`)** at `1280x720` with **8,000,000 particles** active on Apple M5 Pro — and scaling smoothly mid-simulation up to **half a billion particles (`500M` / `16.0 GB` VRAM)** with zero resets or visual discontinuities!
 
-> **"Nothing But Vulkan Shaders"**: Zero CPU physics loops, zero CPU particle initialization loops, and zero CPU grid/pressure math. Every single step — particle initialization, single-pass atomic-free GPU resolution resampling, 2-pass hierarchical GPU spatial binning, P2G mass/momentum scatter, air advection, 4-level geometric multigrid coupled fluid+air pressure solve, interfacial drag, G2P FLIP/PIC advection, single-pass compute rasterization, bilateral depth smoothing, 3D volumetric air raymarching, compositing, and GPU telemetry reduction — executes strictly in **23 compiled Vulkan SPIR-V shaders**.
+> **"Nothing But Vulkan Shaders"**: Zero CPU physics loops, zero CPU particle initialization loops, and zero CPU grid/pressure math. Every single step — particle initialization, Portal inflow emission & subgroup-ballot stream compaction, single-pass atomic-free GPU resolution resampling, 2-pass hierarchical GPU spatial binning, P2G mass/momentum scatter, air advection, 4-level geometric multigrid coupled fluid+air pressure solve, interfacial drag, G2P FLIP/PIC advection, single-pass compute rasterization, bilateral depth smoothing, 3D volumetric air raymarching, compositing, and GPU telemetry reduction — executes strictly in **25 compiled Vulkan SPIR-V shaders**.
 
 ---
 
@@ -18,11 +18,13 @@ A **100% pure-Vulkan-shader** 3D **8,000,000-particle (scalable live from `0.5M`
   - Runtime `--air-coupling <float>` toggle (`C` key interactively) to A/B demonstrate air-driven fluid displacement (`air_cannon`: glass-still `maxV = 0.10 m/s, final_KE = 0.0` at `0.0` vs `peak_KE ~ 170,000+` / `maxV = 6.5+ m/s` at `1.0`).
 - **Pure-Vulkan 2-Pass Hierarchical GPU Spatial Binning (`4^3` = 49,152 Z-Slab-Major Bricks)**:
   - Runs every `64` simulation steps (`--sort-shift 2 --sort-every 64`), fitting all `49,152` bin counters (`196 KB`) inside Apple M5 Pro L2 cache and eliminating **99.0%** of long-horizon particle-scrambling slowdown (`+4.04 ms` drift -> **`+0.042 ms` drift** across 2,400 frames of `dam_chamber`).
-- **Direct 3D Interactive Fluid & Air Tools** (100% GPU compute + analytical 3D depth-tested tool cursor + pure-shader interactive HUD):
+- **6 Direct 3D Interactive Fluid & Air Tools** (100% GPU compute + analytical 3D depth-tested tool cursors + pure-shader interactive HUD):
   - `0` **Stir / Wave Paddle**: Drag directly through the 8M particles to carve waves, splashes, and dipole air pressure wakes.
   - `1` **Air Jet / Blower**: Aim a high-pressure swirling pneumatic jet (`+7.2 kPa`, or reverse suction with `Alt`/`X`) anywhere inside the tank.
   - `2` **Vortex / Whirlpool**: Spin up a Rankine water funnel with a vivid glowing cyan low-pressure (`-6.2 kPa`) cyclone core.
   - `3` **Pressure Blast / Vacuum Suction**: Radial outward shockwave (`+10.5 kPa`), or hold `Alt`/`X` for an inward vacuum well (`-8.5 kPa`) pulling a towering water plume upward.
+  - `4` **Hose Portal (Portal-Orange Inflow)**: Hovering glowing Portal-Orange oval aperture with miniature ceramic-white Aperture stabilizer pods — pours fresh bubbly water particles directly into the tank at constant `mass_scale`, physically raising the water level & displacing air (`+ΔP` wake) while ticking the live `PARTICLES` count upward (`Alt`/`X` or HUD `INVERT` flips instantaneously to Blue Pump!).
+  - `5` **Pump Portal (Portal-Blue Drain)**: Hovering glowing Portal-Blue oval aperture with deep swirling indigo event-horizon core & miniature Aperture pods — draws surrounding water & air inward (`-ΔP` cyan suction well) and devours particles via subgroup-ballot GPU stream compaction, physically draining the tank while ticking the live `PARTICLES` count downward!
 - **Perceptual Air Pressure Visualization**: Smooth `asinh` soft-log transfer curve with 3D iso-pressure wavefront contours boosts subtle `0.2–3.0 kPa` drafts and vortex rings while keeping `15–50+ kPa` peaks rich amber-crimson without washout (live-adjustable via `=` / `-`).
 - **Long-Horizon Physical Stability & Settling**:
   - Sub-grid bulk-water cavitation pinhole suppression, strictly dissipative semi-implicit Newton's-3rd-law interfacial drag, adaptive FLIP/PIC (`92%` energetic waves -> `84%` calm water), and physical viscous/thermal-acoustic damping so `dam_chamber` sloshes naturally and settles to a mirror-calm equilibrium pool (`99.998%` KE dissipation by frame 2,400).
@@ -38,11 +40,12 @@ A **100% pure-Vulkan-shader** 3D **8,000,000-particle (scalable live from `0.5M`
 
 ---
 
-## Hardware-Roofline Architecture (23 SPIR-V Shaders)
+## Hardware-Roofline Architecture (25 SPIR-V Shaders)
 
 | Stage | Shader(s) | Workgroup / Dispatch | Key Optimizations |
 | :--- | :--- | :--- | :--- |
 | **Init** | `init_particles.comp`, `init_grid.comp` | `256x1x1`, `8x8x4` | Stratified 3D GPU lattice flush to walls/floor (0 CPU init) |
+| **Portal Inflow / Drain** *(active Hose/Pump)* | `portal_emit.comp`, `portal_compact.comp` | `256x1x1` | Fibonacci-sampled oval aperture emission with continuous `v*dt` stream extrusion; subgroup-ballot (`1 atomicAdd/32 lanes`) stream compaction removing devoured particles at constant `mass_scale` (0 cost when inactive) |
 | **Live GPU Resampler** *(on slider drag)* | `resample_particles.comp` | `256x1x1` (`N_new`) | Single-pass atomic-free `uint64_t` rational-stride gather (`0.5M .. 500M`); verbatim copy on downsample/1st daughter + isotropic sub-cell Fibonacci jitter on upsample; tiered VRAM growth without doubling |
 | **GPU Spatial Binning** *(every 64 steps)* | `sort_hist.comp`, `sort_scan_blocks.comp`, `sort_scan_top.comp`, `sort_scatter.comp` | `256x1x1`, `(48,1,1)`, `(1,1,1)`, `256x1x1` | 2-pass hierarchical Blelloch counting sort over `4^3` (`49,152` L2-resident Z-slab-major bricks) or `2^3` (`393,216` bricks via `SpecId 0`), subgroup uniform-run fast path, raw `uvec2` ping-pong bank copy |
 | **P2G Scatter** | `p2g.comp` | `256x1x1` (8M) | Overflow-safe interleaved `int[4*CELLS]` fixed-point `atomicAdd` with **zero-component atomic elision**, `16 B/particle` (`uvec2 pos_aux` + FP16 `vel_aux`) |
@@ -74,10 +77,10 @@ brew install cmake ninja sdl3 molten-vk vulkan-loader vulkan-headers vulkan-tool
 cmake -B build -G Ninja
 ninja -C build
 ```
-All 23 GLSL shaders compile automatically via `glslc --target-env=vulkan1.2 -O` into `build/shaders/`.
+All 25 GLSL shaders compile automatically via `glslc --target-env=vulkan1.2 -O` into `build/shaders/`.
 
 ### Signed Standalone macOS App Bundle
-Build and sign a 100% self-contained macOS `.app` bundle (`dist/FluidSim.app`, bundling `libSDL3`, `libvulkan`, `libMoltenVK`, all 23 compiled `.spv` shaders, `MoltenVK_icd.json`, and native HIG squircle `AppIcon.icns`):
+Build and sign a 100% self-contained macOS `.app` bundle (`dist/FluidSim.app`, bundling `libSDL3`, `libvulkan`, `libMoltenVK`, all 25 compiled `.spv` shaders, `MoltenVK_icd.json`, and native HIG squircle `AppIcon.icns`):
 ```bash
 ./scripts/package_macos_app.sh
 open dist/FluidSim.app
@@ -91,10 +94,10 @@ Automatically signs with `Developer ID Application` (Hardened Runtime + Apple ti
 
 #### On-Screen Pure-Shader Tool HUD & Controls
 In interactive mode, a frosted-glass Vulkan-shader HUD panel appears in the top-left corner (`H` toggles visibility):
-- **Tool Dropdown**: Click to open the 4-tool menu (`Stir Paddle`, `Air Jet`, `Vortex`, `Blast / Suction`) and select any tool directly with the mouse.
-- **Strength Slider (`0.2x – 3.0x`)**: Drag in real time to scale force, air pressure, and `Space` pulse strength across all 4 tools.
-- **Radius Slider (`0.25 – 1.25 m`)**: Drag in real time to resize the 3D spherical tool brush.
-- **Invert Toggle Pill (`MODE: NORMAL` / `INVERT`)**: One-click latch for Vacuum Suction (`Blast`), reverse spin (`Vortex`), or suction (`Air Jet`), XOR'd with held `Alt`/`X`.
+- **Tool Dropdown**: Click to open the 6-tool menu (`Stir Paddle`, `Air Jet`, `Vortex`, `Blast / Suction`, `Hose Portal`, `Pump Portal`) and select any tool directly with the mouse.
+- **Strength Slider (`0.2x – 3.0x`)**: Drag in real time to scale force, air pressure, portal flow rate, and `Space` pulse strength across all 6 tools.
+- **Radius Slider (`0.25 – 1.25 m`)**: Drag in real time to resize the 3D spherical tool brush / portal aperture.
+- **Invert Toggle Pill (`MODE: NORMAL` / `INVERT`)**: One-click latch flipping `Hose Portal` ↔ `Pump Portal` (Orange Pour ↔ Blue Drain), Vacuum Suction (`Blast`), reverse spin (`Vortex`), or suction (`Air Jet`), XOR'd with held `Alt`/`X`.
 - **Particles Slider (`0.5M – 500M`, Logarithmic)**: Drag live mid-simulation to smoothly upsample or downsample active GPU particles without resetting (device ceiling auto-probed from Vulkan `maxStorageBufferRange` & VRAM heap; `500M` on 48 GB Apple M5 Pro).
 
 | Input | Action |
@@ -102,8 +105,8 @@ In interactive mode, a frosted-glass Vulkan-shader HUD panel appears in the top-
 | `Left-Drag` / `Scroll` | Orbit / Zoom camera (or interact with HUD dropdown/sliders/toggle) |
 | `Right-Drag` or `Shift + Left-Drag` | Use active 3D fluid/air tool directly inside the tank (`Shift`-hover previews cursor) |
 | `H` | Show / Hide on-screen interactive Tool HUD |
-| `T` | Cycle 3D tool (`Stir Paddle` / `Air Jet` / `Vortex` / `Pressure Blast`) |
-| `Alt` / `X` (hold) | Invert tool (`Pressure Blast` -> `Vacuum Suction`, or reverse `Vortex` spin / `Air Jet`) |
+| `T` | Cycle 3D tool (`Stir Paddle` / `Air Jet` / `Vortex` / `Pressure Blast` / `Hose Portal` / `Pump Portal`) |
+| `Alt` / `X` (hold) | Invert tool (`Hose Portal` ↔ `Pump Portal`, `Pressure Blast` -> `Vacuum Suction`, reverse `Vortex` / `Air Jet`) |
 | `Up` / `Down` | Adjust 3D tool brush radius (`0.25–1.25 m`) |
 | `=` / `-` | Increase / Decrease volumetric air pressure visibility (`air_opacity`) |
 | `Space` | Fire instant pneumatic pressure pulse (scaled by Strength slider) |
@@ -140,7 +143,7 @@ Key tuning & scripting flags:
 - `--sort-shift <2|1>`, `--sort-every <K>`, `--sort-init`: Periodic GPU spatial binning brick size (`2` = `4^3` [default, 49,152 bins], `1` = `2^3` [393,216 bins]) and cadence (`64` default, `0` = off).
 - `--g2p-wg <256|128>`: Specialized `g2p_advect` workgroup size (`256` default).
 - `--resample-at <frame:count>` *(repeatable)*: Deterministic mid-simulation live GPU resampling (e.g. `--resample-at 50:32000000 --resample-at 80:2000000`).
-- Headless interactive-tool & HUD scripting: `--tool <stir|airjet|vortex|blast> --tool-pos x,y,z --tool-vel vx,vy,vz --tool-radius <r> --tool-strength <0.2..3.0> --tool-invert <0|1> --tool-end-frame <N> --air-opacity <f> --pressure-scale <f> --show-hud --hud-dropdown-open`.
+- Headless interactive-tool & HUD scripting: `--tool <stir|airjet|vortex|blast|hose|pump> --tool-pos x,y,z --tool-vel vx,vy,vz --tool-radius <r> --tool-strength <0.2..3.0> --tool-invert <0|1> --tool-end-frame <N> --air-opacity <f> --pressure-scale <f> --show-hud --hud-dropdown-open`.
 
 ---
 
@@ -198,7 +201,8 @@ Run the entire automated audit, 8M physics/coupling battery, and visual sanity s
 python3 tests/run_all.py
 ```
 Individual suites:
-- `python3 tests/audit_gpu_only.py` — verifies zero CPU physics/init/grid loops in `src/` and all 23 compiled SPIR-V shaders.
+- `python3 tests/audit_gpu_only.py` — verifies zero CPU physics/init/grid loops in `src/` and all 25 compiled SPIR-V shaders.
+- `python3 tests/verify_portal_tools.py` — verifies the Portal-Orange `HOSE` inflow tool (genuine volume & particle count rise, `+ΔP` displaced air), Portal-Blue `PUMP` drain tool (genuine volume & particle count drop via subgroup-ballot compaction, `-ΔP` suction well), `INVERT` Orange ↔ Blue flip, and open 6-row HUD dropdown.
 - `python3 tests/verify_dynamic_resolution.py` — verifies live mid-wave smooth GPU resampling (`8M -> 32M -> 2M -> 16M`: `< 0.2%` fluid-cell jump, zero visual pop), resolution invariance (`0.5M` vs `64M`), and max-device stress proofs (`64M`, `128M`, and **`500M`** particles with `0` NaN/Inf/OOB).
 - `python3 tests/verify_physics_8m.py` — runs 150 frames at `N = 8,000,000` for all 3 scenarios plus a 120-frame `air_cannon` A/B coupling test (`1.0` vs `0.0`), asserting `active_particles == 8,000,000`, `nan_count == 0`, `inf_count == 0`, `oob_count == 0` on every frame and verifying real two-way pressure coupling.
 - `python3 tests/verify_interactive_tools_8m.py` — verifies all 5 interactive 3D tool modes (`Stir`, `Air Jet`, `Vortex`, `Pressure Blast`, `Vacuum Suction`) at `N = 8,000,000`, monotonic parameterized strength scaling (`0.3x` vs `1.0x` vs `3.0x` + `3.0x` stability on `Stir`/`Blast`), clean post-release energy decay (`--tool-end-frame`), boosted air pressure (`MAD > 22`), and closed vs open pure-shader HUD rendering (`--show-hud` / `--hud-dropdown-open`).
