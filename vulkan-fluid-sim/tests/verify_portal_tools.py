@@ -119,12 +119,12 @@ def main() -> int:
     base_com_y_end = float(bf[-1]["com"][1])
     print(f"  [baseline] f89: N={bf[-1]['active_particles']:,}, fluid_cells={base_fc_end:,}, com_y={base_com_y_end:.4f}m")
 
-    # 2. Orange HOSE Portal (pouring water into tank, frames 0..44 active, settle 45..74)
+    # 2. Orange HOSE Dispenser Nozzle (pouring water into tank, frames 0..44 active, settle 45..179)
     hose = run_case(
         args.bin,
         "portal_hose",
         args.out_dir / "portal_hose",
-        75,
+        180,
         [
             "--tool", "hose",
             "--tool-pos", "3.0,2.55,2.0",
@@ -155,10 +155,13 @@ def main() -> int:
     )
     if h_n_end <= 9_000_000:
         errors.append(f"[portal_hose] Expected active_particles > 9,000,000, got {h_n_end:,}")
-    if h_fc_end <= h_fc0 + 40_000:
+    if h_fc_end <= h_fc0 + 80_000:
         errors.append(f"[portal_hose] fluid_cell_count did not rise enough ({h_fc0:,} -> {h_fc_end:,})")
-    if h_com_end <= h_com0 + 0.04:
-        errors.append(f"[portal_hose] Water level com_y did not rise enough ({h_com0:.4f} -> {h_com_end:.4f}m)")
+    if h_com_end <= base_com_y_end + 0.01:
+        errors.append(
+            f"[portal_hose] Water level com_y did not rise above baseline "
+            f"(hose={h_com_end:.4f}m vs base={base_com_y_end:.4f}m)"
+        )
     if h_max_p < 1.0:
         errors.append(f"[portal_hose] Weak air pressure response ({h_max_p:.2f} kPa < 1.0)")
     report["portal_hose"] = {

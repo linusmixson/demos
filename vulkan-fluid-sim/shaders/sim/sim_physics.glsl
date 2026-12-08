@@ -422,9 +422,10 @@ void applyInteractiveToolAir(vec3 pos, inout vec3 u_air, inout float dp, float d
         float r        = sqrt(r2);
         float w        = smoothstep(r_max, 0.0, r) * (0.45 + 0.55 * exp(-r2 / (0.60 * R * R)));
         float dlen     = length(tvel);
-        vec3  pour_dir = (dlen > 0.10)
-            ? normalize(tvel / dlen + vec3(0.0, -0.35, 0.0))
-            : vec3(0.0, -1.0, 0.0);
+        vec3  pour_dir = (dlen > 0.10) ? (tvel / dlen) : vec3(0.0, -1.0, 0.0);
+        if (pour_dir.y > -0.25) {
+            pour_dir = normalize(vec3(pour_dir.x, -0.45, pour_dir.z));
+        }
         vec3  rad   = (r > 1e-4) ? (rel / r) : pour_dir;
         vec3  v_tgt = clampSpeed(pour_dir * (10.5 * sqrt(max(str, 0.1))) + rad * (3.0 * str), MAX_AIR_SPEED);
         u_air = mix(u_air, v_tgt,                   clamp(w * 0.58, 0.0, 0.72));

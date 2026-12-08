@@ -25,27 +25,29 @@ void main() {
     float R         = max(sim.tool_pos_radius.w, 0.20);
     float jet_speed = clamp(pc.sor_omega, 3.0, 22.0);
 
-    // Orient pour direction along aimed ray with a natural downward gravity bias
+    // Orient pour direction directly along nozzle axis (host provides downward-biased unit hose_dir)
     vec3  raw_dir  = sim.tool_vel_strength.xyz;
     float dlen     = length(raw_dir);
-    vec3  pour_dir = (dlen > 0.10)
-        ? normalize(raw_dir / dlen + vec3(0.0, -0.35, 0.0))
-        : vec3(0.0, -1.0, 0.0);
+    vec3  pour_dir = (dlen > 0.10) ? (raw_dir / dlen) : vec3(0.0, -1.0, 0.0);
+    if (pour_dir.y > -0.25) {
+        pour_dir = normalize(vec3(pour_dir.x, -0.45, pour_dir.z));
+    }
 
     vec3 ref_up    = (abs(pour_dir.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 tangent_u = normalize(cross(ref_up, pour_dir));
     vec3 tangent_v = cross(pour_dir, tangent_u);
 
-    // Low-discrepancy Fibonacci oval disk + continuous axial stream distribution
+    // Low-discrepancy Fibonacci circular nozzle mouth + continuous axial stream distribution
     const float GOLDEN_ANGLE = 2.39996323;
     uint  seed   = mix32(dst ^ (sim.frame_idx * 0x9E3779B9u) ^ 0x51F15E5u);
     float u_r    = (float(local_id) + hash01(seed)) / float(max(emit_count, 1u));
     float r_norm = sqrt(clamp(u_r, 0.0, 1.0));
     float theta  = float(local_id) * GOLDEN_ANGLE + hash01(seed ^ 0x85EBCA6Bu) * 6.283185307;
 
-    // Oval aperture fits cleanly inside the luminous Portal-Orange ring
-    float ru = r_norm * cos(theta) * (0.58 * R);
-    float rv = r_norm * sin(theta) * (0.48 * R);
+    // Crisp circular aperture (r = 0.36 * R) centered at tpos, matching Aperture gunmetal spout bore
+    float mouth_r = 0.36 * R;
+    float ru = r_norm * cos(theta) * mouth_r;
+    float rv = r_norm * sin(theta) * mouth_r;
 
     // Spread continuously along one frame's jet travel distance for an unbroken column
     float axial_span = max(jet_speed * sim.dt, 0.03);
@@ -53,13 +55,13 @@ void main() {
 
     vec3 pos = tpos + tangent_u * ru + tangent_v * rv + pour_dir * axial;
 
-    // Lively pressurized stream profile: faster core, slight turbulent mist divergence at rim
+    // Lively pressurized nozzle stream profile: crisp core + gentle turbulent spray edge
     vec3  radial_dir = tangent_u * cos(theta) + tangent_v * sin(theta);
-    float core_prof  = mix(1.08, 0.86, r_norm * r_norm);
-    float spread     = (0.04 + 0.08 * r_norm) * jet_speed;
-    float swirl_spd  = 0.07 * jet_speed * r_norm;
+    float core_prof  = mix(1.08, 0.88, r_norm * r_norm);
+    float spread     = (0.03 + 0.06 * r_norm) * jet_speed;
+    float swirl_spd  = 0.05 * jet_speed * r_norm;
     vec3  swirl_dir  = -tangent_u * sin(theta) + tangent_v * cos(theta);
-    vec3  jit_v      = (hash3(dst, sim.frame_idx + 73u) - 0.5) * (0.12 * jet_speed);
+    vec3  jit_v      = (hash3(dst, sim.frame_idx + 73u) - 0.5) * (0.10 * jet_speed);
 
     vec3 vel = pour_dir * (jet_speed * core_prof)
              + radial_dir * spread

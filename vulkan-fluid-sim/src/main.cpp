@@ -455,8 +455,8 @@ const char* tool_name(uint32_t id, uint32_t invert = 0) {
         case sim_abi::TOOL_AIRJET: return "AirJet";
         case sim_abi::TOOL_VORTEX: return invert ? "Vortex(CCW)" : "Vortex";
         case sim_abi::TOOL_BLAST:  return invert ? "Suction" : "Blast";
-        case sim_abi::TOOL_HOSE:   return invert ? "Pump(Portal)" : "Hose(Portal)";
-        case sim_abi::TOOL_PUMP:   return invert ? "Hose(Portal)" : "Pump(Portal)";
+        case sim_abi::TOOL_HOSE:   return invert ? "Pump" : "Hose";
+        case sim_abi::TOOL_PUMP:   return invert ? "Hose" : "Pump";
         default:                   return "Unknown";
     }
 }
@@ -1336,6 +1336,8 @@ int run_interactive(AppConfig cfg) {
     float mouse_y = static_cast<float>(cfg.height) * 0.5f;
     Vec3 prev_tool_hit{3.0f, 1.45f, 2.0f};
     Vec3 smooth_tool_vel{0.0f, 0.0f, 0.0f};
+    float aperture_drop_t = 1.0f;
+    bool aperture_was_visible = false;
     auto last_frame_time = std::chrono::steady_clock::now();
 
     auto last_title_time = std::chrono::steady_clock::now();
@@ -1348,9 +1350,9 @@ int run_interactive(AppConfig cfg) {
               << format_particle_count(hud.max_particles) << ")\n"
               << "  H                        : Show / Hide top-left Tool HUD panel\n"
               << "  Left-Drag / Wheel        : Orbit / Zoom camera\n"
-              << "  Right-Drag / Shift+Drag  : Direct 3D Fluid & Air Tool (Stir / AirJet / Vortex / Blast / Hose Portal / Pump Portal)\n"
-              << "  T                        : Cycle 3D Tool (Stir -> AirJet -> Vortex -> Blast -> Hose Portal -> Pump Portal)\n"
-              << "  Alt / X (hold)           : Momentarily invert Tool (Suction / reverse Vortex / Hose <-> Pump Portal)\n"
+              << "  Right-Drag / Shift+Drag  : Direct 3D Fluid & Air Tool (Stir / AirJet / Vortex / Blast / Hose / Pump)\n"
+              << "  T                        : Cycle 3D Tool (Stir -> AirJet -> Vortex -> Blast -> Hose -> Pump)\n"
+              << "  Alt / X (hold)           : Momentarily invert Tool (Suction / reverse Vortex / Hose <-> Pump)\n"
               << "  Up / Down                : Adjust 3D Tool brush radius\n"
               << "  = / -                    : Adjust Air Pressure visibility (opacity)\n"
               << "  Space (hold)             : Fire pneumatic overhead air-cannon pulse\n"
@@ -1601,8 +1603,8 @@ int run_interactive(AppConfig cfg) {
         tool.pos[2] = hit.z;
 
         const uint32_t eff_tool = sim_abi::effective_tool_mode(tool.mode, tool.invert);
-        const Vec3 hose_dir = normalize3({ray_dir.x * 0.32f, -0.92f, ray_dir.z * 0.32f});
-        const Vec3 pump_dir = normalize3({-ray_dir.x, -ray_dir.y, -ray_dir.z});
+        const Vec3 hose_dir = normalize3({ray_dir.x * 0.25f, -0.95f, ray_dir.z * 0.25f});
+        const bool is_aperture_tool = (eff_tool == sim_abi::TOOL_HOSE || eff_tool == sim_abi::TOOL_PUMP);
 
         if (tool_drag) {
             if (tool_just_started) {
@@ -1612,9 +1614,9 @@ int run_interactive(AppConfig cfg) {
             } else {
                 Vec3 raw_v = (hit - prev_tool_hit) * (1.0f / dt_wall);
                 smooth_tool_vel = {
-                    smooth_tool_vel.x * 0.55f + raw_v.x * 0.45f,
-                    smooth_tool_vel.y * 0.55f + raw_v.y * 0.45f,
-                    smooth_tool_vel.z * 0.55f + raw_v.z * 0.45f
+                    smooth_tool_vel.x * 0.62f + raw_v.x * 0.38f,
+                    smooth_tool_vel.y * 0.62f + raw_v.y * 0.38f,
+                    smooth_tool_vel.z * 0.62f + raw_v.z * 0.38f
                 };
                 const float spd = std::sqrt(dot3(smooth_tool_vel, smooth_tool_vel));
                 if (spd > 14.0f) {
@@ -1629,21 +1631,20 @@ int run_interactive(AppConfig cfg) {
                 tool.vel[0] = ray_dir.x;
                 tool.vel[1] = ray_dir.y;
                 tool.vel[2] = ray_dir.z;
-            } else if (eff_tool == sim_abi::TOOL_HOSE) {
-                tool.vel[0] = hose_dir.x;
-                tool.vel[1] = hose_dir.y;
-                tool.vel[2] = hose_dir.z;
-            } else if (eff_tool == sim_abi::TOOL_PUMP) {
-                tool.vel[0] = pump_dir.x;
-                tool.vel[1] = pump_dir.y;
-                tool.vel[2] = pump_dir.z;
+            } else if (is_aperture_tool) {
+                const float sway_x = std::clamp(smooth_tool_vel.x * 0.14f, -0.75f, 0.75f);
+                const float sway_z = std::clamp(smooth_tool_vel.z * 0.14f, -0.75f, 0.75f);
+                tool.vel[0] = (eff_tool == sim_abi::TOOL_HOSE ? hose_dir.x : 0.0f) + sway_x;
+                tool.vel[1] = -0.95f;
+                tool.vel[2] = (eff_tool == sim_abi::TOOL_HOSE ? hose_dir.z : 0.0f) + sway_z;
             } else {
                 tool.vel[0] = smooth_tool_vel.x;
                 tool.vel[1] = smooth_tool_vel.y;
                 tool.vel[2] = smooth_tool_vel.z;
             }
         } else {
-            smooth_tool_vel = {0.0f, 0.0f, 0.0f};
+            const float decay = std::exp(-9.0f * dt_wall);
+            smooth_tool_vel = smooth_tool_vel * decay;
             tool.active = 0u;
             tool.strength = 0.0f;
             tool.preview = (shift_held && over_tank) ? 1u : 0u;
@@ -1651,16 +1652,42 @@ int run_interactive(AppConfig cfg) {
                 tool.vel[0] = ray_dir.x;
                 tool.vel[1] = ray_dir.y;
                 tool.vel[2] = ray_dir.z;
-            } else if (eff_tool == sim_abi::TOOL_HOSE) {
-                tool.vel[0] = hose_dir.x;
-                tool.vel[1] = hose_dir.y;
-                tool.vel[2] = hose_dir.z;
-            } else if (eff_tool == sim_abi::TOOL_PUMP) {
-                tool.vel[0] = pump_dir.x;
-                tool.vel[1] = pump_dir.y;
-                tool.vel[2] = pump_dir.z;
+            } else if (is_aperture_tool) {
+                const float sway_x = std::clamp(smooth_tool_vel.x * 0.14f, -0.75f, 0.75f);
+                const float sway_z = std::clamp(smooth_tool_vel.z * 0.14f, -0.75f, 0.75f);
+                tool.vel[0] = (eff_tool == sim_abi::TOOL_HOSE ? hose_dir.x : 0.0f) + sway_x;
+                tool.vel[1] = -0.95f;
+                tool.vel[2] = (eff_tool == sim_abi::TOOL_HOSE ? hose_dir.z : 0.0f) + sway_z;
             }
         }
+
+        // Tactile ~0.20s Aperture pneumatic ceiling drop-down entrance in interactive mode
+        ToolState render_tool = tool;
+        const bool aperture_visible = is_aperture_tool && (tool.active != 0u || tool.preview != 0u);
+        if (aperture_visible) {
+            if (!aperture_was_visible) {
+                aperture_drop_t = 0.0f;
+            }
+            if (aperture_drop_t < 1.0f) {
+                aperture_drop_t = std::min(1.0f, aperture_drop_t + dt_wall / 0.20f);
+                const float u = aperture_drop_t;
+                const float end_val = 1.0f - std::exp(-6.2f) * std::cos(7.6f);
+                const float settle = (1.0f - std::exp(-6.2f * u) * std::cos(7.6f * u)) / end_val;
+                const float y_ceiling = sim_abi::DOMAIN_MAX_Y + 3.5f;
+                const float anim_y = std::max(sim_abi::DOMAIN_MIN_Y + 0.14f,
+                                              y_ceiling + (hit.y - y_ceiling) * settle);
+                render_tool.pos[1] = anim_y;
+                tool.pos[1] = std::clamp(anim_y, sim_abi::DOMAIN_MIN_Y + 0.18f, sim_abi::DOMAIN_MAX_Y - 0.18f);
+                // Hold water emission until the nozzle enters the tank chamber
+                if (anim_y > sim_abi::DOMAIN_MAX_Y - 0.05f) {
+                    tool.active = 0u;
+                    tool.strength = 0.0f;
+                }
+            }
+        } else {
+            aperture_drop_t = 1.0f;
+        }
+        aperture_was_visible = aperture_visible;
 
         const bool do_step = (!paused) || step_once;
         step_once = false;
@@ -1719,7 +1746,7 @@ int run_interactive(AppConfig cfg) {
         cam.fill_render_ubo(ren_ubo, renderer.width(), renderer.height(),
                             cfg.viz_mode, cfg.scenario_id, cfg.particles, effective_ms, sim_time,
                             cfg.pressure_scale, cfg.air_opacity, renderer.output_is_srgb(),
-                            cfg.slice_z, sim_ubo.blast_pos_strength, tool, hud_render);
+                            cfg.slice_z, sim_ubo.blast_pos_strength, render_tool, hud_render);
 
         const uint32_t slot = sim.current_set_idx();
         renderer.upload_ubo(slot, ren_ubo);
