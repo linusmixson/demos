@@ -66,11 +66,53 @@ constexpr uint32_t VIZ_FLUID_ONLY         = 1;
 constexpr uint32_t VIZ_AIR_VOLUME         = 2;
 constexpr uint32_t VIZ_PRESSURE_PARTICLES = 3;
 
-// v3.2 Interactive 3D Tool Modes
+// v3.2 Interactive 3D Tool Modes & v3.3 Parameter Ranges
 constexpr uint32_t TOOL_STIR   = 0; // Spherical velocity-coupling wave paddle
 constexpr uint32_t TOOL_AIRJET = 1; // Aimed pneumatic jet along mouse ray
 constexpr uint32_t TOOL_VORTEX = 2; // Swirling whirlpool + low-pressure core
 constexpr uint32_t TOOL_BLAST  = 3; // Radial pressure shockwave (or suction when invert=1)
+
+constexpr float TOOL_STRENGTH_MIN = 0.20f;
+constexpr float TOOL_STRENGTH_MAX = 3.00f;
+constexpr float TOOL_RADIUS_MIN   = 0.25f;
+constexpr float TOOL_RADIUS_MAX   = 1.25f;
+
+// v3.3 Pure-Shader HUD Flags & Hover IDs (shared 1:1 between C++ hit-test and GLSL render)
+constexpr uint32_t HUD_FLAG_SHOW          = 1u << 0;
+constexpr uint32_t HUD_FLAG_DROPDOWN      = 1u << 1;
+constexpr uint32_t HUD_FLAG_INVERT        = 1u << 2;
+constexpr uint32_t HUD_FLAG_DRAG_STRENGTH = 1u << 3;
+constexpr uint32_t HUD_FLAG_DRAG_RADIUS   = 1u << 4;
+
+constexpr uint32_t HUD_HOVER_NONE     = 0u;
+constexpr uint32_t HUD_HOVER_DROPDOWN = 1u;
+constexpr uint32_t HUD_HOVER_ITEM_0   = 2u;
+constexpr uint32_t HUD_HOVER_ITEM_1   = 3u;
+constexpr uint32_t HUD_HOVER_ITEM_2   = 4u;
+constexpr uint32_t HUD_HOVER_ITEM_3   = 5u;
+constexpr uint32_t HUD_HOVER_STRENGTH = 6u;
+constexpr uint32_t HUD_HOVER_RADIUS   = 7u;
+constexpr uint32_t HUD_HOVER_INVERT   = 8u;
+
+// v3.3 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
+constexpr float HUD_PANEL_X       = 18.0f;
+constexpr float HUD_PANEL_Y       = 18.0f;
+constexpr float HUD_PANEL_W       = 244.0f;
+constexpr float HUD_PANEL_H       = 196.0f; // y = 18..214
+constexpr float HUD_INNER_X0      = 30.0f;
+constexpr float HUD_INNER_X1      = 250.0f; // width = 220
+constexpr float HUD_TRACK_X0      = 36.0f;
+constexpr float HUD_TRACK_X1      = 244.0f; // slider track width = 208
+constexpr float HUD_DROPDOWN_Y0   = 40.0f;
+constexpr float HUD_DROPDOWN_Y1   = 68.0f;
+constexpr float HUD_MENU_Y0       = 70.0f;
+constexpr float HUD_MENU_ROW_H    = 30.0f;  // 4 rows: y = 70..190
+constexpr float HUD_STRENGTH_Y0   = 92.0f;
+constexpr float HUD_STRENGTH_Y1   = 114.0f; // track center y = 103
+constexpr float HUD_RADIUS_Y0     = 138.0f;
+constexpr float HUD_RADIUS_Y1     = 160.0f; // track center y = 149
+constexpr float HUD_INVERT_Y0     = 172.0f;
+constexpr float HUD_INVERT_Y1     = 200.0f;
 
 // SimUBO.flags bitmask
 constexpr uint32_t SIM_FLAG_STATS        = 1u << 0; // Reset stats & accumulate pass-0 particle stats in g2p_advect
@@ -193,7 +235,7 @@ struct alignas(16) SimStats {
 };
 static_assert(sizeof(SimStats) == 128, "SimStats size mismatch");
 
-// Set 1, Binding 0: Render uniform buffer (std140, 416 bytes)
+// Set 1, Binding 0: Render uniform buffer (std140, 448 bytes)
 struct alignas(16) RenderUBO {
     float view[16];
     float proj[16];
@@ -212,8 +254,12 @@ struct alignas(16) RenderUBO {
     float    tool_pos_radius[4];   // xyz = 3D world pos inside tank, w = brush radius
     float    tool_vel_strength[4]; // xyz = 3D drag vel or aim ray dir, w = strength
     uint32_t tool_params[4];       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
+
+    // v3.3 Pure-Shader Interactive HUD state (top-left panel)
+    float    hud_values[4]; // x = strength_norm [0..1], y = strength_raw [0.2..3.0], z = radius_norm [0..1], w = radius_raw [0.25..1.25]
+    uint32_t hud_state[4];  // x = hud_flags, y = hover_id (0..8), z = active_tool (0..3), w = dpi_scale_x100
 };
-static_assert(sizeof(RenderUBO) == 416, "RenderUBO size mismatch");
+static_assert(sizeof(RenderUBO) == 448, "RenderUBO size mismatch");
 
 // Push constants for depth_smooth.comp (16 bytes)
 struct SmoothPushConstants {

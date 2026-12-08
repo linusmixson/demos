@@ -59,11 +59,53 @@ const uint VIZ_FLUID_ONLY         = 1u;
 const uint VIZ_AIR_VOLUME         = 2u;
 const uint VIZ_PRESSURE_PARTICLES = 3u;
 
-// v3.2 Interactive 3D Tool Modes
+// v3.2 Interactive 3D Tool Modes & v3.3 Parameter Ranges
 const uint TOOL_STIR   = 0u; // Spherical velocity-coupling wave paddle
 const uint TOOL_AIRJET = 1u; // Aimed pneumatic jet along mouse ray
 const uint TOOL_VORTEX = 2u; // Swirling whirlpool + low-pressure core
 const uint TOOL_BLAST  = 3u; // Radial pressure shockwave (or suction when invert=1)
+
+const float TOOL_STRENGTH_MIN = 0.20;
+const float TOOL_STRENGTH_MAX = 3.00;
+const float TOOL_RADIUS_MIN   = 0.25;
+const float TOOL_RADIUS_MAX   = 1.25;
+
+// v3.3 Pure-Shader HUD Flags & Hover IDs (shared 1:1 between C++ hit-test and GLSL render)
+const uint HUD_FLAG_SHOW          = 1u << 0u;
+const uint HUD_FLAG_DROPDOWN      = 1u << 1u;
+const uint HUD_FLAG_INVERT        = 1u << 2u;
+const uint HUD_FLAG_DRAG_STRENGTH = 1u << 3u;
+const uint HUD_FLAG_DRAG_RADIUS   = 1u << 4u;
+
+const uint HUD_HOVER_NONE     = 0u;
+const uint HUD_HOVER_DROPDOWN = 1u;
+const uint HUD_HOVER_ITEM_0   = 2u;
+const uint HUD_HOVER_ITEM_1   = 3u;
+const uint HUD_HOVER_ITEM_2   = 4u;
+const uint HUD_HOVER_ITEM_3   = 5u;
+const uint HUD_HOVER_STRENGTH = 6u;
+const uint HUD_HOVER_RADIUS   = 7u;
+const uint HUD_HOVER_INVERT   = 8u;
+
+// v3.3 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
+const float HUD_PANEL_X     = 18.0;
+const float HUD_PANEL_Y     = 18.0;
+const float HUD_PANEL_W     = 244.0;
+const float HUD_PANEL_H     = 196.0; // y = 18..214
+const float HUD_INNER_X0    = 30.0;
+const float HUD_INNER_X1    = 250.0; // width = 220
+const float HUD_TRACK_X0    = 36.0;
+const float HUD_TRACK_X1    = 244.0; // slider track width = 208
+const float HUD_DROPDOWN_Y0 = 40.0;
+const float HUD_DROPDOWN_Y1 = 68.0;
+const float HUD_MENU_Y0     = 70.0;
+const float HUD_MENU_ROW_H  = 30.0;  // 4 rows: y = 70..190
+const float HUD_STRENGTH_Y0 = 92.0;
+const float HUD_STRENGTH_Y1 = 114.0; // track center y = 103
+const float HUD_RADIUS_Y0   = 138.0;
+const float HUD_RADIUS_Y1   = 160.0; // track center y = 149
+const float HUD_INVERT_Y0   = 172.0;
+const float HUD_INVERT_Y1   = 200.0;
 
 // SimUBO.flags bitmask
 const uint SIM_FLAG_STATS        = 1u << 0u; // Reset stats & run fused pass-0 particle stats in g2p_advect
@@ -309,6 +351,10 @@ layout(std140, set = 1, binding = 0) uniform RenderUBO {
     vec4  tool_pos_radius;   // xyz = 3D world pos inside tank, w = brush radius
     vec4  tool_vel_strength; // xyz = 3D drag vel or aim ray dir, w = strength
     uvec4 tool_params;       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
+
+    // v3.3 Pure-Shader Interactive HUD state (top-left panel)
+    vec4  hud_values; // x = strength_norm [0..1], y = strength_raw [0.2..3.0], z = radius_norm [0..1], w = radius_raw [0.25..1.25]
+    uvec4 hud_state;  // x = hud_flags, y = hover_id (0..8), z = active_tool (0..3), w = dpi_scale_x100
 } ren;
 #endif
 

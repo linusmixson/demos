@@ -297,6 +297,130 @@ def main() -> int:
         errors.append(f"[air_visibility] Boosted air pressure barely visible (MAD={air_mad:.2f} < 4.0)")
     report["air_visibility_mad"] = round(air_mad, 3)
 
+    # 4. Verify parameterized tool strength scaling (0.3x vs 1.0x vs 3.0x on vortex + 3.0x stability on stir & blast)
+    strength_results: dict[str, dict[str, Any]] = {}
+    vortex_kes: list[float] = []
+    vortex_min_ps: list[float] = []
+    for s_val in (0.3, 1.0, 3.0):
+        lbl = f"vortex_s{str(s_val).replace('.', 'p')}"
+        s_data, _ = run_case(
+            args.bin,
+            lbl,
+            "air_cannon",
+            140,
+            args.out_dir / lbl,
+            [
+                "--tool", "vortex",
+                "--tool-pos", "4.3,1.25,2.0",
+                "--tool-vel", "0.0,0.0,0.0",
+                "--tool-radius", "0.70",
+                "--tool-strength", f"{s_val:.2f}",
+                "--tool-end-frame", "70",
+            ],
+            particles=args.particles,
+            screenshot_every=0,
+        )
+        sfr = s_data["frames"]
+        errors.extend(check_integrity(lbl, sfr, args.particles))
+        p_ke = max(f["total_kinetic_energy"] for f in sfr[:70])
+        min_p = min(f["min_air_pressure"] for f in sfr[:70])
+        f_end_ke = sfr[-1]["total_kinetic_energy"]
+        vortex_kes.append(p_ke)
+        vortex_min_ps.append(min_p)
+        print(f"  [{lbl}] peak_KE={p_ke:.1f} -> f139_KE={f_end_ke:.1f}, min_airP={min_p:.2f}")
+        if f_end_ke >= p_ke * 0.85:
+            errors.append(f"[{lbl}] Energy did not decay after release ({p_ke:.1f} -> {f_end_ke:.1f})")
+        strength_results[lbl] = {"peak_ke": p_ke, "final_ke": f_end_ke, "min_air_p": min_p}
+
+    if not (vortex_kes[0] < vortex_kes[1] < vortex_kes[2]):
+        errors.append(f"[strength_scaling] Vortex KE not strictly monotonic across 0.3/1.0/3.0: {vortex_kes}")
+    if not (vortex_min_ps[0] > vortex_min_ps[1] > vortex_min_ps[2]):
+        errors.append(
+            f"[strength_scaling] Vortex low-pressure core not monotonically stronger across 0.3/1.0/3.0: {vortex_min_ps}"
+        )
+
+    for lbl, extra in (
+        (
+            "stir_s3p0",
+            [
+                "--tool", "stir",
+                "--tool-pos", "4.3,1.15,2.0",
+                "--tool-vel", "8.0,1.5,0.0",
+                "--tool-radius", "0.65",
+                "--tool-strength", "3.0",
+                "--tool-end-frame", "70",
+            ],
+        ),
+        (
+            "blast_s3p0",
+            [
+                "--tool", "blast",
+                "--tool-invert", "0",
+                "--tool-pos", "4.3,1.45,2.0",
+                "--tool-vel", "0.0,0.0,0.0",
+                "--tool-radius", "0.65",
+                "--tool-strength", "3.0",
+                "--tool-end-frame", "70",
+            ],
+        ),
+    ):
+        s_data, _ = run_case(
+            args.bin, lbl, "air_cannon", 240, args.out_dir / lbl, extra, particles=args.particles, screenshot_every=0
+        )
+        sfr = s_data["frames"]
+        errors.extend(check_integrity(lbl, sfr, args.particles))
+        p_ke = max(f["total_kinetic_energy"] for f in sfr[:120])
+        f_end_ke = sfr[-1]["total_kinetic_energy"]
+        print(f"  [{lbl}] peak120_KE={p_ke:.1f} -> f239_KE={f_end_ke:.1f}, maxV={max(f['max_speed'] for f in sfr):.2f}")
+        if f_end_ke >= p_ke * 0.85:
+            errors.append(f"[{lbl}] High-strength 3.0x did not decay cleanly ({p_ke:.1f} -> {f_end_ke:.1f})")
+        strength_results[lbl] = {"peak_ke": p_ke, "final_ke": f_end_ke}
+    report["strength_scaling"] = strength_results
+
+    # 5. Verify pure-shader HUD panel (--show-hud closed vs --show-hud --hud-dropdown-open open)
+    _, hud_closed_pngs = run_case(
+        args.bin,
+        "hud_closed",
+        "air_cannon",
+        61,
+        args.out_dir / "hud_closed",
+        [
+            "--tool", "vortex",
+            "--tool-pos", "4.3,1.25,2.0",
+            "--tool-radius", "0.70",
+            "--tool-strength", "2.2",
+            "--show-hud",
+        ],
+        particles=args.particles,
+        screenshot_every=60,
+    )
+    _, hud_open_pngs = run_case(
+        args.bin,
+        "hud_open",
+        "air_cannon",
+        61,
+        args.out_dir / "hud_open",
+        [
+            "--tool", "vortex",
+            "--tool-pos", "4.3,1.25,2.0",
+            "--tool-radius", "0.70",
+            "--tool-strength", "2.2",
+            "--show-hud",
+            "--hud-dropdown-open",
+        ],
+        particles=args.particles,
+        screenshot_every=60,
+    )
+    hud_mad = mad_rgb(hud_closed_pngs[-1], hud_open_pngs[-1])
+    print(f"\n  HUD dropdown delta (closed vs open): MAD = {hud_mad:.2f}")
+    if hud_mad < 0.4:
+        errors.append(f"[hud] Dropdown open vs closed barely differs (MAD={hud_mad:.2f})")
+    report["hud_screenshots"] = {
+        "closed": str(hud_closed_pngs[-1]),
+        "open": str(hud_open_pngs[-1]),
+        "mad": round(hud_mad, 3),
+    }
+
     report["errors"] = errors
     rp = args.out_dir / "tools_report.json"
     rp.write_text(json.dumps(report, indent=2), encoding="utf-8")

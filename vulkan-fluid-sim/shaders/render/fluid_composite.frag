@@ -542,6 +542,13 @@ vec3 shadeNozzle(vec3 p, vec3 n, vec3 rd, bool is_inner_ring) {
     return metal;
 }
 
+vec3 toolAccentColor(uint mode, bool invert) {
+    if (mode == TOOL_STIR)   return vec3(0.30, 0.96, 1.00); // crisp cyan-white paddle
+    if (mode == TOOL_AIRJET) return vec3(1.00, 0.62, 0.14); // warm golden-amber blower
+    if (mode == TOOL_VORTEX) return invert ? vec3(0.76, 0.34, 1.00) : vec3(0.14, 0.88, 1.00);
+    return invert ? vec3(0.22, 0.76, 1.00) : vec3(1.00, 0.32, 0.10); // suction cyan vs blast coral-amber
+}
+
 // =============================================================================
 // Interactive 3D Tool Cursor (v3.2: Stir / AirJet / Vortex / PressureBlast)
 // Pure analytical ray-sphere + 3D velocity arrow, depth-tested against fluid!
@@ -555,17 +562,7 @@ vec3 shadeToolCursor(vec3 base_col, vec3 ro, vec3 rd, float t_fluid) {
     bool  invert  = (ren.tool_params.z != 0u);
     float sim_t   = ren.domain_max.w;
 
-    // Distinct high-contrast color coding per tool mode
-    vec3 accent;
-    if (mode == TOOL_STIR) {
-        accent = vec3(0.30, 0.96, 1.00); // crisp cyan-white paddle
-    } else if (mode == TOOL_AIRJET) {
-        accent = vec3(1.00, 0.62, 0.14); // warm golden-amber blower
-    } else if (mode == TOOL_VORTEX) {
-        accent = invert ? vec3(0.76, 0.34, 1.00) : vec3(0.14, 0.88, 1.00); // electric cyan/violet whirlpool
-    } else {
-        accent = invert ? vec3(0.22, 0.76, 1.00) : vec3(1.00, 0.32, 0.10); // suction cyan vs blast coral-amber
-    }
+    vec3 accent = toolAccentColor(mode, invert);
 
     float state_gain = is_active ? 1.0 : 0.46; // subtle hover preview vs vibrant active brush
     vec3 col = base_col;
@@ -665,16 +662,26 @@ vec3 shadeToolCursor(vec3 base_col, vec3 ro, vec3 rd, float t_fluid) {
 }
 
 // =============================================================================
-// Minimal 3x5 Shader Bitmap Font & Air Pressure Legend Bar (Zero CPU UI!)
+// Compact 3x5 Shader Bitmap Font, Air Pressure Legend & v3.3 Interactive HUD
+// (100% Pure Vulkan Shader UI — zero third-party UI libraries!)
 // =============================================================================
 bool sampleGlyph(int ch, int cx, int cy) {
     if (cx < 0 || cx >= 3 || cy < 0 || cy >= 5) return false;
     uint bits = 0u;
     if      (ch == 65) bits = (2u<<12)|(5u<<9)|(7u<<6)|(5u<<3)|5u; // A
+    else if (ch == 66) bits = (6u<<12)|(5u<<9)|(6u<<6)|(5u<<3)|6u; // B
+    else if (ch == 67) bits = (3u<<12)|(4u<<9)|(4u<<6)|(4u<<3)|3u; // C
     else if (ch == 68) bits = (6u<<12)|(5u<<9)|(5u<<6)|(5u<<3)|6u; // D
     else if (ch == 69) bits = (7u<<12)|(4u<<9)|(6u<<6)|(4u<<3)|7u; // E
+    else if (ch == 70) bits = (7u<<12)|(4u<<9)|(6u<<6)|(4u<<3)|4u; // F
+    else if (ch == 71) bits = (3u<<12)|(4u<<9)|(5u<<6)|(5u<<3)|3u; // G
+    else if (ch == 72) bits = (5u<<12)|(5u<<9)|(7u<<6)|(5u<<3)|5u; // H
     else if (ch == 73) bits = (7u<<12)|(2u<<9)|(2u<<6)|(2u<<3)|7u; // I
+    else if (ch == 74) bits = (1u<<12)|(1u<<9)|(1u<<6)|(5u<<3)|2u; // J
+    else if (ch == 75) bits = (5u<<12)|(5u<<9)|(6u<<6)|(5u<<3)|5u; // K
     else if (ch == 76) bits = (4u<<12)|(4u<<9)|(4u<<6)|(4u<<3)|7u; // L
+    else if (ch == 77) bits = (5u<<12)|(7u<<9)|(7u<<6)|(5u<<3)|5u; // M
+    else if (ch == 78) bits = (6u<<12)|(5u<<9)|(5u<<6)|(5u<<3)|5u; // N
     else if (ch == 79) bits = (2u<<12)|(5u<<9)|(5u<<6)|(5u<<3)|2u; // O
     else if (ch == 80) bits = (6u<<12)|(5u<<9)|(6u<<6)|(4u<<3)|4u; // P
     else if (ch == 82) bits = (6u<<12)|(5u<<9)|(6u<<6)|(5u<<3)|5u; // R
@@ -682,14 +689,373 @@ bool sampleGlyph(int ch, int cx, int cy) {
     else if (ch == 84) bits = (7u<<12)|(2u<<9)|(2u<<6)|(2u<<3)|2u; // T
     else if (ch == 85) bits = (5u<<12)|(5u<<9)|(5u<<6)|(5u<<3)|7u; // U
     else if (ch == 86) bits = (5u<<12)|(5u<<9)|(5u<<6)|(5u<<3)|2u; // V
+    else if (ch == 87) bits = (5u<<12)|(5u<<9)|(7u<<6)|(7u<<3)|5u; // W
+    else if (ch == 88) bits = (5u<<12)|(5u<<9)|(2u<<6)|(5u<<3)|5u; // X
+    else if (ch == 48) bits = (7u<<12)|(5u<<9)|(5u<<6)|(5u<<3)|7u; // 0
+    else if (ch == 49) bits = (2u<<12)|(6u<<9)|(2u<<6)|(2u<<3)|7u; // 1
+    else if (ch == 50) bits = (6u<<12)|(1u<<9)|(2u<<6)|(4u<<3)|7u; // 2
+    else if (ch == 51) bits = (6u<<12)|(1u<<9)|(2u<<6)|(1u<<3)|6u; // 3
+    else if (ch == 52) bits = (5u<<12)|(5u<<9)|(7u<<6)|(1u<<3)|1u; // 4
+    else if (ch == 53) bits = (7u<<12)|(4u<<9)|(6u<<6)|(1u<<3)|6u; // 5
+    else if (ch == 54) bits = (3u<<12)|(4u<<9)|(7u<<6)|(5u<<3)|7u; // 6
+    else if (ch == 55) bits = (7u<<12)|(1u<<9)|(2u<<6)|(2u<<3)|2u; // 7
+    else if (ch == 56) bits = (7u<<12)|(5u<<9)|(7u<<6)|(5u<<3)|7u; // 8
+    else if (ch == 57) bits = (7u<<12)|(5u<<9)|(7u<<6)|(1u<<3)|6u; // 9
     else if (ch == 45) bits = (0u<<12)|(0u<<9)|(7u<<6)|(0u<<3)|0u; // -
     else if (ch == 43) bits = (0u<<12)|(2u<<9)|(7u<<6)|(2u<<3)|0u; // +
-    else if (ch == 48) bits = (7u<<12)|(5u<<9)|(5u<<6)|(5u<<3)|7u; // 0
+    else if (ch == 46) bits = (0u<<12)|(0u<<9)|(0u<<6)|(0u<<3)|2u; // .
     else if (ch == 47) bits = (1u<<12)|(1u<<9)|(2u<<6)|(4u<<3)|4u; // /
+    else if (ch == 58) bits = (0u<<12)|(2u<<9)|(0u<<6)|(2u<<3)|0u; // :
     else return false;
 
     int bit_idx = (4 - cy) * 3 + (2 - cx);
     return ((bits >> uint(bit_idx)) & 1u) != 0u;
+}
+
+float sdRoundBox(vec2 p, vec2 bmin, vec2 bmax, float r) {
+    vec2 center = 0.5 * (bmin + bmax);
+    vec2 half_sz = 0.5 * (bmax - bmin);
+    vec2 q = abs(p - center) - (half_sz - vec2(r));
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// Lookup character at index `slot` for each tool name (zero loop overhead!)
+int toolNameChar(uint tool_id, bool invert, bool menu_mode, int slot) {
+    if (tool_id == TOOL_STIR) {
+        const int s[11] = int[](83,84,73,82,32,80,65,68,68,76,69); // "STIR PADDLE"
+        return (slot >= 0 && slot < 11) ? s[slot] : 0;
+    } else if (tool_id == TOOL_AIRJET) {
+        const int s[7] = int[](65,73,82,32,74,69,84); // "AIR JET"
+        return (slot >= 0 && slot < 7) ? s[slot] : 0;
+    } else if (tool_id == TOOL_VORTEX) {
+        const int s[6] = int[](86,79,82,84,69,88); // "VORTEX"
+        return (slot >= 0 && slot < 6) ? s[slot] : 0;
+    } else {
+        if (menu_mode) {
+            const int s[15] = int[](66,76,65,83,84,32,47,32,83,85,67,84,73,79,78); // "BLAST / SUCTION"
+            return (slot >= 0 && slot < 15) ? s[slot] : 0;
+        } else if (invert) {
+            const int s[7] = int[](83,85,67,84,73,79,78); // "SUCTION"
+            return (slot >= 0 && slot < 7) ? s[slot] : 0;
+        } else {
+            const int s[5] = int[](66,76,65,83,84); // "BLAST"
+            return (slot >= 0 && slot < 5) ? s[slot] : 0;
+        }
+    }
+}
+
+vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
+    uint flags = ren.hud_state.x;
+    if ((flags & HUD_FLAG_SHOW) == 0u) return srgb_col;
+
+    float dpi = max(float(ren.hud_state.w) * 0.01, 0.5);
+    vec2 p = frag_xy / dpi;
+
+    // Fast bounding-box early-out (>96% of pixels exit in 1 branch!)
+    vec2 pmin = vec2(HUD_PANEL_X, HUD_PANEL_Y);
+    vec2 pmax = vec2(HUD_PANEL_X + HUD_PANEL_W, HUD_PANEL_Y + HUD_PANEL_H);
+    if (p.x < pmin.x - 10.0 || p.x > pmax.x + 10.0 ||
+        p.y < pmin.y - 10.0 || p.y > pmax.y + 12.0) {
+        return srgb_col;
+    }
+
+    bool dropdown_open = (flags & HUD_FLAG_DROPDOWN) != 0u;
+    bool invert_on     = (flags & HUD_FLAG_INVERT) != 0u;
+    bool drag_str      = (flags & HUD_FLAG_DRAG_STRENGTH) != 0u;
+    bool drag_rad      = (flags & HUD_FLAG_DRAG_RADIUS) != 0u;
+    uint hover_id      = ren.hud_state.y;
+    uint active_tool   = min(ren.hud_state.z, 3u);
+    vec3 accent        = toolAccentColor(active_tool, invert_on);
+
+    // 1. Frosted obsidian-navy glass panel + soft drop shadow
+    float d_panel = sdRoundBox(p, pmin, pmax, 10.0);
+    float d_shad  = sdRoundBox(p - vec2(0.0, 3.0), pmin, pmax, 10.0);
+    vec3 res = srgb_col;
+    if (d_panel > 0.0 && d_shad < 10.0) {
+        float shad = exp(-max(d_shad, 0.0) * 0.42) * 0.45;
+        res *= (1.0 - shad);
+    }
+    if (d_panel > 1.0) return res;
+
+    float panel_cov = smoothstep(1.0, -0.5, d_panel);
+    float panel_bdr = smoothstep(1.25, 0.0, abs(d_panel));
+    float top_grad  = clamp((p.y - pmin.y) / HUD_PANEL_H, 0.0, 1.0);
+    vec3 panel_bg   = mix(vec3(0.068, 0.095, 0.148), vec3(0.042, 0.058, 0.094), top_grad);
+    res = mix(res, panel_bg, panel_cov * 0.84);
+    res = mix(res, vec3(0.32, 0.50, 0.72), panel_bdr * 0.62);
+
+    // 2. Panel Header ("INTERACTIVE TOOL" at x=30, y=24..34, 2x crisp pixel font)
+    if (p.y >= 24.0 && p.y < 34.0 && p.x >= HUD_INNER_X0) {
+        int slot = int(floor((p.x - HUD_INNER_X0) / 8.0));
+        float ox = p.x - HUD_INNER_X0 - float(slot) * 8.0;
+        if (ox < 6.0 && slot >= 0 && slot < 16) {
+            const int hdr[16] = int[](73,78,84,69,82,65,67,84,73,86,69,32,84,79,79,76);
+            if (sampleGlyph(hdr[slot], int(ox * 0.5), int((p.y - 24.0) * 0.5))) {
+                res = mix(res, vec3(0.62, 0.76, 0.90), 0.88);
+            }
+        }
+    }
+
+    // 3. Tool Dropdown Button (x = 30..250, y = 40..68)
+    float d_dd = sdRoundBox(p, vec2(HUD_INNER_X0, HUD_DROPDOWN_Y0), vec2(HUD_INNER_X1, HUD_DROPDOWN_Y1), 6.0);
+    if (d_dd <= 1.0) {
+        bool dd_hot = (hover_id == HUD_HOVER_DROPDOWN) || dropdown_open;
+        float cov = smoothstep(1.0, -0.5, d_dd);
+        float bdr = smoothstep(1.2, 0.0, abs(d_dd));
+        vec3 dd_bg = dd_hot ? vec3(0.115, 0.165, 0.250) : vec3(0.082, 0.118, 0.182);
+        vec3 dd_bc = dd_hot ? mix(accent, vec3(0.85, 0.95, 1.0), 0.30) : vec3(0.30, 0.46, 0.66);
+        res = mix(res, dd_bg, cov * 0.94);
+        res = mix(res, dd_bc, bdr * (dd_hot ? 0.90 : 0.65));
+
+        // Colored tool badge dot at (43, 54)
+        float d_dot = length(p - vec2(43.0, 54.0)) - 4.2;
+        if (d_dot < 3.0) {
+            float glow = exp(-max(d_dot, 0.0) * 1.1) * 0.45;
+            res += accent * glow;
+            res = mix(res, mix(accent, vec3(1.0), 0.15), smoothstep(0.8, -0.4, d_dot));
+        }
+
+        // Active tool name at x=55, y=49..59
+        if (p.y >= 49.0 && p.y < 59.0 && p.x >= 55.0 && p.x < 220.0) {
+            int slot = int(floor((p.x - 55.0) / 8.0));
+            float ox = p.x - 55.0 - float(slot) * 8.0;
+            if (ox < 6.0) {
+                int ch = toolNameChar(active_tool, invert_on, false, slot);
+                if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 49.0) * 0.5))) {
+                    res = mix(res, vec3(0.95, 0.98, 1.00), 0.96);
+                }
+            }
+        }
+
+        // Crisp dropdown chevron at (236, 54): down (v) when closed, up (^) when open (+Y is down!)
+        vec2 cp = p - vec2(236.0, 54.0);
+        if (dropdown_open) cp.y = -cp.y;
+        float chev = abs(cp.y - (2.2 - abs(cp.x)));
+        if (abs(cp.x) <= 4.4 && chev < 1.35) {
+            res = mix(res, vec3(0.80, 0.90, 1.00), smoothstep(1.35, 0.4, chev));
+        }
+    }
+
+    // 4. Strength Slider, Radius Slider & Invert Pill (rendered beneath open dropdown menu)
+    // --- Strength label + numeric readout ("STRENGTH" ... "1.0X") at y=78..88 ---
+    if (p.y >= 78.0 && p.y < 88.0) {
+        if (p.x >= HUD_INNER_X0 && p.x < 110.0) {
+            int slot = int(floor((p.x - HUD_INNER_X0) / 8.0));
+            float ox = p.x - HUD_INNER_X0 - float(slot) * 8.0;
+            if (ox < 6.0 && slot >= 0 && slot < 8) {
+                const int lbl[8] = int[](83,84,82,69,78,71,84,72); // "STRENGTH"
+                if (sampleGlyph(lbl[slot], int(ox * 0.5), int((p.y - 78.0) * 0.5))) {
+                    res = mix(res, vec3(0.76, 0.85, 0.94), 0.90);
+                }
+            }
+        } else if (p.x >= 218.0 && p.x < 250.0) {
+            int slot = int(floor((p.x - 218.0) / 8.0));
+            float ox = p.x - 218.0 - float(slot) * 8.0;
+            if (ox < 6.0 && slot >= 0 && slot < 4) {
+                int v10 = clamp(int(round(ren.hud_values.y * 10.0)), 0, 99);
+                int ch = (slot == 0) ? (48 + v10 / 10) :
+                         (slot == 1) ? 46 :
+                         (slot == 2) ? (48 + (v10 % 10)) : 88; // "X"
+                if (sampleGlyph(ch, int(ox * 0.5), int((p.y - 78.0) * 0.5))) {
+                    res = mix(res, mix(accent, vec3(1.0), 0.45), 0.96);
+                }
+            }
+        }
+    }
+
+    // --- Strength Slider Track & Thumb (y center = 103) ---
+    {
+        float ty = 0.5 * (HUD_STRENGTH_Y0 + HUD_STRENGTH_Y1); // 103.0
+        float norm = clamp(ren.hud_values.x, 0.0, 1.0);
+        float thumb_x = mix(HUD_TRACK_X0, HUD_TRACK_X1, norm);
+        bool hot = (hover_id == HUD_HOVER_STRENGTH) || drag_str;
+
+        float d_trk = sdRoundBox(p, vec2(HUD_TRACK_X0, ty - 2.6), vec2(HUD_TRACK_X1, ty + 2.6), 2.6);
+        if (d_trk <= 1.0) {
+            float cov = smoothstep(1.0, -0.5, d_trk);
+            vec3 trk_col = (p.x <= thumb_x)
+                ? mix(accent * 0.72, accent * 1.15, clamp((p.x - HUD_TRACK_X0) / max(thumb_x - HUD_TRACK_X0, 1.0), 0.0, 1.0))
+                : vec3(0.11, 0.155, 0.235);
+            res = mix(res, trk_col, cov * 0.95);
+        }
+
+        float thumb_r = hot ? 7.6 : 6.2;
+        float d_th = length(p - vec2(thumb_x, ty)) - thumb_r;
+        if (d_th < 6.0) {
+            if (hot) res += accent * exp(-max(d_th, 0.0) * 0.65) * 0.42;
+            float cov = smoothstep(0.9, -0.4, d_th);
+            float rim = smoothstep(1.4, 0.0, abs(d_th));
+            res = mix(res, vec3(0.94, 0.98, 1.00), cov);
+            res = mix(res, accent, rim * (hot ? 0.95 : 0.75));
+        }
+    }
+
+    // --- Radius label + numeric readout ("RADIUS" ... "0.55M") at y=124..134 ---
+    if (p.y >= 124.0 && p.y < 134.0) {
+        if (p.x >= HUD_INNER_X0 && p.x < 96.0) {
+            int slot = int(floor((p.x - HUD_INNER_X0) / 8.0));
+            float ox = p.x - HUD_INNER_X0 - float(slot) * 8.0;
+            if (ox < 6.0 && slot >= 0 && slot < 6) {
+                const int lbl[6] = int[](82,65,68,73,85,83); // "RADIUS"
+                if (sampleGlyph(lbl[slot], int(ox * 0.5), int((p.y - 124.0) * 0.5))) {
+                    res = mix(res, vec3(0.76, 0.85, 0.94), 0.90);
+                }
+            }
+        } else if (p.x >= 210.0 && p.x < 250.0) {
+            int slot = int(floor((p.x - 210.0) / 8.0));
+            float ox = p.x - 210.0 - float(slot) * 8.0;
+            if (ox < 6.0 && slot >= 0 && slot < 5) {
+                int v100 = clamp(int(round(ren.hud_values.w * 100.0)), 0, 999);
+                int ch = (slot == 0) ? (48 + v100 / 100) :
+                         (slot == 1) ? 46 :
+                         (slot == 2) ? (48 + (v100 / 10) % 10) :
+                         (slot == 3) ? (48 + (v100 % 10)) : 77; // "M"
+                if (sampleGlyph(ch, int(ox * 0.5), int((p.y - 124.0) * 0.5))) {
+                    res = mix(res, mix(accent, vec3(1.0), 0.45), 0.96);
+                }
+            }
+        }
+    }
+
+    // --- Radius Slider Track & Thumb (y center = 149) ---
+    {
+        float ty = 0.5 * (HUD_RADIUS_Y0 + HUD_RADIUS_Y1); // 149.0
+        float norm = clamp(ren.hud_values.z, 0.0, 1.0);
+        float thumb_x = mix(HUD_TRACK_X0, HUD_TRACK_X1, norm);
+        bool hot = (hover_id == HUD_HOVER_RADIUS) || drag_rad;
+
+        float d_trk = sdRoundBox(p, vec2(HUD_TRACK_X0, ty - 2.6), vec2(HUD_TRACK_X1, ty + 2.6), 2.6);
+        if (d_trk <= 1.0) {
+            float cov = smoothstep(1.0, -0.5, d_trk);
+            vec3 trk_col = (p.x <= thumb_x)
+                ? mix(vec3(0.18, 0.62, 0.88), vec3(0.36, 0.92, 1.00), clamp((p.x - HUD_TRACK_X0) / max(thumb_x - HUD_TRACK_X0, 1.0), 0.0, 1.0))
+                : vec3(0.11, 0.155, 0.235);
+            res = mix(res, trk_col, cov * 0.95);
+        }
+
+        float thumb_r = hot ? 7.6 : 6.2;
+        float d_th = length(p - vec2(thumb_x, ty)) - thumb_r;
+        if (d_th < 6.0) {
+            if (hot) res += vec3(0.30, 0.88, 1.00) * exp(-max(d_th, 0.0) * 0.65) * 0.42;
+            float cov = smoothstep(0.9, -0.4, d_th);
+            float rim = smoothstep(1.4, 0.0, abs(d_th));
+            res = mix(res, vec3(0.94, 0.98, 1.00), cov);
+            res = mix(res, vec3(0.32, 0.88, 1.00), rim * (hot ? 0.95 : 0.75));
+        }
+    }
+
+    // --- Invert Toggle Pill (x = 30..250, y = 172..200) ---
+    float d_inv = sdRoundBox(p, vec2(HUD_INNER_X0, HUD_INVERT_Y0), vec2(HUD_INNER_X1, HUD_INVERT_Y1), 6.0);
+    if (d_inv <= 1.0) {
+        bool inv_hot = (hover_id == HUD_HOVER_INVERT);
+        float cov = smoothstep(1.0, -0.5, d_inv);
+        float bdr = smoothstep(1.2, 0.0, abs(d_inv));
+        vec3 inv_bg = invert_on
+            ? (inv_hot ? vec3(0.10, 0.30, 0.46) : vec3(0.08, 0.24, 0.38))
+            : (inv_hot ? vec3(0.11, 0.155, 0.235) : vec3(0.075, 0.108, 0.168));
+        vec3 inv_bc = invert_on
+            ? vec3(0.32, 0.88, 1.00)
+            : (inv_hot ? vec3(0.46, 0.64, 0.84) : vec3(0.26, 0.40, 0.58));
+        res = mix(res, inv_bg, cov * 0.94);
+        res = mix(res, inv_bc, bdr * (invert_on ? 0.95 : 0.65));
+
+        // Label: "MODE: NORMAL" or "MODE: INVERT" at x=42, y=181..191
+        if (p.y >= 181.0 && p.y < 191.0 && p.x >= 42.0 && p.x < 146.0) {
+            int slot = int(floor((p.x - 42.0) / 8.0));
+            float ox = p.x - 42.0 - float(slot) * 8.0;
+            if (ox < 6.0 && slot >= 0 && slot < 12) {
+                int ch = 0;
+                if (invert_on) {
+                    const int s[12] = int[](77,79,68,69,58,32,73,78,86,69,82,84); // "MODE: INVERT"
+                    ch = s[slot];
+                } else {
+                    const int s[12] = int[](77,79,68,69,58,32,78,79,82,77,65,76); // "MODE: NORMAL"
+                    ch = s[slot];
+                }
+                if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 181.0) * 0.5))) {
+                    res = mix(res, invert_on ? vec3(0.75, 0.98, 1.00) : vec3(0.86, 0.92, 0.98), 0.94);
+                }
+            }
+        }
+
+        // Toggle switch indicator on right of pill (x=222..240, y=186)
+        float d_sw = sdRoundBox(p, vec2(220.0, 180.0), vec2(242.0, 192.0), 6.0);
+        if (d_sw <= 0.8) {
+            res = mix(res, invert_on ? vec3(0.22, 0.78, 0.98) : vec3(0.16, 0.22, 0.32), smoothstep(0.8, -0.4, d_sw));
+        }
+        float knob_x = invert_on ? 236.0 : 226.0;
+        float d_kn = length(p - vec2(knob_x, 186.0)) - 4.2;
+        if (d_kn <= 0.8) {
+            res = mix(res, vec3(0.96, 0.99, 1.00), smoothstep(0.8, -0.4, d_kn));
+        }
+    }
+
+    // 5. Open Dropdown Menu Popover (rendered ON TOP of sliders when HUD_FLAG_DROPDOWN is set!)
+    if (dropdown_open) {
+        vec2 mmin = vec2(HUD_INNER_X0, HUD_MENU_Y0);
+        vec2 mmax = vec2(HUD_INNER_X1, HUD_MENU_Y0 + 4.0 * HUD_MENU_ROW_H);
+        float d_menu = sdRoundBox(p, mmin, mmax, 7.0);
+        float d_mshd = sdRoundBox(p - vec2(0.0, 4.0), mmin, mmax, 7.0);
+        if (d_menu > 0.0 && d_mshd < 10.0) {
+            res *= (1.0 - exp(-max(d_mshd, 0.0) * 0.45) * 0.62);
+        }
+        if (d_menu <= 1.0) {
+            float mcov = smoothstep(1.0, -0.5, d_menu);
+            float mbdr = smoothstep(1.25, 0.0, abs(d_menu));
+            res = mix(res, vec3(0.052, 0.078, 0.128), mcov * 0.97);
+
+            // Identify row 0..3
+            int row = clamp(int(floor((p.y - HUD_MENU_Y0) / HUD_MENU_ROW_H)), 0, 3);
+            uint urow = uint(row);
+            float row_y0 = HUD_MENU_Y0 + float(row) * HUD_MENU_ROW_H;
+            float row_cy = row_y0 + 0.5 * HUD_MENU_ROW_H;
+            bool row_sel = (urow == active_tool);
+            bool row_hot = (hover_id == (HUD_HOVER_ITEM_0 + urow));
+            vec3 row_acc = toolAccentColor(urow, (urow == TOOL_BLAST) ? invert_on : false);
+
+            if (row_hot) {
+                res = mix(res, mix(vec3(0.14, 0.21, 0.32), row_acc, 0.22), mcov * 0.92);
+            } else if (row_sel) {
+                res = mix(res, mix(vec3(0.09, 0.14, 0.22), row_acc, 0.16), mcov * 0.90);
+            }
+
+            // Selected row left accent bar
+            if (row_sel && p.x >= HUD_INNER_X0 + 2.0 && p.x <= HUD_INNER_X0 + 5.0 &&
+                p.y >= row_y0 + 5.0 && p.y <= row_y0 + HUD_MENU_ROW_H - 5.0) {
+                res = mix(res, row_acc, 0.95);
+            }
+
+            // Row separator lines
+            if (row > 0 && abs(p.y - row_y0) < 0.6 && p.x > HUD_INNER_X0 + 8.0 && p.x < HUD_INNER_X1 - 8.0) {
+                res = mix(res, vec3(0.22, 0.34, 0.50), 0.55);
+            }
+
+            // Colored tool badge dot at (44, row_cy)
+            float d_rdot = length(p - vec2(44.0, row_cy)) - 4.0;
+            if (d_rdot < 2.5) {
+                res += row_acc * exp(-max(d_rdot, 0.0) * 1.1) * 0.38;
+                res = mix(res, mix(row_acc, vec3(1.0), 0.15), smoothstep(0.8, -0.4, d_rdot));
+            }
+
+            // Row label at x=56, y=row_cy-5..row_cy+5 (exact 2x crisp pixel font)
+            float ty0 = row_cy - 5.0;
+            if (p.y >= ty0 && p.y < ty0 + 10.0 && p.x >= 56.0 && p.x < 242.0) {
+                int slot = int(floor((p.x - 56.0) / 8.0));
+                float ox = p.x - 56.0 - float(slot) * 8.0;
+                if (ox < 6.0) {
+                    int ch = toolNameChar(urow, invert_on, true, slot);
+                    if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - ty0) * 0.5))) {
+                        vec3 txt_c = (row_sel || row_hot) ? vec3(0.97, 0.99, 1.00) : vec3(0.80, 0.88, 0.96);
+                        res = mix(res, txt_c, 0.96);
+                    }
+                }
+            }
+
+            res = mix(res, vec3(0.42, 0.64, 0.88), mbdr * 0.88);
+        }
+    }
+
+    return res;
 }
 
 vec3 overlayLegend(vec3 srgb_col, vec2 frag_xy, vec2 vp, uint viz_mode) {
@@ -967,10 +1333,11 @@ void main() {
         color = mix(color, vec3(0.50, 0.78, 0.96), edge * 0.66);
     }
 
-    // 7. Filmic ACES Tone Mapping + Exact sRGB + Shader Legend + Dither
+    // 7. Filmic ACES Tone Mapping + Exact sRGB + Shader Legend + Interactive HUD + Dither
     vec3 mapped = acesToneMap(max(color, vec3(0.0)) * 1.14);
     vec3 display_srgb = linearToSrgb(mapped);
     display_srgb = overlayLegend(display_srgb, gl_FragCoord.xy, vp, viz_mode);
+    display_srgb = overlayToolHud(display_srgb, gl_FragCoord.xy);
 
     float dither = (ign(gl_FragCoord.xy + vec2(17.0, 31.0)) - 0.5) / 255.0;
     display_srgb = clamp(display_srgb + dither, 0.0, 1.0);

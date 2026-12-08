@@ -229,7 +229,8 @@ f16vec2 mgLoadRhsIR(int level, ivec3 dim, ivec3 c) {
 }
 
 // =============================================================================
-// v3.2 Interactive 3D Fluid & Air Tool Kernels (zero cost when inactive)
+// v3.3 Parameterized Interactive 3D Fluid & Air Tool Kernels (0.2x - 3.0x)
+// Zero cost when inactive (single uniform branch on sim.tool_params.y).
 // =============================================================================
 
 // Fluid-phase velocity impulse (applied consistently to grid_fluid_vel and FLIP particles)
@@ -245,6 +246,7 @@ vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
     float R      = max(sim.tool_pos_radius.w, 0.20);
     vec3  tvel   = sim.tool_vel_strength.xyz;
     float str    = clamp(sim.tool_vel_strength.w, 0.0, 3.0);
+    float str_t  = clamp(str / 3.0, 0.0, 1.0);
 
     vec3  rel    = pos - tpos;
     float r2     = dot(rel, rel);
@@ -256,13 +258,15 @@ vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
         float w = exp(-r2 / (0.48 * R * R)) * smoothstep(r_max, 0.0, r);
         float vlen = length(tvel);
         if (vlen > 0.12) {
-            vec3 v_tgt = clampSpeed(tvel * str, 15.0);
-            return clamp(w * 0.48, 0.0, 0.55) * (v_tgt - cur_vel);
+            // Smooth monotonic scaling from 0.2x gentle ripple -> 3.0x powerhouse wave-maker
+            vec3 v_tgt = clampSpeed(tvel * str, 24.0);
+            float k_blend = clamp(w * mix(0.28, 0.62, str_t), 0.0, 0.68);
+            return k_blend * (v_tgt - cur_vel);
         } else {
-            // Stationary click/hold: gentle radial wave displacement
+            // Stationary click/hold: smooth radial wave displacement
             vec3 rad = (r > 1e-4) ? (rel / r) : vec3(0.0, 1.0, 0.0);
             float sgn = invert ? -1.0 : 1.0;
-            return clampSpeed(rad * (sgn * 6.5 * str * w * dt), 1.5);
+            return clampSpeed(rad * (sgn * 7.0 * str * w * dt), 2.0);
         }
     } else if (mode == TOOL_VORTEX) {
         float r_xz2 = rel.x * rel.x + rel.z * rel.z;
@@ -277,8 +281,12 @@ vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
         vec3  tang = (r_xz > 1e-4) ? (vec3(-rel.z, 0.0, rel.x) * (sgn / r_xz)) : vec3(0.0);
         vec3  radx = (r_xz > 1e-4) ? (vec3(rel.x, 0.0, rel.z) / r_xz) : vec3(0.0);
         float rankine = r_xz / (r_xz + 0.32 * R);
-        vec3  v_tgt = tang * (10.5 * str * rankine) - radx * (1.8 * str * rankine) + vec3(0.0, 0.9 * str, 0.0);
-        return clamp(w * 0.28, 0.0, 0.36) * (v_tgt - cur_vel);
+        vec3  v_tgt = clampSpeed(
+            tang * (10.5 * str * rankine) - radx * (1.8 * str * rankine) + vec3(0.0, 0.9 * str, 0.0),
+            24.0
+        );
+        float k_blend = clamp(w * mix(0.20, 0.42, str_t), 0.0, 0.45);
+        return k_blend * (v_tgt - cur_vel);
     } else if (mode == TOOL_BLAST) {
         float r_max = R * 1.75;
         if (r2 >= r_max * r_max) return vec3(0.0);
@@ -286,12 +294,12 @@ vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
         float w   = smoothstep(r_max, 0.0, r) * (0.45 + 0.55 * exp(-r2 / (0.6 * R * R)));
         vec3  rad = (r > 1e-4) ? (rel / r) : vec3(0.0, 1.0, 0.0);
         if (!invert) {
-            // Radial pressure shockwave burst
-            return clampSpeed(rad * (20.0 * str * w * dt), 2.5);
+            // Radial pressure shockwave burst (linearly responsive across 0.2x..3.0x)
+            return clampSpeed(rad * (20.0 * str * w * dt), 2.8);
         } else {
             // Vacuum suction: pulls water inward and lifts a plume upward
             vec3 pull = (-rad * 11.0 + vec3(0.0, 16.5, 0.0)) * (str * w * dt);
-            return clampSpeed(pull, 2.5);
+            return clampSpeed(pull, 2.8);
         }
     }
     return vec3(0.0);
@@ -319,15 +327,15 @@ void applyInteractiveToolAir(vec3 pos, inout vec3 u_air, inout float dp, float d
         float vlen = length(tvel);
         vec3  rad = (r > 1e-4) ? (rel / r) : vec3(0.0, 1.0, 0.0);
         if (vlen > 0.12) {
-            vec3 v_tgt = clampSpeed(tvel * str, 18.0);
-            u_air = mix(u_air, v_tgt, clamp(w * 0.65, 0.0, 0.75));
+            vec3 v_tgt = clampSpeed(tvel * str, 28.0);
+            u_air = mix(u_air, v_tgt, clamp(w * 0.65, 0.0, 0.78));
             // Physical bow-wave (+dP ahead) & suction wake (-dP behind)
-            float dipole = clamp(dot(rad, v_tgt) * 0.55, -5.0, 5.0);
-            dp = mix(dp, dipole, clamp(w * 0.60, 0.0, 0.70));
+            float dipole = clamp(dot(rad, v_tgt) * 0.55, -10.0, 10.0);
+            dp = mix(dp, dipole, clamp(w * 0.62, 0.0, 0.74));
         } else {
             float sgn = invert ? -1.0 : 1.0;
-            u_air = mix(u_air, rad * (sgn * 8.0 * str), clamp(w * 0.45, 0.0, 0.55));
-            dp = mix(dp, sgn * 3.5 * str, clamp(w * 0.50, 0.0, 0.60));
+            u_air = mix(u_air, clampSpeed(rad * (sgn * 8.0 * str), 24.0), clamp(w * 0.45, 0.0, 0.58));
+            dp = mix(dp, clamp(sgn * 3.5 * str, -12.0, 12.0), clamp(w * 0.52, 0.0, 0.64));
         }
     } else if (mode == TOOL_AIRJET) {
         float dlen = length(tvel);
@@ -345,9 +353,11 @@ void applyInteractiveToolAir(vec3 pos, inout vec3 u_air, inout float dp, float d
         float w_len = smoothstep(len_back, 0.15 * R, along) * smoothstep(len_fwd, 0.65 * R, along);
         float w     = w_rad * w_len;
         float sgn   = invert ? -1.0 : 1.0;
-        vec3  swirl = cross(jdir, perp) * (4.0 * sgn);
-        vec3  v_tgt = jdir * (26.0 * str * sgn) + swirl;
-        float p_tgt = (invert ? -5.8 : 7.2) * str;
+        // Monotonic air jet speed across 0.2x..3.0x without early saturation at MAX_AIR_SPEED
+        float v_jet_mag = min(21.0 * pow(max(str, 0.05), 0.50), MAX_AIR_SPEED);
+        vec3  swirl = cross(jdir, perp) * (3.8 * sqrt(max(str, 0.05)) * sgn);
+        vec3  v_tgt = clampSpeed(jdir * (v_jet_mag * sgn) + swirl, MAX_AIR_SPEED);
+        float p_tgt = clamp((invert ? -5.8 : 7.2) * str, -26.0, 26.0);
 
         u_air = mix(u_air, v_tgt, clamp(w * 0.85, 0.0, 0.92));
         dp    = mix(dp,    p_tgt, clamp(w * 0.78, 0.0, 0.88));
@@ -363,24 +373,25 @@ void applyInteractiveToolAir(vec3 pos, inout vec3 u_air, inout float dp, float d
         float sgn  = invert ? -1.0 : 1.0;
         vec3  tang = (r_xz > 1e-4) ? (vec3(-rel.z, 0.0, rel.x) * (sgn / r_xz)) : vec3(0.0);
         float rankine = r_xz / (r_xz + 0.30 * R);
-        vec3  v_tgt = tang * (17.0 * str * rankine) + vec3(0.0, 2.2 * str, 0.0);
+        vec3  v_tgt = clampSpeed(tang * (17.0 * str * rankine) + vec3(0.0, 2.2 * str, 0.0), MAX_AIR_SPEED);
         u_air = mix(u_air, v_tgt, clamp(w * 0.68, 0.0, 0.78));
-        // Vivid low-pressure (-dP) cyclone vortex core
+        // Vivid low-pressure (-dP) cyclone vortex core scaling smoothly across 0.2x..3.0x
         float w_core = exp(-r_xz2 / (0.36 * R * R)) * w_y;
-        dp = mix(dp, -6.2 * str, clamp(w_core * 0.78, 0.0, 0.85));
+        dp = mix(dp, clamp(-6.2 * str, -24.0, 0.0), clamp(w_core * 0.78, 0.0, 0.86));
     } else if (mode == TOOL_BLAST) {
         float r_max = R * 1.85;
         if (r2 >= r_max * r_max) return;
         float r   = sqrt(r2);
         float w   = smoothstep(r_max, 0.0, r) * (0.40 + 0.60 * exp(-r2 / (0.65 * R * R)));
         vec3  rad = (r > 1e-4) ? (rel / r) : vec3(0.0, 1.0, 0.0);
+        float v_scale = pow(max(str, 0.05), 0.58);
         if (!invert) {
-            u_air = mix(u_air, rad * (24.0 * str), clamp(w * 0.80, 0.0, 0.88));
-            dp    = mix(dp,    10.5 * str,         clamp(w * 0.82, 0.0, 0.90));
+            u_air = mix(u_air, clampSpeed(rad * (20.0 * v_scale), MAX_AIR_SPEED), clamp(w * 0.80, 0.0, 0.88));
+            dp    = mix(dp,    clamp(10.5 * str, 0.0, 34.0),                      clamp(w * 0.82, 0.0, 0.90));
         } else {
-            vec3 v_in = -rad * (16.0 * str) + vec3(0.0, 8.0 * str, 0.0);
-            u_air = mix(u_air, v_in,      clamp(w * 0.78, 0.0, 0.86));
-            dp    = mix(dp,   -8.5 * str, clamp(w * 0.82, 0.0, 0.90));
+            vec3 v_in = clampSpeed(-rad * (14.5 * v_scale) + vec3(0.0, 7.5 * v_scale, 0.0), MAX_AIR_SPEED);
+            u_air = mix(u_air, v_in,                          clamp(w * 0.78, 0.0, 0.86));
+            dp    = mix(dp,    clamp(-8.5 * str, -28.0, 0.0), clamp(w * 0.82, 0.0, 0.90));
         }
     }
 }

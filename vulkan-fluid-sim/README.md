@@ -70,28 +70,43 @@ ninja -C build
 ```
 All 18 GLSL shaders compile automatically via `glslc --target-env=vulkan1.2 -O` into `build/shaders/`.
 
+### Signed Standalone macOS App Bundle
+Build and sign a 100% self-contained macOS `.app` bundle (`dist/FluidSim.app`, bundling `libSDL3`, `libvulkan`, `libMoltenVK`, all 18 compiled `.spv` shaders, `MoltenVK_icd.json`, and native HIG squircle `AppIcon.icns`):
+```bash
+./scripts/package_macos_app.sh
+open dist/FluidSim.app
+```
+Automatically signs with `Developer ID Application` (Hardened Runtime + Apple timestamp) if installed, falling back to `Apple Development` or ad-hoc `-` (override with `--identity "<name>"`).
+
 ### Interactive Mode
 ```bash
 ./build/vulkan_fluid_8m --scenario dam_chamber --particles 8000000
 ```
 
-#### Interactive Controls
+#### On-Screen Pure-Shader Tool HUD & Controls
+In interactive mode, a frosted-glass Vulkan-shader HUD panel appears in the top-left corner (`H` toggles visibility):
+- **Tool Dropdown**: Click to open the 4-tool menu (`Stir Paddle`, `Air Jet`, `Vortex`, `Blast / Suction`) and select any tool directly with the mouse.
+- **Strength Slider (`0.2x – 3.0x`)**: Drag in real time to scale force, air pressure, and `Space` pulse strength across all 4 tools.
+- **Radius Slider (`0.25 – 1.25 m`)**: Drag in real time to resize the 3D spherical tool brush.
+- **Invert Toggle Pill (`MODE: NORMAL` / `INVERT`)**: One-click latch for Vacuum Suction (`Blast`), reverse spin (`Vortex`), or suction (`Air Jet`), XOR'd with held `Alt`/`X`.
+
 | Input | Action |
 | :--- | :--- |
-| `Left-Drag` / `Scroll` | Orbit / Zoom camera |
+| `Left-Drag` / `Scroll` | Orbit / Zoom camera (or interact with HUD dropdown/sliders/toggle) |
 | `Right-Drag` or `Shift + Left-Drag` | Use active 3D fluid/air tool directly inside the tank (`Shift`-hover previews cursor) |
+| `H` | Show / Hide on-screen interactive Tool HUD |
 | `T` | Cycle 3D tool (`Stir Paddle` / `Air Jet` / `Vortex` / `Pressure Blast`) |
 | `Alt` / `X` (hold) | Invert tool (`Pressure Blast` -> `Vacuum Suction`, or reverse `Vortex` spin / `Air Jet`) |
 | `Up` / `Down` | Adjust 3D tool brush radius (`0.25–1.25 m`) |
 | `=` / `-` | Increase / Decrease volumetric air pressure visibility (`air_opacity`) |
-| `Space` | Fire instant pneumatic pressure pulse |
+| `Space` | Fire instant pneumatic pressure pulse (scaled by Strength slider) |
 | `1` / `2` / `3` | Switch scenario (`dam_chamber` / `air_cannon` / `pressure_drop`) |
 | `V` | Cycle visualization mode (`Combined` / `Fluid` / `AirVolume` / `PressureParticles`) |
 | `C` | Toggle fluid–air pressure coupling (`1.0` / `0.0`) |
 | `Enter` / `.` | Pause or Resume / Single-step while paused |
 | `[` / `]` | Move cross-section slice Z (`viz 2`) |
 | `R` | Reset simulation |
-| `P` | Save PNG screenshot |
+| `P` | Save PNG screenshot (auto-saves to `~/Desktop/` when launched from Finder) |
 | `Esc` / `Q` | Quit |
 
 ### Headless Benchmarking & Capture Mode
@@ -109,7 +124,7 @@ All 18 GLSL shaders compile automatically via `glslc --target-env=vulkan1.2 -O` 
   --out-dir out_frames \
   --stats-json stats.json
 ```
-Pass `--stats-every 0` for maximum pure-simulation/render throughput without per-frame telemetry readback. Headless interactive-tool scripting is also supported via `--tool <stir|airjet|vortex|blast> --tool-pos x,y,z --tool-vel vx,vy,vz --tool-radius <r> --tool-strength <s> --tool-invert <0|1> --tool-end-frame <N> --air-opacity <f> --pressure-scale <f>`.
+Pass `--stats-every 0` for maximum pure-simulation/render throughput without per-frame telemetry readback. Headless interactive-tool & HUD scripting is also supported via `--tool <stir|airjet|vortex|blast> --tool-pos x,y,z --tool-vel vx,vy,vz --tool-radius <r> --tool-strength <0.2..3.0> --tool-invert <0|1> --tool-end-frame <N> --air-opacity <f> --pressure-scale <f> --show-hud --hud-dropdown-open`.
 
 ---
 
@@ -146,6 +161,6 @@ python3 tests/run_all.py
 Individual suites:
 - `python3 tests/audit_gpu_only.py` — verifies zero CPU physics/init/grid loops in `src/` and all 18 compiled SPIR-V shaders.
 - `python3 tests/verify_physics_8m.py` — runs 150 frames at `N = 8,000,000` for all 3 scenarios plus a 120-frame `air_cannon` A/B coupling test (`1.0` vs `0.0`), asserting `active_particles == 8,000,000`, `nan_count == 0`, `inf_count == 0`, `oob_count == 0` on every frame and verifying real two-way pressure coupling.
-- `python3 tests/verify_interactive_tools_8m.py` — verifies all 5 interactive 3D tool modes (`Stir`, `Air Jet`, `Vortex`, `Pressure Blast`, `Vacuum Suction`) at `N = 8,000,000`, confirming strong fluid & air-pressure response while active, clean energy decay after release (`--tool-end-frame`), and visible boosted air pressure (`MAD = 23.48`).
+- `python3 tests/verify_interactive_tools_8m.py` — verifies all 5 interactive 3D tool modes (`Stir`, `Air Jet`, `Vortex`, `Pressure Blast`, `Vacuum Suction`) at `N = 8,000,000`, monotonic parameterized strength scaling (`0.3x` vs `1.0x` vs `3.0x` + `3.0x` stability on `Stir`/`Blast`), clean post-release energy decay (`--tool-end-frame`), boosted air pressure (`MAD = 23.4`), and closed vs open pure-shader HUD rendering (`--show-hud` / `--hud-dropdown-open`).
 - `python3 tests/verify_long_horizon_8m.py` — long-horizon stability & settling regression suite at `N = 8,000,000`: 2,400 frames (`20s`) on `dam_chamber` verifying natural energy decay to a calm equilibrium pool (`com_y ~ 0.61 m`, `avgV < 0.03 m/s`, `>99.9%` KE dissipation), plus 1,500 frames (`12.5s`) each on `air_cannon` and `pressure_drop` verifying sustained dynamics with zero boiling or ceiling expansion.
 - `python3 tests/verify_visuals_8m.py` — captures `1280x720` PNGs across all scenarios and all 4 visualization modes, validating dimensions, luminance/dynamic range, motion across timesteps, and distinctness across modes.

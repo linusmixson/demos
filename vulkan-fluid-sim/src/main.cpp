@@ -62,6 +62,59 @@ struct ToolState {
     uint32_t preview = 0;
 };
 
+struct HudUiState {
+    bool show_hud = false;
+    bool dropdown_open = false;
+    bool invert_latched = false;
+    bool dragging_strength = false;
+    bool dragging_radius = false;
+    uint32_t hover_id = sim_abi::HUD_HOVER_NONE;
+    uint32_t active_tool = sim_abi::TOOL_STIR;
+    float strength = 1.0f;
+    float radius = 0.55f;
+    uint32_t dpi_scale_x100 = 100u;
+};
+
+uint32_t hud_hit_test(float mx, float my, const HudUiState& hud) {
+    if (!hud.show_hud) return sim_abi::HUD_HOVER_NONE;
+    if (hud.dropdown_open &&
+        mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
+        my >= sim_abi::HUD_MENU_Y0 && my < sim_abi::HUD_MENU_Y0 + 4.0f * sim_abi::HUD_MENU_ROW_H) {
+        int row = static_cast<int>((my - sim_abi::HUD_MENU_Y0) / sim_abi::HUD_MENU_ROW_H);
+        row = std::clamp(row, 0, 3);
+        return sim_abi::HUD_HOVER_ITEM_0 + static_cast<uint32_t>(row);
+    }
+    if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
+        my >= sim_abi::HUD_DROPDOWN_Y0 && my <= sim_abi::HUD_DROPDOWN_Y1) {
+        return sim_abi::HUD_HOVER_DROPDOWN;
+    }
+    if (!hud.dropdown_open) {
+        if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
+            my >= sim_abi::HUD_STRENGTH_Y0 && my <= sim_abi::HUD_STRENGTH_Y1) {
+            return sim_abi::HUD_HOVER_STRENGTH;
+        }
+        if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
+            my >= sim_abi::HUD_RADIUS_Y0 && my <= sim_abi::HUD_RADIUS_Y1) {
+            return sim_abi::HUD_HOVER_RADIUS;
+        }
+        if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
+            my >= sim_abi::HUD_INVERT_Y0 && my <= sim_abi::HUD_INVERT_Y1) {
+            return sim_abi::HUD_HOVER_INVERT;
+        }
+    }
+    return sim_abi::HUD_HOVER_NONE;
+}
+
+bool hud_in_panel(float mx, float my, const HudUiState& hud) {
+    if (!hud.show_hud) return false;
+    return mx >= sim_abi::HUD_PANEL_X && mx <= sim_abi::HUD_PANEL_X + sim_abi::HUD_PANEL_W &&
+           my >= sim_abi::HUD_PANEL_Y && my <= sim_abi::HUD_PANEL_Y + sim_abi::HUD_PANEL_H;
+}
+
+float hud_slider_norm_from_x(float mx) {
+    return std::clamp((mx - sim_abi::HUD_TRACK_X0) / (sim_abi::HUD_TRACK_X1 - sim_abi::HUD_TRACK_X0), 0.0f, 1.0f);
+}
+
 struct OrbitCamera {
     Vec3 target{3.0f, 1.80f, 2.0f};
     float yaw_deg = -22.0f;
@@ -132,7 +185,8 @@ struct OrbitCamera {
                          float sim_time, float pressure_scale, float air_opacity,
                          bool output_is_srgb, float slice_z_norm,
                          const float blast_pos_strength[4],
-                         const ToolState& tool) const {
+                         const ToolState& tool,
+                         const HudUiState& hud) const {
         constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
         const Vec3 eye = position();
         const Vec3 f = normalize3(target - eye);
@@ -251,6 +305,24 @@ struct OrbitCamera {
         ubo.tool_params[1] = tool.active;
         ubo.tool_params[2] = tool.invert;
         ubo.tool_params[3] = tool.preview;
+
+        const float s_raw = std::clamp(hud.strength, sim_abi::TOOL_STRENGTH_MIN, sim_abi::TOOL_STRENGTH_MAX);
+        const float r_raw = std::clamp(hud.radius, sim_abi::TOOL_RADIUS_MIN, sim_abi::TOOL_RADIUS_MAX);
+        ubo.hud_values[0] = (s_raw - sim_abi::TOOL_STRENGTH_MIN) / (sim_abi::TOOL_STRENGTH_MAX - sim_abi::TOOL_STRENGTH_MIN);
+        ubo.hud_values[1] = s_raw;
+        ubo.hud_values[2] = (r_raw - sim_abi::TOOL_RADIUS_MIN) / (sim_abi::TOOL_RADIUS_MAX - sim_abi::TOOL_RADIUS_MIN);
+        ubo.hud_values[3] = r_raw;
+
+        uint32_t hflags = 0u;
+        if (hud.show_hud)          hflags |= sim_abi::HUD_FLAG_SHOW;
+        if (hud.dropdown_open)     hflags |= sim_abi::HUD_FLAG_DROPDOWN;
+        if (hud.invert_latched)    hflags |= sim_abi::HUD_FLAG_INVERT;
+        if (hud.dragging_strength) hflags |= sim_abi::HUD_FLAG_DRAG_STRENGTH;
+        if (hud.dragging_radius)   hflags |= sim_abi::HUD_FLAG_DRAG_RADIUS;
+        ubo.hud_state[0] = hflags;
+        ubo.hud_state[1] = hud.hover_id;
+        ubo.hud_state[2] = hud.active_tool;
+        ubo.hud_state[3] = hud.dpi_scale_x100;
     }
 };
 
@@ -286,6 +358,10 @@ struct AppConfig {
     bool tool_cli_set = false;
     bool tool_vel_set = false;
     bool tool_strength_set = false;
+
+    // v3.3 Pure-Shader HUD CLI flags
+    bool show_hud = false;
+    bool hud_dropdown_open = false;
 
     std::string out_dir;
     std::string stats_json;
@@ -374,7 +450,9 @@ void print_usage(const char* prog) {
         << "  --tool-radius <float>            3D tool brush radius in meters (default 0.55)\n"
         << "  --tool-strength <float>          3D tool strength (0=inactive, default 1.0 if --tool set)\n"
         << "  --tool-invert <0|1>              Invert tool (Suction for Blast / reverse Vortex)\n"
-        << "  --tool-end-frame <N>             Release headless tool at frame N (0=all frames)\n";
+        << "  --tool-end-frame <N>             Release headless tool at frame N (0=all frames)\n"
+        << "  --show-hud                       Show top-left tool HUD panel in headless mode\n"
+        << "  --hud-dropdown-open              Render top-left tool dropdown expanded (implies --show-hud)\n";
 }
 
 AppConfig parse_args(int argc, char** argv) {
@@ -447,6 +525,11 @@ AppConfig parse_args(int argc, char** argv) {
             cfg.tool_invert = static_cast<uint32_t>(std::stoul(need("--tool-invert"))) != 0u ? 1u : 0u;
         } else if (a == "--tool-end-frame") {
             cfg.tool_end_frame = static_cast<uint32_t>(std::stoul(need("--tool-end-frame")));
+        } else if (a == "--show-hud") {
+            cfg.show_hud = true;
+        } else if (a == "--hud-dropdown-open") {
+            cfg.show_hud = true;
+            cfg.hud_dropdown_open = true;
         } else if (a.rfind("-psn_", 0) == 0) {
             // macOS LaunchServices process serial number argument when launched from Finder
             continue;
@@ -639,8 +722,8 @@ void write_stats_json(const std::string& path, const VkContext& ctx,
 }
 
 sim_abi::SimUBO make_sim_ubo(const AppConfig& cfg, uint32_t frame_idx, float sim_time,
-                             bool interactive_blast, const OrbitCamera& cam,
-                             const ToolState& tool) {
+                             bool interactive_blast, float blast_strength,
+                             const OrbitCamera& cam, const ToolState& tool) {
     sim_abi::SimUBO ubo{};
     ubo.num_particles = cfg.particles;
     ubo.frame_idx = frame_idx;
@@ -658,7 +741,7 @@ sim_abi::SimUBO make_sim_ubo(const AppConfig& cfg, uint32_t frame_idx, float sim
         ubo.blast_pos_strength[0] = std::clamp(cam.target.x - aim_dir.x * 1.4f, 0.4f, 5.6f);
         ubo.blast_pos_strength[1] = 3.55f;
         ubo.blast_pos_strength[2] = std::clamp(cam.target.z - aim_dir.z * 0.8f, 0.4f, 3.6f);
-        ubo.blast_pos_strength[3] = 1.0f;
+        ubo.blast_pos_strength[3] = std::clamp(blast_strength, 0.2f, 3.0f);
 
         Vec3 dir = normalize3({aim_dir.x * 0.35f, -0.92f, aim_dir.z * 0.35f});
         ubo.blast_dir_radius[0] = dir.x;
@@ -720,7 +803,7 @@ int run_headless(const AppConfig& cfg) {
     }
 
     ToolState idle_tool{};
-    sim_abi::SimUBO init_ubo = make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool);
+    sim_abi::SimUBO init_ubo = make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool);
     sim.reset(init_ubo);
 
     // 2-frame-in-flight double-buffered command buffers & fences (zero CPU-GPU submission bubble)
@@ -814,12 +897,21 @@ int run_headless(const AppConfig& cfg) {
             tool.preview = 0u;
         }
 
-        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame, sim_time, false, cam, tool);
+        HudUiState hud{};
+        hud.show_hud = cfg.show_hud;
+        hud.dropdown_open = cfg.hud_dropdown_open;
+        hud.invert_latched = (cfg.tool_invert != 0u);
+        hud.active_tool = cfg.tool_mode;
+        hud.strength = cfg.tool_strength_set ? cfg.tool_strength : 1.0f;
+        hud.radius = cfg.tool_radius;
+        hud.dpi_scale_x100 = 100u;
+
+        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame, sim_time, false, 1.0f, cam, tool);
         sim_abi::RenderUBO ren_ubo{};
         cam.fill_render_ubo(ren_ubo, renderer.width(), renderer.height(),
                             cfg.viz_mode, cfg.scenario_id, cfg.particles, sim_time,
                             cfg.pressure_scale, cfg.air_opacity, renderer.output_is_srgb(),
-                            cfg.slice_z, sim_ubo.blast_pos_strength, tool);
+                            cfg.slice_z, sim_ubo.blast_pos_strength, tool, hud);
 
         const bool want_png = !cfg.out_dir.empty() && cfg.screenshot_every > 0 &&
                               (frame % cfg.screenshot_every == 0 || frame + 1 == cfg.frames);
@@ -945,7 +1037,7 @@ int run_interactive(AppConfig cfg) {
     uint32_t frame_idx = 0;
     float sim_time = 0.0f;
     ToolState idle_tool{};
-    sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+    sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
 
     VkCommandBufferAllocateInfo cb_ai{};
     cb_ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -976,6 +1068,16 @@ int run_interactive(AppConfig cfg) {
     bool take_screenshot = false;
     uint32_t screenshot_counter = 0;
 
+    HudUiState hud{};
+    hud.show_hud = true; // Shown by default in interactive mode (toggle with H)
+    hud.dropdown_open = false;
+    hud.invert_latched = (cfg.tool_invert != 0u);
+    hud.active_tool = cfg.tool_mode;
+    hud.strength = cfg.tool_strength_set
+                       ? std::clamp(cfg.tool_strength, sim_abi::TOOL_STRENGTH_MIN, sim_abi::TOOL_STRENGTH_MAX)
+                       : 1.0f;
+    hud.radius = std::clamp(cfg.tool_radius, sim_abi::TOOL_RADIUS_MIN, sim_abi::TOOL_RADIUS_MAX);
+
     float mouse_x = static_cast<float>(cfg.width) * 0.5f;
     float mouse_y = static_cast<float>(cfg.height) * 0.5f;
     Vec3 prev_tool_hit{3.0f, 1.45f, 2.0f};
@@ -988,10 +1090,12 @@ int run_interactive(AppConfig cfg) {
     double accum_ren_ms = 0.0;
 
     std::cout << "Interactive Controls:\n"
+              << "  Top-Left HUD Panel       : Click Tool dropdown, drag Strength/Radius sliders, toggle Invert\n"
+              << "  H                        : Show / Hide top-left Tool HUD panel\n"
               << "  Left-Drag / Wheel        : Orbit / Zoom camera\n"
               << "  Right-Drag / Shift+Drag  : Direct 3D Fluid & Air Tool (Stir / AirJet / Vortex / Blast)\n"
               << "  T                        : Cycle 3D Tool (Stir -> AirJet -> Vortex -> Blast/Suction)\n"
-              << "  Alt / X (hold)           : Invert Tool (Suction for Blast / reverse Vortex spin)\n"
+              << "  Alt / X (hold)           : Momentarily invert Tool (Suction / reverse Vortex)\n"
               << "  Up / Down                : Adjust 3D Tool brush radius\n"
               << "  = / -                    : Adjust Air Pressure visibility (opacity)\n"
               << "  Space (hold)             : Fire pneumatic overhead air-cannon pulse\n"
@@ -1020,12 +1124,38 @@ int run_interactive(AppConfig cfg) {
                 mouse_y = ev.button.y;
                 const SDL_Keymod mods = SDL_GetModState();
                 const bool shift_down = (mods & SDL_KMOD_SHIFT) != 0;
-                if (ev.button.button == SDL_BUTTON_RIGHT ||
-                    (ev.button.button == SDL_BUTTON_LEFT && shift_down)) {
+
+                if (ev.button.button == SDL_BUTTON_LEFT && !shift_down) {
+                    const uint32_t hit = hud_hit_test(mouse_x, mouse_y, hud);
+                    if (hit == sim_abi::HUD_HOVER_DROPDOWN) {
+                        hud.dropdown_open = !hud.dropdown_open;
+                    } else if (hit >= sim_abi::HUD_HOVER_ITEM_0 && hit <= sim_abi::HUD_HOVER_ITEM_3) {
+                        cfg.tool_mode = hit - sim_abi::HUD_HOVER_ITEM_0;
+                        hud.active_tool = cfg.tool_mode;
+                        hud.dropdown_open = false;
+                    } else if (hit == sim_abi::HUD_HOVER_STRENGTH) {
+                        hud.dragging_strength = true;
+                        const float t = hud_slider_norm_from_x(mouse_x);
+                        hud.strength = sim_abi::TOOL_STRENGTH_MIN +
+                                       t * (sim_abi::TOOL_STRENGTH_MAX - sim_abi::TOOL_STRENGTH_MIN);
+                    } else if (hit == sim_abi::HUD_HOVER_RADIUS) {
+                        hud.dragging_radius = true;
+                        const float t = hud_slider_norm_from_x(mouse_x);
+                        hud.radius = sim_abi::TOOL_RADIUS_MIN +
+                                     t * (sim_abi::TOOL_RADIUS_MAX - sim_abi::TOOL_RADIUS_MIN);
+                        cfg.tool_radius = hud.radius;
+                    } else if (hit == sim_abi::HUD_HOVER_INVERT) {
+                        hud.invert_latched = !hud.invert_latched;
+                    } else if (hud.dropdown_open) {
+                        hud.dropdown_open = false;
+                    } else if (!hud_in_panel(mouse_x, mouse_y, hud)) {
+                        orbit_drag = true;
+                    }
+                } else if (ev.button.button == SDL_BUTTON_RIGHT ||
+                           (ev.button.button == SDL_BUTTON_LEFT && shift_down)) {
+                    hud.dropdown_open = false;
                     tool_drag = true;
                     tool_just_started = true;
-                } else if (ev.button.button == SDL_BUTTON_LEFT) {
-                    orbit_drag = true;
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                 mouse_x = ev.button.x;
@@ -1033,6 +1163,8 @@ int run_interactive(AppConfig cfg) {
                 if (ev.button.button == SDL_BUTTON_LEFT) {
                     orbit_drag = false;
                     tool_drag = false;
+                    hud.dragging_strength = false;
+                    hud.dragging_radius = false;
                 }
                 if (ev.button.button == SDL_BUTTON_RIGHT) {
                     tool_drag = false;
@@ -1040,17 +1172,37 @@ int run_interactive(AppConfig cfg) {
             } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
                 mouse_x = ev.motion.x;
                 mouse_y = ev.motion.y;
-                if (orbit_drag) {
+                if (hud.dragging_strength) {
+                    const float t = hud_slider_norm_from_x(mouse_x);
+                    hud.strength = sim_abi::TOOL_STRENGTH_MIN +
+                                   t * (sim_abi::TOOL_STRENGTH_MAX - sim_abi::TOOL_STRENGTH_MIN);
+                } else if (hud.dragging_radius) {
+                    const float t = hud_slider_norm_from_x(mouse_x);
+                    hud.radius = sim_abi::TOOL_RADIUS_MIN +
+                                 t * (sim_abi::TOOL_RADIUS_MAX - sim_abi::TOOL_RADIUS_MIN);
+                    cfg.tool_radius = hud.radius;
+                } else if (orbit_drag) {
                     cam.yaw_deg -= ev.motion.xrel * 0.35f;
                     cam.pitch_deg = std::clamp(cam.pitch_deg + ev.motion.yrel * 0.35f, -80.0f, 80.0f);
                 }
+                hud.hover_id = hud_hit_test(mouse_x, mouse_y, hud);
             } else if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
                 cam.distance = std::clamp(cam.distance - ev.wheel.y * 0.55f, 3.0f, 24.0f);
             } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
                 switch (ev.key.key) {
                     case SDLK_ESCAPE:
+                        if (hud.dropdown_open) {
+                            hud.dropdown_open = false;
+                        } else {
+                            running = false;
+                        }
+                        break;
                     case SDLK_Q:
                         running = false;
+                        break;
+                    case SDLK_H:
+                        hud.show_hud = !hud.show_hud;
+                        if (!hud.show_hud) hud.dropdown_open = false;
                         break;
                     case SDLK_SPACE:
                         space_blast = true;
@@ -1060,6 +1212,7 @@ int run_interactive(AppConfig cfg) {
                         break;
                     case SDLK_T:
                         cfg.tool_mode = (cfg.tool_mode + 1u) % 4u;
+                        hud.active_tool = cfg.tool_mode;
                         break;
                     case SDLK_EQUALS:
                     case SDLK_PLUS:
@@ -1071,25 +1224,27 @@ int run_interactive(AppConfig cfg) {
                         cfg.air_opacity = std::clamp(cfg.air_opacity - 0.20f, 0.20f, 3.50f);
                         break;
                     case SDLK_UP:
-                        cfg.tool_radius = std::clamp(cfg.tool_radius + 0.08f, 0.25f, 1.25f);
+                        cfg.tool_radius = std::clamp(cfg.tool_radius + 0.08f, sim_abi::TOOL_RADIUS_MIN, sim_abi::TOOL_RADIUS_MAX);
+                        hud.radius = cfg.tool_radius;
                         break;
                     case SDLK_DOWN:
-                        cfg.tool_radius = std::clamp(cfg.tool_radius - 0.08f, 0.25f, 1.25f);
+                        cfg.tool_radius = std::clamp(cfg.tool_radius - 0.08f, sim_abi::TOOL_RADIUS_MIN, sim_abi::TOOL_RADIUS_MAX);
+                        hud.radius = cfg.tool_radius;
                         break;
                     case SDLK_1:
                         cfg.scenario_id = sim_abi::SCENARIO_DAM_CHAMBER;
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
                         break;
                     case SDLK_2:
                         cfg.scenario_id = sim_abi::SCENARIO_AIR_CANNON;
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
                         break;
                     case SDLK_3:
                         cfg.scenario_id = sim_abi::SCENARIO_PRESSURE_DROP;
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
                         break;
                     case SDLK_V:
                         cfg.viz_mode = (cfg.viz_mode + 1u) % 4u;
@@ -1099,7 +1254,7 @@ int run_interactive(AppConfig cfg) {
                         break;
                     case SDLK_R:
                         frame_idx = 0; sim_time = 0.0f;
-                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, cam, idle_tool));
+                        sim.reset(make_sim_ubo(cfg, 0, 0.0f, false, 1.0f, cam, idle_tool));
                         break;
                     case SDLK_RETURN:
                     case SDLK_PAUSE:
@@ -1143,10 +1298,21 @@ int run_interactive(AppConfig cfg) {
 
         int win_w = static_cast<int>(cfg.width), win_h = static_cast<int>(cfg.height);
         SDL_GetWindowSize(window, &win_w, &win_h);
+        const float dpi_scale = static_cast<float>(renderer.width()) / static_cast<float>(std::max(win_w, 1));
+        hud.dpi_scale_x100 = static_cast<uint32_t>(std::clamp(std::lround(dpi_scale * 100.0f), 50L, 400L));
+        hud.active_tool = cfg.tool_mode;
+        hud.radius = cfg.tool_radius;
+        hud.hover_id = hud_hit_test(mouse_x, mouse_y, hud);
+
         const SDL_Keymod mods = SDL_GetModState();
         const bool shift_held = (mods & SDL_KMOD_SHIFT) != 0;
         const bool alt_held = (mods & SDL_KMOD_ALT) != 0;
-        const uint32_t invert_flag = (alt_held || x_invert) ? 1u : 0u;
+        const bool momentary_invert = alt_held || x_invert;
+        const uint32_t invert_flag = (hud.invert_latched != momentary_invert) ? 1u : 0u;
+
+        // Pass effective invert state to HUD pill display too
+        HudUiState hud_render = hud;
+        hud_render.invert_latched = (invert_flag != 0u);
 
         Vec3 hit{3.0f, 1.45f, 2.0f};
         Vec3 ray_dir{0.0f, 0.0f, -1.0f};
@@ -1155,7 +1321,7 @@ int run_interactive(AppConfig cfg) {
 
         ToolState tool{};
         tool.mode = cfg.tool_mode;
-        tool.radius = cfg.tool_radius;
+        tool.radius = hud.radius;
         tool.invert = invert_flag;
         tool.pos[0] = hit.x;
         tool.pos[1] = hit.y;
@@ -1181,7 +1347,7 @@ int run_interactive(AppConfig cfg) {
             }
             tool.active = 1u;
             tool.preview = 1u;
-            tool.strength = 1.0f;
+            tool.strength = hud.strength;
             if (tool.mode == sim_abi::TOOL_AIRJET) {
                 tool.vel[0] = ray_dir.x;
                 tool.vel[1] = ray_dir.y;
@@ -1210,12 +1376,12 @@ int run_interactive(AppConfig cfg) {
             sim_time += cfg.dt;
         }
 
-        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame_idx, sim_time, blast_active, cam, tool);
+        const sim_abi::SimUBO sim_ubo = make_sim_ubo(cfg, frame_idx, sim_time, blast_active, hud.strength, cam, tool);
         sim_abi::RenderUBO ren_ubo{};
         cam.fill_render_ubo(ren_ubo, renderer.width(), renderer.height(),
                             cfg.viz_mode, cfg.scenario_id, cfg.particles, sim_time,
                             cfg.pressure_scale, cfg.air_opacity, renderer.output_is_srgb(),
-                            cfg.slice_z, sim_ubo.blast_pos_strength, tool);
+                            cfg.slice_z, sim_ubo.blast_pos_strength, tool, hud_render);
 
         const uint32_t slot = sim.current_set_idx();
         renderer.upload_ubo(slot, ren_ubo);
@@ -1324,8 +1490,9 @@ int run_interactive(AppConfig cfg) {
             std::ostringstream title;
             title << "Vulkan 8M Fluid+Air | " << scenario_name(cfg.scenario_id)
                   << " | Tool:" << tool_name(cfg.tool_mode, invert_flag)
+                  << " (" << std::fixed << std::setprecision(1) << hud.strength << "x)"
                   << " | Viz:" << viz_name(cfg.viz_mode)
-                  << " | Air:" << std::fixed << std::setprecision(2) << cfg.air_opacity << "x"
+                  << " | Air:" << std::setprecision(2) << cfg.air_opacity << "x"
                   << " | " << std::setprecision(1) << fps << " FPS"
                   << " | Sim:" << avg_sim << "ms Ren:" << avg_ren << "ms"
                   << " | MaxAirP:" << std::setprecision(2) << ft.max_air_pressure
