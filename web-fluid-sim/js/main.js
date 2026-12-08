@@ -1,6 +1,6 @@
 // =============================================================================
 // WebGPU 8,000,000+ Particle Coupled Fluid + Compressible Air Pressure Sim
-// 1:1 Desktop FluidSim.app Parity: defaults, HUD, titlebar & keyboard shortcuts
+// 100% Pure-Shader Desktop FluidSim.app HUD Hit-Testing, Hover, Drag & Controls
 // =============================================================================
 
 import { GpuContext } from './gpu_context.js';
@@ -12,7 +12,6 @@ import {
     effectiveToolMode,
     isApertureHardwareTool,
     internalToolFromUi,
-    particleNormFromCount,
     particleCountFromNorm,
 } from './hose_physics.js';
 import { SimPipeline } from './sim_pipeline.js';
@@ -38,23 +37,6 @@ function makeDefaultTool() {
         hoseCtrlVel: [0.0, 0.0, 0.0, 0.25],
         hoseCtrl2: [3.0, 4.9, 2.0, 0.0],
     };
-}
-
-function rgbToHex(r, g, b) {
-    const toHex = (v) => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0');
-    return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
-}
-
-// Exact 1:1 port of toolAccentColor() from vulkan-fluid-sim/shaders/render/fluid_composite.frag
-function toolAccentRgb(mode, invert) {
-    const eff = effectiveToolMode(mode, invert ? 1 : 0);
-    if (eff === SIM.TOOL_STIR)    return [0.30, 0.96, 1.00];
-    if (eff === SIM.TOOL_AIRJET)  return [1.00, 0.67, 0.13];
-    if (eff === SIM.TOOL_VORTEX)  return invert ? [0.76, 0.34, 1.00] : [0.14, 0.88, 1.00];
-    if (eff === SIM.TOOL_HOSE)    return [1.00, 0.48, 0.08];
-    if (eff === SIM.TOOL_PUMP)    return [0.10, 0.66, 1.00];
-    if (eff === SIM.TOOL_AIR_VAC) return [0.55, 0.40, 1.00];
-    return invert ? [0.22, 0.76, 1.00] : [1.00, 0.32, 0.10];
 }
 
 function formatDesktopParticles(n) {
@@ -84,6 +66,56 @@ function titleToolLabel(uiTool, hoseAir, invert) {
     return invert ? 'Pump' : 'Hose';
 }
 
+// Exact 1:1 port of vulkan-fluid-sim/src/main.cpp logical-pixel HUD hit-testing
+function hudHitTest(mx, my, hud) {
+    if (!hud.showHud) return SIM.HUD_HOVER_NONE;
+    if (
+        hud.dropdownOpen &&
+        mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
+        my >= SIM.HUD_MENU_Y0 && my < SIM.HUD_MENU_Y0 + SIM.UI_TOOL_COUNT * SIM.HUD_MENU_ROW_H
+    ) {
+        const row = clamp(Math.floor((my - SIM.HUD_MENU_Y0) / SIM.HUD_MENU_ROW_H), 0, SIM.UI_TOOL_COUNT - 1);
+        return SIM.HUD_HOVER_ITEM_0 + row;
+    }
+    if (mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
+        my >= SIM.HUD_DROPDOWN_Y0 && my <= SIM.HUD_DROPDOWN_Y1) {
+        return SIM.HUD_HOVER_DROPDOWN;
+    }
+    if (!hud.dropdownOpen) {
+        if (mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
+            my >= SIM.HUD_STRENGTH_Y0 && my <= SIM.HUD_STRENGTH_Y1) {
+            return SIM.HUD_HOVER_STRENGTH;
+        }
+        if (mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
+            my >= SIM.HUD_RADIUS_Y0 && my <= SIM.HUD_RADIUS_Y1) {
+            return SIM.HUD_HOVER_RADIUS;
+        }
+        if (mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
+            my >= SIM.HUD_INVERT_Y0 && my <= SIM.HUD_INVERT_Y1) {
+            return SIM.HUD_HOVER_INVERT;
+        }
+        if (mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
+            my >= SIM.HUD_MEDIUM_Y0 && my <= SIM.HUD_MEDIUM_Y1) {
+            return SIM.HUD_HOVER_MEDIUM;
+        }
+        if (mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
+            my >= SIM.HUD_PARTICLES_Y0 && my <= SIM.HUD_PARTICLES_Y1) {
+            return SIM.HUD_HOVER_PARTICLES;
+        }
+    }
+    return SIM.HUD_HOVER_NONE;
+}
+
+function hudInPanel(mx, my, hud) {
+    if (!hud.showHud) return false;
+    return mx >= SIM.HUD_PANEL_X && mx <= SIM.HUD_PANEL_X + SIM.HUD_PANEL_W &&
+           my >= SIM.HUD_PANEL_Y && my <= SIM.HUD_PANEL_Y + SIM.HUD_PANEL_H;
+}
+
+function hudSliderNormFromX(mx) {
+    return clamp((mx - SIM.HUD_TRACK_X0) / (SIM.HUD_TRACK_X1 - SIM.HUD_TRACK_X0), 0.0, 1.0);
+}
+
 class FluidApp {
     constructor() {
         this.canvas = document.getElementById('gpu-canvas');
@@ -97,25 +129,35 @@ class FluidApp {
         this.dt = 1.0 / 120.0;
         this.gravity = -9.81;
         this.airCoupling = 1.0;
-        this.pressureScale = 2.0;  // matches vulkan-fluid-sim/src/main.cpp:865
-        this.airOpacity = 1.55;    // matches vulkan-fluid-sim/src/main.cpp:866
+        this.pressureScale = 2.0;
+        this.airOpacity = 1.55;
         this.sliceZ = 0.50;
-        this.sorOmega = 1.55;      // matches vulkan-fluid-sim/src/main.cpp:864
+        this.sorOmega = 1.55;
         this.sortEvery = SIM.DEFAULT_SORT_EVERY;
         this.sortShift = SIM.DEFAULT_SORT_SHIFT;
 
-        this.uiTool = SIM.UI_TOOL_STIR;
-        this.hoseAir = false;
-        this.invertLatched = false;
-        this.toolStrength = 1.0;
-        this.toolRadius = 0.55;
+        // Exact 1:1 Desktop HudUiState (rendered directly in fluid_composite.wgsl)
+        this.hud = {
+            showHud: true,
+            dropdownOpen: false,
+            invertLatched: false,
+            hoseAir: false,
+            draggingStrength: false,
+            draggingRadius: false,
+            draggingParticles: false,
+            hoverId: SIM.HUD_HOVER_NONE,
+            uiTool: SIM.UI_TOOL_STIR,
+            strength: 1.0,
+            radius: 0.55,
+            dpiScaleX100: 100,
+            particles: 8_000_000,
+            maxParticles: 64_000_000,
+        };
 
         this.frameIdx = 0;
         this.simTime = 0.0;
         this.paused = false;
         this.stepOnceFlag = false;
-        this.showHud = true;
-        this.dropdownOpen = false;
 
         // Interactive pointer/keyboard flags
         this.orbitDrag = false;
@@ -136,9 +178,6 @@ class FluidApp {
         // Scripted tool override (for automated verification)
         this.scriptedTool = null;
 
-        // Particle slider state
-        this.desiredParticles = 8_000_000;
-        this.draggingParticles = false;
         this.lastParticleDragMs = 0;
         this._busy = false;
         this._resetGen = 0;
@@ -171,14 +210,14 @@ class FluidApp {
             await this.sim.init(this.renderer.bglRaster);
             this.renderer.attachSim(this.sim);
 
-            this.desiredParticles = this.sim.numParticles;
+            this.hud.particles = this.sim.numParticles;
+            this.hud.maxParticles = this.sim.maxParticles;
 
             loadingText.textContent = `Seeding ${formatDesktopParticles(this.sim.numParticles)} particles on GPU…`;
             await this.resetSimulation();
 
-            this._bindUi();
             this._bindInput();
-            this._syncUiAll();
+            this._updateDocumentTitle();
             this._exposeDebugApi();
 
             loadingEl.classList.add('hidden');
@@ -214,6 +253,9 @@ class FluidApp {
                 this.renderer.resize(w, h);
             }
         }
+        // Exact shader-pixel to CSS-logical-pixel scale so pure-shader HUD matches mouse coords 1:1
+        const scale = this.canvas.width / Math.max(cssW, 1);
+        this.hud.dpiScaleX100 = clamp(Math.round(scale * 100), 50, 400);
     }
 
     _makeSimUboParams(tool, massScale, flags = 0) {
@@ -225,7 +267,7 @@ class FluidApp {
             blastPosStrength[0] = 3.0 - d[0] * 0.4;
             blastPosStrength[1] = 2.6;
             blastPosStrength[2] = 2.0 - d[2] * 0.4;
-            blastPosStrength[3] = 24.0 * this.toolStrength;
+            blastPosStrength[3] = 24.0 * this.hud.strength;
             blastDirRadius[0] = d[0] * 0.35;
             blastDirRadius[1] = -0.94;
             blastDirRadius[2] = d[2] * 0.35;
@@ -252,14 +294,13 @@ class FluidApp {
         this.frameIdx = 0;
         this.simTime = 0.0;
         const idle = makeDefaultTool();
-        const targetN = clamp(this.desiredParticles, SIM.PARTICLES_MIN, this.sim.maxParticles);
+        const targetN = clamp(this.hud.particles, SIM.PARTICLES_MIN, this.sim.maxParticles);
         const ms = SIM.REFERENCE_PARTICLES / Math.max(targetN, 1);
         await this.sim.reset({
             ...this._makeSimUboParams(idle, ms, 0),
             numParticles: targetN,
         });
-        this.desiredParticles = this.sim.numParticles;
-        this._syncParticleSliderUi();
+        this.hud.particles = this.sim.numParticles;
         this._updateDocumentTitle();
     }
 
@@ -275,9 +316,12 @@ class FluidApp {
         const cssW = Math.max(1, this.canvas.clientWidth || window.innerWidth);
         const cssH = Math.max(1, this.canvas.clientHeight || window.innerHeight);
 
-        const internalMode = internalToolFromUi(this.uiTool, this.hoseAir);
+        this.hud.hoverId = hudHitTest(this.mouseX, this.mouseY, this.hud);
+        this._updateCursorStyle();
+
+        const internalMode = internalToolFromUi(this.hud.uiTool, this.hud.hoseAir);
         const momentaryInvert = this.altHeld || this.xInvert;
-        const invertFlag = (this.invertLatched !== momentaryInvert) ? 1 : 0;
+        const invertFlag = (this.hud.invertLatched !== momentaryInvert) ? 1 : 0;
         const effToolPre = effectiveToolMode(internalMode, invertFlag);
         const allowLift = isApertureHardwareTool(effToolPre);
 
@@ -297,7 +341,7 @@ class FluidApp {
 
         const tool = makeDefaultTool();
         tool.mode = internalMode;
-        tool.radius = this.toolRadius;
+        tool.radius = this.hud.radius;
         tool.invert = invertFlag;
         tool.pos = [...hit];
 
@@ -330,7 +374,7 @@ class FluidApp {
             }
             tool.active = 1;
             tool.preview = 1;
-            tool.strength = this.toolStrength;
+            tool.strength = this.hud.strength;
             if (isAperture) {
                 const swayX = clamp(this.smoothToolVel[0] * 0.14, -0.75, 0.75);
                 const swayZ = clamp(this.smoothToolVel[2] * 0.14, -0.75, 0.75);
@@ -397,17 +441,16 @@ class FluidApp {
         // Live zero-reset particle resolution scaling
         let doResampleInCmd = false;
         let resampleTarget = this.sim.numParticles;
-        const desiredClamped = clamp(this.desiredParticles, SIM.PARTICLES_MIN, this.sim.maxParticles);
+        const desiredClamped = clamp(this.hud.particles, SIM.PARTICLES_MIN, this.sim.maxParticles);
         if (desiredClamped !== this.sim.numParticles) {
             if (desiredClamped <= this.sim.capacity) {
                 resampleTarget = desiredClamped;
                 doResampleInCmd = true;
-            } else if (!this.draggingParticles || (nowTs - this.lastParticleDragMs) >= 120) {
+            } else if (!this.hud.draggingParticles || (nowTs - this.lastParticleDragMs) >= 120) {
                 this._busy = true;
                 try {
                     const nextMs = this.sim.massScale * (this.sim.numParticles / desiredClamped);
                     await this.sim.growAndResample(this._makeSimUboParams(tool, nextMs, 0), desiredClamped, false);
-                    this._syncParticleSliderUi();
                 } finally {
                     this._busy = false;
                 }
@@ -446,6 +489,13 @@ class FluidApp {
         uboParams.numParticles = postEmitN;
         this.sim.writeSimUbo(uboParams);
 
+        // Pass effective invert state to pure-shader HUD pill display (exact main.cpp:2079-2080)
+        const hudRender = {
+            ...this.hud,
+            invertLatched: invertFlag !== 0,
+            particles: this.hud.draggingParticles ? this.hud.particles : postEmitN,
+        };
+
         this.renderer.uploadRenderUbo(this.cam, {
             vizMode: this.vizMode,
             scenarioId: this.scenarioId,
@@ -458,7 +508,7 @@ class FluidApp {
             sliceZ: this.sliceZ,
             blastPosStrength: uboParams.blastPosStrength,
             tool: renderTool,
-            uiTool: this.uiTool,
+            hud: hudRender,
         });
 
         this.sim.resetPushRing();
@@ -476,8 +526,7 @@ class FluidApp {
             }
             if (hoseEmitCount > 0) {
                 this.sim.recordPortalEmit(enc, hoseEmitCount, 5.5 + 2.8 * tool.strength);
-                this.desiredParticles = this.sim.numParticles;
-                this._syncParticleSliderUi();
+                this.hud.particles = this.sim.numParticles;
             }
 
             this.renderer.recordClearRasterBuffers(enc);
@@ -511,9 +560,8 @@ class FluidApp {
                 const survived = await this.sim.readPumpSurvivedCount();
                 if (gen === this._resetGen) {
                     this.sim.setActiveParticlesAfterPump(survived);
-                    if (!this.draggingParticles) {
-                        this.desiredParticles = survived;
-                        this._syncParticleSliderUi();
+                    if (!this.hud.draggingParticles) {
+                        this.hud.particles = survived;
                     }
                 }
             } finally {
@@ -553,6 +601,23 @@ class FluidApp {
         }
     }
 
+    _updateCursorStyle() {
+        const h = this.hud.hoverId;
+        if (this.hud.draggingStrength || this.hud.draggingRadius || this.hud.draggingParticles) {
+            this.canvas.style.cursor = 'ew-resize';
+        } else if (this.orbitDrag || this.toolDrag) {
+            this.canvas.style.cursor = 'grabbing';
+        } else if (h === SIM.HUD_HOVER_STRENGTH || h === SIM.HUD_HOVER_RADIUS || h === SIM.HUD_HOVER_PARTICLES) {
+            this.canvas.style.cursor = 'ew-resize';
+        } else if (h !== SIM.HUD_HOVER_NONE) {
+            this.canvas.style.cursor = 'pointer';
+        } else if (hudInPanel(this.mouseX, this.mouseY, this.hud)) {
+            this.canvas.style.cursor = 'default';
+        } else {
+            this.canvas.style.cursor = 'grab';
+        }
+    }
+
     _downloadCanvasPng() {
         const a = document.createElement('a');
         a.download = `webgpu-fluid-${this.frameIdx}.png`;
@@ -561,214 +626,13 @@ class FluidApp {
     }
 
     _updateDocumentTitle() {
-        const inv = this.invertLatched !== (this.altHeld || this.xInvert);
+        const inv = this.hud.invertLatched !== (this.altHeld || this.xInvert);
         const fpsStr = this.fps > 0 ? `${this.fps.toFixed(1)} FPS (${this.frameMs.toFixed(1)} ms)` : '-- FPS';
-        document.title = `FluidSim WebGPU | ${scenarioLabel(this.scenarioId)} | ${vizLabel(this.vizMode)} | ${fpsStr} | ${formatDesktopParticles(this.sim.numParticles)} | Tool: ${titleToolLabel(this.uiTool, this.hoseAir, inv)} | AirOp: ${this.airOpacity.toFixed(2)} | Coupling: ${this.airCoupling.toFixed(1)}`;
+        document.title = `FluidSim WebGPU | ${scenarioLabel(this.scenarioId)} | ${vizLabel(this.vizMode)} | ${fpsStr} | ${formatDesktopParticles(this.sim.numParticles)} | Tool: ${titleToolLabel(this.hud.uiTool, this.hud.hoseAir, inv)} | AirOp: ${this.airOpacity.toFixed(2)} | Coupling: ${this.airCoupling.toFixed(1)}`;
     }
 
     // -------------------------------------------------------------------------
-    // Exact Desktop HUD Binding & Sync
-    // -------------------------------------------------------------------------
-    _bindUi() {
-        const $ = (id) => document.getElementById(id);
-        this.elPanel = $('hud-panel');
-        this.elDropBtn = $('tool-dropdown-btn');
-        this.elDropMenu = $('tool-dropdown-menu');
-        this.elToolLabel = $('tool-label');
-        this.elMenuRows = Array.from(document.querySelectorAll('.hud-menu-row'));
-
-        this.elStrength = $('slider-strength');
-        this.elStrengthVal = $('val-strength');
-        this.elRadius = $('slider-radius');
-        this.elRadiusVal = $('val-radius');
-
-        this.elInvertBtn = $('btn-invert');
-        this.elInvertLbl = $('lbl-invert');
-        this.elMediumBtn = $('btn-medium');
-        this.elMediumLbl = $('lbl-medium');
-
-        this.elParticles = $('slider-particles');
-        this.elParticlesVal = $('val-particles');
-
-        this.elLegend = $('pressure-legend');
-        this.elLegendTitle = $('legend-title');
-        this.elLegendBar = $('legend-bar');
-        this.elLegendTick = $('legend-zero-tick');
-        this.elLegendLo = $('legend-lbl-lo');
-        this.elLegendMid = $('legend-lbl-mid');
-        this.elLegendHi = $('legend-lbl-hi');
-
-        this.elDropBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this._setDropdownOpen(!this.dropdownOpen);
-        });
-
-        this.elMenuRows.forEach((row) => {
-            row.addEventListener('click', (e) => {
-                e.stopPropagation();
-                this.uiTool = parseInt(row.dataset.uiTool, 10) || 0;
-                this._setDropdownOpen(false);
-                this._syncToolControlsUi();
-                this._updateDocumentTitle();
-            });
-        });
-
-        window.addEventListener('pointerdown', (e) => {
-            if (this.dropdownOpen && !this.elDropMenu.contains(e.target) && !this.elDropBtn.contains(e.target)) {
-                this._setDropdownOpen(false);
-            }
-        });
-
-        this.elStrength.addEventListener('input', () => {
-            this.toolStrength = parseFloat(this.elStrength.value);
-            this._syncSliderVisuals();
-        });
-
-        this.elRadius.addEventListener('input', () => {
-            this.toolRadius = parseFloat(this.elRadius.value);
-            this._syncSliderVisuals();
-        });
-
-        this.elInvertBtn.addEventListener('click', () => {
-            this.invertLatched = !this.invertLatched;
-            this._syncToolControlsUi();
-            this._updateDocumentTitle();
-        });
-
-        this.elMediumBtn.addEventListener('click', () => {
-            this.hoseAir = !this.hoseAir;
-            this._syncToolControlsUi();
-            this._updateDocumentTitle();
-        });
-
-        this.elParticles.addEventListener('pointerdown', () => { this.draggingParticles = true; });
-        window.addEventListener('pointerup', () => { this.draggingParticles = false; });
-        this.elParticles.addEventListener('input', () => {
-            const t = parseFloat(this.elParticles.value);
-            this.desiredParticles = particleCountFromNorm(t, this.sim.maxParticles);
-            this.lastParticleDragMs = performance.now();
-            this._syncParticleSliderUi();
-        });
-    }
-
-    _setDropdownOpen(open) {
-        this.dropdownOpen = !!open;
-        this.elDropBtn.classList.toggle('open', this.dropdownOpen);
-        this.elDropBtn.setAttribute('aria-expanded', String(this.dropdownOpen));
-        this.elDropMenu.classList.toggle('hidden', !this.dropdownOpen);
-    }
-
-    _syncToolControlsUi() {
-        const inv = this.invertLatched !== (this.altHeld || this.xInvert);
-        const internalMode = internalToolFromUi(this.uiTool, this.hoseAir);
-        const acc = toolAccentRgb(internalMode, inv);
-        const accHex = rgbToHex(acc[0], acc[1], acc[2]);
-        const accTextHex = rgbToHex(acc[0] * 0.55 + 0.45, acc[1] * 0.55 + 0.45, acc[2] * 0.55 + 0.45);
-        const accDarkHex = rgbToHex(acc[0] * 0.72, acc[1] * 0.72, acc[2] * 0.72);
-
-        const root = document.documentElement.style;
-        root.setProperty('--tool-accent', accHex);
-        root.setProperty('--tool-accent-text', accTextHex);
-        root.setProperty('--tool-accent-dark', accDarkHex);
-
-        // Closed dropdown label — exact match to desktop uiToolNameChar()
-        let closedLabel = 'STIR PADDLE';
-        if (this.uiTool === SIM.UI_TOOL_VORTEX) {
-            closedLabel = 'VORTEX';
-        } else if (this.uiTool === SIM.UI_TOOL_BLAST) {
-            closedLabel = inv ? 'SUCTION' : 'BLAST';
-        } else if (this.uiTool === SIM.UI_TOOL_HOSE) {
-            if (!this.hoseAir) closedLabel = inv ? 'HOSE: PUMP' : 'HOSE: POUR';
-            else closedLabel = inv ? 'HOSE: SUCK' : 'HOSE: BLOW';
-        }
-        this.elToolLabel.textContent = closedLabel;
-
-        // Per-row selection & colored dots in open 4-row dropdown menu
-        this.elMenuRows.forEach((row) => {
-            const urow = parseInt(row.dataset.uiTool, 10) || 0;
-            const rowInt = internalToolFromUi(urow, this.hoseAir);
-            const rowInv = (urow === SIM.UI_TOOL_BLAST || urow === SIM.UI_TOOL_HOSE) ? inv : false;
-            const rAcc = toolAccentRgb(rowInt, rowInv);
-            row.style.setProperty('--row-accent', rgbToHex(rAcc[0], rAcc[1], rAcc[2]));
-            row.classList.toggle('selected', urow === this.uiTool);
-        });
-
-        // Toggle 1: Flow / Invert pill (exact desktop labels!)
-        let invLabel = inv ? 'MODE: INVERT' : 'MODE: NORMAL';
-        if (this.uiTool === SIM.UI_TOOL_HOSE) {
-            if (!this.hoseAir) invLabel = inv ? 'FLOW: PUMP' : 'FLOW: POUR';
-            else invLabel = inv ? 'FLOW: SUCK' : 'FLOW: BLOW';
-        }
-        this.elInvertLbl.textContent = invLabel;
-        this.elInvertBtn.classList.toggle('on', inv);
-        this.elInvertBtn.setAttribute('aria-pressed', String(inv));
-
-        // Toggle 2: Medium pill ("MEDIUM: WATER" / "MEDIUM: AIR") — always visible like desktop!
-        this.elMediumLbl.textContent = this.hoseAir ? 'MEDIUM: AIR' : 'MEDIUM: WATER';
-        this.elMediumBtn.classList.toggle('on', this.hoseAir);
-        this.elMediumBtn.setAttribute('aria-pressed', String(this.hoseAir));
-        const isHose = this.uiTool === SIM.UI_TOOL_HOSE;
-        this.elMediumBtn.classList.toggle('hose-water', isHose && !this.hoseAir);
-        this.elMediumBtn.classList.toggle('hose-air-blow', isHose && this.hoseAir && !inv);
-        this.elMediumBtn.classList.toggle('hose-air-suck', isHose && this.hoseAir && inv);
-
-        this._syncSliderVisuals();
-    }
-
-    _syncSliderVisuals() {
-        this.elStrength.value = String(this.toolStrength);
-        this.elStrengthVal.textContent = `${this.toolStrength.toFixed(1)}X`;
-        const strPct = ((this.toolStrength - SIM.TOOL_STRENGTH_MIN) / (SIM.TOOL_STRENGTH_MAX - SIM.TOOL_STRENGTH_MIN)) * 100;
-        this.elStrength.style.setProperty('--fill-pct', `${clamp(strPct, 0, 100).toFixed(2)}%`);
-
-        this.elRadius.value = String(this.toolRadius);
-        this.elRadiusVal.textContent = `${this.toolRadius.toFixed(2)}M`;
-        const radPct = ((this.toolRadius - SIM.TOOL_RADIUS_MIN) / (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN)) * 100;
-        this.elRadius.style.setProperty('--fill-pct', `${clamp(radPct, 0, 100).toFixed(2)}%`);
-    }
-
-    _syncParticleSliderUi() {
-        if (!this.elParticles) return;
-        const n = this.draggingParticles ? this.desiredParticles : this.sim.numParticles;
-        const norm = particleNormFromCount(n, this.sim.maxParticles);
-        this.elParticles.value = String(norm);
-        this.elParticles.style.setProperty('--fill-pct', `${(norm * 100).toFixed(2)}%`);
-        this.elParticlesVal.textContent = formatDesktopParticles(n);
-
-        // Exact desktop emerald-teal -> warm-gold interpolation
-        const pr = 0.18 + (1.00 - 0.18) * norm;
-        const pg = 0.88 + (0.72 - 0.88) * norm;
-        const pb = 0.74 + (0.18 - 0.74) * norm;
-        const tr = 0.32 + (1.00 - 0.32) * norm;
-        const tg = 0.96 + (0.80 - 0.96) * norm;
-        const tb = 0.80 + (0.34 - 0.80) * norm;
-        document.documentElement.style.setProperty('--part-accent', rgbToHex(pr, pg, pb));
-        document.documentElement.style.setProperty('--part-text', rgbToHex(tr, tg, tb));
-    }
-
-    _syncLegendUi() {
-        if (!this.elLegend) return;
-        const hide = this.vizMode === SIM.VIZ_FLUID_ONLY;
-        this.elLegend.classList.toggle('hidden', hide);
-        const isPart = this.vizMode === SIM.VIZ_PRESSURE_PARTICLES;
-        this.elLegendTitle.textContent = isPart ? 'SPEED / PRESSURE' : 'AIR PRESSURE';
-        this.elLegendBar.classList.toggle('mode-particles', isPart);
-        this.elLegendTick.classList.toggle('hidden', isPart);
-        this.elLegendLo.textContent = isPart ? '0' : '-DP';
-        this.elLegendMid.textContent = isPart ? '' : '0';
-        this.elLegendHi.textContent = isPart ? '+V' : '+DP';
-    }
-
-    _syncUiAll() {
-        this.elPanel.classList.toggle('hidden', !this.showHud);
-        this._syncToolControlsUi();
-        this._syncParticleSliderUi();
-        this._syncLegendUi();
-        this._updateDocumentTitle();
-    }
-
-    // -------------------------------------------------------------------------
-    // Pointer, Wheel & Keyboard Input (1:1 Desktop FluidSim.app Hotkeys)
+    // Exact 1:1 Desktop Canvas Pointer, HUD Hit-Test, Wheel & Keyboard Input
     // -------------------------------------------------------------------------
     _bindInput() {
         const c = this.canvas;
@@ -780,18 +644,49 @@ class FluidApp {
             this.mouseY = e.clientY - rect.top;
             this.shiftHeld = e.shiftKey;
             this.altHeld = e.altKey;
-            c.setPointerCapture(e.pointerId);
+            try { c.setPointerCapture(e.pointerId); } catch {}
 
-            if (this.dropdownOpen) this._setDropdownOpen(false);
-
-            if (e.button === 2 || (e.button === 0 && e.shiftKey)) {
+            if (e.button === 0 && !e.shiftKey) {
+                const hit = hudHitTest(this.mouseX, this.mouseY, this.hud);
+                if (hit === SIM.HUD_HOVER_DROPDOWN) {
+                    this.hud.dropdownOpen = !this.hud.dropdownOpen;
+                } else if (hit >= SIM.HUD_HOVER_ITEM_0 && hit <= SIM.HUD_HOVER_ITEM_3) {
+                    this.hud.uiTool = hit - SIM.HUD_HOVER_ITEM_0;
+                    this.hud.dropdownOpen = false;
+                    this._updateDocumentTitle();
+                } else if (hit === SIM.HUD_HOVER_STRENGTH) {
+                    this.hud.draggingStrength = true;
+                    const t = hudSliderNormFromX(this.mouseX);
+                    this.hud.strength = SIM.TOOL_STRENGTH_MIN + t * (SIM.TOOL_STRENGTH_MAX - SIM.TOOL_STRENGTH_MIN);
+                } else if (hit === SIM.HUD_HOVER_RADIUS) {
+                    this.hud.draggingRadius = true;
+                    const t = hudSliderNormFromX(this.mouseX);
+                    this.hud.radius = SIM.TOOL_RADIUS_MIN + t * (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN);
+                } else if (hit === SIM.HUD_HOVER_INVERT) {
+                    this.hud.invertLatched = !this.hud.invertLatched;
+                    this._updateDocumentTitle();
+                } else if (hit === SIM.HUD_HOVER_MEDIUM) {
+                    this.hud.hoseAir = !this.hud.hoseAir;
+                    this._updateDocumentTitle();
+                } else if (hit === SIM.HUD_HOVER_PARTICLES) {
+                    this.hud.draggingParticles = true;
+                    const t = hudSliderNormFromX(this.mouseX);
+                    this.hud.particles = particleCountFromNorm(t, this.sim.maxParticles);
+                    this.lastParticleDragMs = performance.now();
+                } else if (this.hud.dropdownOpen) {
+                    this.hud.dropdownOpen = false;
+                } else if (!hudInPanel(this.mouseX, this.mouseY, this.hud)) {
+                    this.orbitDrag = true;
+                    this.prevOrbitX = e.clientX;
+                    this.prevOrbitY = e.clientY;
+                }
+            } else if (e.button === 2 || (e.button === 0 && e.shiftKey)) {
+                this.hud.dropdownOpen = false;
                 this.toolDrag = true;
                 this.toolJustStarted = true;
-            } else if (e.button === 0) {
-                this.orbitDrag = true;
-                this.prevOrbitX = e.clientX;
-                this.prevOrbitY = e.clientY;
             }
+            this.hud.hoverId = hudHitTest(this.mouseX, this.mouseY, this.hud);
+            this._updateCursorStyle();
         });
 
         c.addEventListener('pointermove', (e) => {
@@ -801,7 +696,17 @@ class FluidApp {
             this.shiftHeld = e.shiftKey;
             this.altHeld = e.altKey;
 
-            if (this.orbitDrag) {
+            if (this.hud.draggingStrength) {
+                const t = hudSliderNormFromX(this.mouseX);
+                this.hud.strength = SIM.TOOL_STRENGTH_MIN + t * (SIM.TOOL_STRENGTH_MAX - SIM.TOOL_STRENGTH_MIN);
+            } else if (this.hud.draggingRadius) {
+                const t = hudSliderNormFromX(this.mouseX);
+                this.hud.radius = SIM.TOOL_RADIUS_MIN + t * (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN);
+            } else if (this.hud.draggingParticles) {
+                const t = hudSliderNormFromX(this.mouseX);
+                this.hud.particles = particleCountFromNorm(t, this.sim.maxParticles);
+                this.lastParticleDragMs = performance.now();
+            } else if (this.orbitDrag) {
                 const dx = e.clientX - this.prevOrbitX;
                 const dy = e.clientY - this.prevOrbitY;
                 this.prevOrbitX = e.clientX;
@@ -809,14 +714,21 @@ class FluidApp {
                 this.cam.yawDeg -= dx * 0.35;
                 this.cam.pitchDeg = clamp(this.cam.pitchDeg + dy * 0.35, -80.0, 80.0);
             }
+            this.hud.hoverId = hudHitTest(this.mouseX, this.mouseY, this.hud);
+            this._updateCursorStyle();
         });
 
         const endPointer = () => {
             this.orbitDrag = false;
             this.toolDrag = false;
+            this.hud.draggingStrength = false;
+            this.hud.draggingRadius = false;
+            this.hud.draggingParticles = false;
+            this._updateCursorStyle();
         };
         c.addEventListener('pointerup', endPointer);
         c.addEventListener('pointercancel', endPointer);
+        window.addEventListener('pointerup', endPointer);
 
         c.addEventListener('wheel', (e) => {
             e.preventDefault();
@@ -825,14 +737,13 @@ class FluidApp {
         }, { passive: false });
 
         window.addEventListener('keydown', (e) => {
-            if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
             this.shiftHeld = e.shiftKey;
             this.altHeld = e.altKey;
             if (e.repeat && !['ArrowUp', 'ArrowDown', 'Equal', 'Minus', 'BracketLeft', 'BracketRight'].includes(e.code)) return;
 
             switch (e.code) {
                 case 'Escape':
-                    if (this.dropdownOpen) this._setDropdownOpen(false);
+                    if (this.hud.dropdownOpen) this.hud.dropdownOpen = false;
                     break;
                 case 'Space':
                     e.preventDefault();
@@ -840,28 +751,23 @@ class FluidApp {
                     break;
                 case 'KeyX':
                     this.xInvert = true;
-                    this._syncToolControlsUi();
                     this._updateDocumentTitle();
                     break;
                 case 'AltLeft':
                 case 'AltRight':
-                    this._syncToolControlsUi();
                     this._updateDocumentTitle();
                     break;
                 case 'KeyT':
-                    this.uiTool = (this.uiTool + 1) % 4;
-                    this._syncToolControlsUi();
+                    this.hud.uiTool = (this.hud.uiTool + 1) % SIM.UI_TOOL_COUNT;
                     this._updateDocumentTitle();
                     break;
                 case 'KeyM':
-                    this.hoseAir = !this.hoseAir;
-                    this._syncToolControlsUi();
+                    this.hud.hoseAir = !this.hud.hoseAir;
                     this._updateDocumentTitle();
                     break;
                 case 'KeyH':
-                    this.showHud = !this.showHud;
-                    if (!this.showHud) this._setDropdownOpen(false);
-                    this.elPanel.classList.toggle('hidden', !this.showHud);
+                    this.hud.showHud = !this.hud.showHud;
+                    if (!this.hud.showHud) this.hud.dropdownOpen = false;
                     break;
                 case 'Digit1':
                     this.scenarioId = SIM.SCENARIO_DAM_CHAMBER;
@@ -877,7 +783,6 @@ class FluidApp {
                     break;
                 case 'KeyV':
                     this.vizMode = (this.vizMode + 1) % 4;
-                    this._syncLegendUi();
                     this._updateDocumentTitle();
                     break;
                 case 'KeyC':
@@ -896,13 +801,11 @@ class FluidApp {
                     break;
                 case 'ArrowUp':
                     e.preventDefault();
-                    this.toolRadius = clamp(this.toolRadius + 0.08, SIM.TOOL_RADIUS_MIN, SIM.TOOL_RADIUS_MAX);
-                    this._syncSliderVisuals();
+                    this.hud.radius = clamp(this.hud.radius + 0.08, SIM.TOOL_RADIUS_MIN, SIM.TOOL_RADIUS_MAX);
                     break;
                 case 'ArrowDown':
                     e.preventDefault();
-                    this.toolRadius = clamp(this.toolRadius - 0.08, SIM.TOOL_RADIUS_MIN, SIM.TOOL_RADIUS_MAX);
-                    this._syncSliderVisuals();
+                    this.hud.radius = clamp(this.hud.radius - 0.08, SIM.TOOL_RADIUS_MIN, SIM.TOOL_RADIUS_MAX);
                     break;
                 case 'BracketLeft':
                     this.sliceZ = clamp(this.sliceZ - 0.05, 0.05, 0.95);
@@ -933,7 +836,6 @@ class FluidApp {
             if (e.code === 'Space') this.spaceBlast = false;
             if (e.code === 'KeyX' || e.code === 'AltLeft' || e.code === 'AltRight') {
                 if (e.code === 'KeyX') this.xInvert = false;
-                this._syncToolControlsUi();
                 this._updateDocumentTitle();
             }
         });
@@ -948,8 +850,8 @@ class FluidApp {
         window.__webgpuErrors = window.__webgpuErrors || [];
         window.__fluidSim = {
             getState: () => {
-                const mode = internalToolFromUi(this.uiTool, this.hoseAir);
-                const inv = this.invertLatched ? 1 : 0;
+                const mode = internalToolFromUi(this.hud.uiTool, this.hud.hoseAir);
+                const inv = this.hud.invertLatched ? 1 : 0;
                 return {
                     fps: Number(this.fps.toFixed(2)),
                     frameMs: Number(this.frameMs.toFixed(2)),
@@ -960,13 +862,17 @@ class FluidApp {
                     maxParticles: this.sim.maxParticles,
                     scenarioId: this.scenarioId,
                     vizMode: this.vizMode,
-                    uiTool: this.uiTool,
+                    uiTool: this.hud.uiTool,
                     toolMode: mode,
                     effTool: effectiveToolMode(mode, inv),
-                    hoseAir: this.hoseAir,
-                    invert: this.invertLatched,
-                    dropdownOpen: this.dropdownOpen,
-                    showHud: this.showHud,
+                    hoseAir: this.hud.hoseAir,
+                    invert: this.hud.invertLatched,
+                    strength: Number(this.hud.strength.toFixed(3)),
+                    radius: Number(this.hud.radius.toFixed(3)),
+                    dropdownOpen: this.hud.dropdownOpen,
+                    showHud: this.hud.showHud,
+                    hoverId: this.hud.hoverId,
+                    dpiScaleX100: this.hud.dpiScaleX100,
                     paused: this.paused,
                     coupling: this.airCoupling,
                     pressureScale: this.pressureScale,
@@ -978,36 +884,33 @@ class FluidApp {
                     webgpuErrors: [...(window.__webgpuErrors || [])],
                 };
             },
+            getHudState: () => ({ ...this.hud }),
             setScenario: async (id) => {
                 this.scenarioId = id | 0;
                 await this.resetSimulation();
             },
             setViz: (mode) => {
                 this.vizMode = mode & 3;
-                this._syncLegendUi();
                 this._updateDocumentTitle();
             },
             setTool: (uiTool, opts = {}) => {
-                this.uiTool = uiTool | 0;
-                if (opts.hoseAir !== undefined) this.hoseAir = !!opts.hoseAir;
-                if (opts.invert !== undefined) this.invertLatched = !!opts.invert;
-                if (opts.strength !== undefined) this.toolStrength = clamp(opts.strength, SIM.TOOL_STRENGTH_MIN, SIM.TOOL_STRENGTH_MAX);
-                if (opts.radius !== undefined) this.toolRadius = clamp(opts.radius, SIM.TOOL_RADIUS_MIN, SIM.TOOL_RADIUS_MAX);
-                this._syncToolControlsUi();
+                this.hud.uiTool = uiTool | 0;
+                if (opts.hoseAir !== undefined) this.hud.hoseAir = !!opts.hoseAir;
+                if (opts.invert !== undefined) this.hud.invertLatched = !!opts.invert;
+                if (opts.strength !== undefined) this.hud.strength = clamp(opts.strength, SIM.TOOL_STRENGTH_MIN, SIM.TOOL_STRENGTH_MAX);
+                if (opts.radius !== undefined) this.hud.radius = clamp(opts.radius, SIM.TOOL_RADIUS_MIN, SIM.TOOL_RADIUS_MAX);
                 this._updateDocumentTitle();
             },
             setDropdownOpen: (open) => {
-                this._setDropdownOpen(!!open);
+                this.hud.dropdownOpen = !!open;
             },
             setHudVisible: (show) => {
-                this.showHud = !!show;
-                if (!this.showHud) this._setDropdownOpen(false);
-                this.elPanel.classList.toggle('hidden', !this.showHud);
+                this.hud.showHud = !!show;
+                if (!this.hud.showHud) this.hud.dropdownOpen = false;
             },
             setParticles: (n) => {
-                this.desiredParticles = clamp(n | 0, SIM.PARTICLES_MIN, this.sim.maxParticles);
-                this.draggingParticles = false;
-                this._syncParticleSliderUi();
+                this.hud.particles = clamp(n | 0, SIM.PARTICLES_MIN, this.sim.maxParticles);
+                this.hud.draggingParticles = false;
             },
             setPaused: (p) => {
                 this.paused = !!p;

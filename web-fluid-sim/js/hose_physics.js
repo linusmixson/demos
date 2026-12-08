@@ -65,6 +65,51 @@ export const SIM = {
     UI_TOOL_VORTEX: 1,
     UI_TOOL_BLAST: 2,
     UI_TOOL_HOSE: 3,
+    UI_TOOL_COUNT: 4,
+
+    // Pure-shader HUD flags, hover IDs & logical-pixel layout (1:1 with shaders/common.wgsl)
+    HUD_FLAG_SHOW: 1 << 0,
+    HUD_FLAG_DROPDOWN: 1 << 1,
+    HUD_FLAG_INVERT: 1 << 2,
+    HUD_FLAG_DRAG_STRENGTH: 1 << 3,
+    HUD_FLAG_DRAG_RADIUS: 1 << 4,
+    HUD_FLAG_DRAG_PARTICLES: 1 << 5,
+    HUD_FLAG_HOSE_AIR: 1 << 6,
+
+    HUD_HOVER_NONE: 0,
+    HUD_HOVER_DROPDOWN: 1,
+    HUD_HOVER_ITEM_0: 2,
+    HUD_HOVER_ITEM_1: 3,
+    HUD_HOVER_ITEM_2: 4,
+    HUD_HOVER_ITEM_3: 5,
+    HUD_HOVER_STRENGTH: 6,
+    HUD_HOVER_RADIUS: 7,
+    HUD_HOVER_INVERT: 8,
+    HUD_HOVER_MEDIUM: 9,
+    HUD_HOVER_PARTICLES: 10,
+
+    HUD_PANEL_X: 18.0,
+    HUD_PANEL_Y: 18.0,
+    HUD_PANEL_W: 244.0,
+    HUD_PANEL_H: 278.0,
+    HUD_INNER_X0: 30.0,
+    HUD_INNER_X1: 250.0,
+    HUD_TRACK_X0: 36.0,
+    HUD_TRACK_X1: 244.0,
+    HUD_DROPDOWN_Y0: 40.0,
+    HUD_DROPDOWN_Y1: 68.0,
+    HUD_MENU_Y0: 70.0,
+    HUD_MENU_ROW_H: 30.0,
+    HUD_STRENGTH_Y0: 92.0,
+    HUD_STRENGTH_Y1: 114.0,
+    HUD_RADIUS_Y0: 138.0,
+    HUD_RADIUS_Y1: 160.0,
+    HUD_INVERT_Y0: 172.0,
+    HUD_INVERT_Y1: 198.0,
+    HUD_MEDIUM_Y0: 206.0,
+    HUD_MEDIUM_Y1: 232.0,
+    HUD_PARTICLES_Y0: 256.0,
+    HUD_PARTICLES_Y1: 278.0,
 
     TOOL_STRENGTH_MIN: 0.20,
     TOOL_STRENGTH_MAX: 3.00,
@@ -576,7 +621,7 @@ export class OrbitCamera {
     packRenderUBO(f32, u32, {
         width, height, vizMode, scenarioId, numParticles, maxParticles,
         massScale, simTime, pressureScale, airOpacity, outputIsSrgb, sliceZ,
-        blastPosStrength, tool, uiTool,
+        blastPosStrength, tool, hud,
     }) {
         const d2r = Math.PI / 180.0;
         const eye = this.position();
@@ -662,17 +707,34 @@ export class OrbitCamera {
         f32.set([tool.vel[0], tool.vel[1], tool.vel[2], tool.strength], 96);
         u32.set([tool.mode, tool.active, tool.invert, tool.preview], 100);
 
-        // hud_values (104..107), hud_state (108..111) — HUD_FLAG_SHOW=0 (HTML/CSS HUD)
-        f32.set([0, 0, 0, 0], 104);
-        u32.set([0, 0, uiTool, 100], 108);
+        // hud_values (104..107), hud_state (108..111) — 1:1 pure-shader desktop HUD state
+        const sRaw = clamp(hud.strength, SIM.TOOL_STRENGTH_MIN, SIM.TOOL_STRENGTH_MAX);
+        const rRaw = clamp(hud.radius, SIM.TOOL_RADIUS_MIN, SIM.TOOL_RADIUS_MAX);
+        f32.set([
+            (sRaw - SIM.TOOL_STRENGTH_MIN) / (SIM.TOOL_STRENGTH_MAX - SIM.TOOL_STRENGTH_MIN),
+            sRaw,
+            (rRaw - SIM.TOOL_RADIUS_MIN) / (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN),
+            rRaw,
+        ], 104);
+
+        let hflags = 0;
+        if (hud.showHud)           hflags |= SIM.HUD_FLAG_SHOW;
+        if (hud.dropdownOpen)      hflags |= SIM.HUD_FLAG_DROPDOWN;
+        if (hud.invertLatched)     hflags |= SIM.HUD_FLAG_INVERT;
+        if (hud.draggingStrength)  hflags |= SIM.HUD_FLAG_DRAG_STRENGTH;
+        if (hud.draggingRadius)    hflags |= SIM.HUD_FLAG_DRAG_RADIUS;
+        if (hud.draggingParticles) hflags |= SIM.HUD_FLAG_DRAG_PARTICLES;
+        if (hud.hoseAir)           hflags |= SIM.HUD_FLAG_HOSE_AIR;
+        u32.set([hflags >>> 0, hud.hoverId >>> 0, hud.uiTool >>> 0, hud.dpiScaleX100 >>> 0], 108);
 
         // hud_particles (112..115), hud_particles_u (116..119)
         const safeN = Math.max(numParticles, 1);
         const safeMax = Math.max(maxParticles, safeN);
         const tStride = computeThickStride(safeN);
         const tWeight = tStride * massScale;
-        f32.set([particleNormFromCount(safeN, safeMax), safeN, safeMax, tWeight], 112);
-        u32.set([safeN, safeMax, tStride - 1, 0], 116);
+        const dispN = hud.particles > 0 ? hud.particles : safeN;
+        f32.set([particleNormFromCount(dispN, safeMax), dispN, safeMax, tWeight], 112);
+        u32.set([safeN >>> 0, safeMax >>> 0, (tStride - 1) >>> 0, dispN >>> 0], 116);
 
         // hose_anchor (120..123), hose_ctrl (124..127), hose_ctrl_vel (128..131), hose_ctrl2 (132..135)
         f32.set(tool.hoseAnchor, 120);

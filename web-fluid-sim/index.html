@@ -8,110 +8,10 @@
     <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
+    <!-- Full-viewport WebGPU canvas: 100% pure-shader simulation, rendering, Tool HUD & Air Pressure Legend -->
     <canvas id="gpu-canvas"></canvas>
 
-    <!-- Exact Desktop FluidSim.app Top-Left INTERACTIVE TOOL Card (244 x 278 px) -->
-    <aside id="hud-panel" class="desktop-hud" aria-label="Interactive Tool Controls">
-        <div class="hud-header">INTERACTIVE TOOL</div>
-
-        <!-- Custom 4-Row Tool Dropdown (y = 40..68, menu overlays y = 70..190) -->
-        <div class="hud-dropdown-anchor">
-            <button id="tool-dropdown-btn" class="hud-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-                <span id="tool-dot" class="tool-dot"></span>
-                <span id="tool-label" class="tool-label">STIR PADDLE</span>
-                <svg id="tool-chevron" class="tool-chevron" viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
-                    <path d="M2.5 4.2L6 7.8L9.5 4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-            </button>
-
-            <div id="tool-dropdown-menu" class="hud-dropdown-menu hidden" role="listbox" aria-label="3D Tool Mode">
-                <button class="hud-menu-row selected" type="button" role="option" data-ui-tool="0">
-                    <span class="row-bar"></span>
-                    <span class="tool-dot row-dot" data-dot-tool="0"></span>
-                    <span class="row-label">STIR PADDLE</span>
-                </button>
-                <button class="hud-menu-row" type="button" role="option" data-ui-tool="1">
-                    <span class="row-bar"></span>
-                    <span class="tool-dot row-dot" data-dot-tool="1"></span>
-                    <span class="row-label">VORTEX</span>
-                </button>
-                <button class="hud-menu-row" type="button" role="option" data-ui-tool="2">
-                    <span class="row-bar"></span>
-                    <span class="tool-dot row-dot" data-dot-tool="2"></span>
-                    <span class="row-label">BLAST / SUCTION</span>
-                </button>
-                <button class="hud-menu-row" type="button" role="option" data-ui-tool="3">
-                    <span class="row-bar"></span>
-                    <span class="tool-dot row-dot" data-dot-tool="3"></span>
-                    <span class="row-label">HOSE</span>
-                </button>
-            </div>
-        </div>
-
-        <!-- Strength Slider -->
-        <div class="hud-slider-block hud-block-strength">
-            <div class="hud-row-head">
-                <span class="hud-lbl">STRENGTH</span>
-                <span id="val-strength" class="hud-val hud-val-accent">1.0X</span>
-            </div>
-            <div class="hud-range-wrap">
-                <input id="slider-strength" class="hud-range hud-range-accent" type="range" min="0.20" max="3.00" step="0.05" value="1.00" />
-            </div>
-        </div>
-
-        <!-- Radius Slider -->
-        <div class="hud-slider-block hud-block-radius">
-            <div class="hud-row-head">
-                <span class="hud-lbl">RADIUS</span>
-                <span id="val-radius" class="hud-val hud-val-accent">0.55M</span>
-            </div>
-            <div class="hud-range-wrap">
-                <input id="slider-radius" class="hud-range hud-range-cyan" type="range" min="0.25" max="1.25" step="0.02" value="0.55" />
-            </div>
-        </div>
-
-        <!-- Toggle 1: Flow / Mode Invert Pill -->
-        <button id="btn-invert" class="hud-toggle-pill hud-pill-invert" type="button" aria-pressed="false" title="Invert tool (Alt / X)">
-            <span id="lbl-invert" class="hud-pill-text">MODE: NORMAL</span>
-            <span class="hud-switch"><span class="hud-switch-knob"></span></span>
-        </button>
-
-        <!-- Toggle 2: Hose Medium Pill (WATER / AIR) -->
-        <button id="btn-medium" class="hud-toggle-pill hud-pill-medium" type="button" aria-pressed="false" title="Toggle Hose Medium (M)">
-            <span id="lbl-medium" class="hud-pill-text">MEDIUM: WATER</span>
-            <span class="hud-switch"><span class="hud-switch-knob"></span></span>
-        </button>
-
-        <div class="hud-sep"></div>
-
-        <!-- Logarithmic Particles Slider -->
-        <div class="hud-slider-block hud-block-particles">
-            <div class="hud-row-head">
-                <span class="hud-lbl">PARTICLES</span>
-                <span id="val-particles" class="hud-val hud-val-particles">8.0M</span>
-            </div>
-            <div class="hud-range-wrap hud-range-wrap-particles">
-                <input id="slider-particles" class="hud-range hud-range-particles" type="range" min="0" max="1" step="0.002" value="0.57" />
-                <span class="hud-tick tick-1"></span>
-                <span class="hud-tick tick-2"></span>
-            </div>
-        </div>
-    </aside>
-
-    <!-- Exact Desktop FluidSim.app Bottom-Right AIR PRESSURE / SPEED Legend (244 x 56 px) -->
-    <div id="pressure-legend" class="desktop-legend" aria-label="Air Pressure Legend">
-        <div id="legend-title" class="legend-title">AIR PRESSURE</div>
-        <div id="legend-bar" class="legend-bar">
-            <span id="legend-zero-tick" class="legend-zero-tick"></span>
-        </div>
-        <div class="legend-labels">
-            <span id="legend-lbl-lo">-DP</span>
-            <span id="legend-lbl-mid">0</span>
-            <span id="legend-lbl-hi">+DP</span>
-        </div>
-    </div>
-
-    <!-- Loading Overlay -->
+    <!-- Loading Overlay (hidden once WebGPU shaders compile) -->
     <div id="loading-overlay">
         <div class="overlay-card">
             <div class="spinner"></div>
@@ -120,7 +20,7 @@
         </div>
     </div>
 
-    <!-- Unsupported / Error Overlay -->
+    <!-- WebGPU Unsupported / Error Fallback -->
     <div id="error-overlay" class="hidden">
         <div class="overlay-card error-card">
             <h2>WebGPU Required</h2>

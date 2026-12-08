@@ -287,6 +287,58 @@ const TOOL_STRENGTH_MAX: f32 = 3.00;
 const TOOL_RADIUS_MIN: f32   = 0.25;
 const TOOL_RADIUS_MAX: f32   = 1.25;
 
+// Unified 4-Row UI Tool Dropdown (exact 1:1 match to vulkan-fluid-sim/shaders/common/sim_shared.glsl)
+const UI_TOOL_STIR: u32   = 0u;
+const UI_TOOL_VORTEX: u32 = 1u;
+const UI_TOOL_BLAST: u32  = 2u;
+const UI_TOOL_HOSE: u32   = 3u;
+const UI_TOOL_COUNT: u32  = 4u;
+
+// Pure-Shader HUD Flags & Hover IDs (shared 1:1 between JS hit-test and WGSL render)
+const HUD_FLAG_SHOW: u32           = 1u << 0u;
+const HUD_FLAG_DROPDOWN: u32       = 1u << 1u;
+const HUD_FLAG_INVERT: u32         = 1u << 2u;
+const HUD_FLAG_DRAG_STRENGTH: u32  = 1u << 3u;
+const HUD_FLAG_DRAG_RADIUS: u32    = 1u << 4u;
+const HUD_FLAG_DRAG_PARTICLES: u32 = 1u << 5u;
+const HUD_FLAG_HOSE_AIR: u32       = 1u << 6u;
+
+const HUD_HOVER_NONE: u32      = 0u;
+const HUD_HOVER_DROPDOWN: u32  = 1u;
+const HUD_HOVER_ITEM_0: u32    = 2u;
+const HUD_HOVER_ITEM_1: u32    = 3u;
+const HUD_HOVER_ITEM_2: u32    = 4u;
+const HUD_HOVER_ITEM_3: u32    = 5u;
+const HUD_HOVER_STRENGTH: u32  = 6u;
+const HUD_HOVER_RADIUS: u32    = 7u;
+const HUD_HOVER_INVERT: u32    = 8u;
+const HUD_HOVER_MEDIUM: u32    = 9u;
+const HUD_HOVER_PARTICLES: u32 = 10u;
+
+// Shared HUD Layout in Logical Pixels (origin = top-left; divide fragCoord by dpi_scale)
+const HUD_PANEL_X: f32      = 18.0;
+const HUD_PANEL_Y: f32      = 18.0;
+const HUD_PANEL_W: f32      = 244.0;
+const HUD_PANEL_H: f32      = 278.0; // y = 18..296
+const HUD_INNER_X0: f32     = 30.0;
+const HUD_INNER_X1: f32     = 250.0; // width = 220
+const HUD_TRACK_X0: f32     = 36.0;
+const HUD_TRACK_X1: f32     = 244.0; // slider track width = 208
+const HUD_DROPDOWN_Y0: f32  = 40.0;
+const HUD_DROPDOWN_Y1: f32  = 68.0;
+const HUD_MENU_Y0: f32      = 70.0;
+const HUD_MENU_ROW_H: f32   = 30.0;  // 4 rows: y = 70..190
+const HUD_STRENGTH_Y0: f32  = 92.0;
+const HUD_STRENGTH_Y1: f32  = 114.0; // track center y = 103
+const HUD_RADIUS_Y0: f32    = 138.0;
+const HUD_RADIUS_Y1: f32    = 160.0; // track center y = 149
+const HUD_INVERT_Y0: f32    = 172.0;
+const HUD_INVERT_Y1: f32    = 198.0;
+const HUD_MEDIUM_Y0: f32    = 206.0;
+const HUD_MEDIUM_Y1: f32    = 232.0;
+const HUD_PARTICLES_Y0: f32 = 256.0;
+const HUD_PARTICLES_Y1: f32 = 278.0; // track center y = 267
+
 // SimUBO.flags bitmask
 const SIM_FLAG_STATS: u32        = 1u << 0u;
 const SIM_FLAG_FUSED_RASTER: u32 = 1u << 1u;

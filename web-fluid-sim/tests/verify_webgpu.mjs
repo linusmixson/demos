@@ -287,12 +287,27 @@ async function main() {
         report.screenshots.dam_viz0 = await capturePng(cdp, 'webgpu_dam_8m_viz0.png', true);
         console.log('Dam Chamber 8M (viz 0):', report.benchmarks.dam_chamber_8m);
 
-        // 1b. Open 4-row INTERACTIVE TOOL dropdown parity check (matching desktop v11.6)
-        await cdp.eval(`(async () => {
-            window.__fluidSim.setTool(3, { hoseAir: false, invert: false, strength: 1.0, radius: 0.55 });
-            window.__fluidSim.setDropdownOpen(true);
-            await window.__fluidSim.waitFrames(4);
-        })()`);
+        // 1b. Pure-Shader HUD Canvas Pointer Hit-Testing & Open 4-Row Dropdown Check
+        async function clickCanvas(x, y) {
+            await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
+            await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+            await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+        }
+        // Click dropdown header (140, 54) -> should open 4-row dropdown
+        await clickCanvas(140, 54);
+        await cdp.eval(`window.__fluidSim.waitFrames(3)`);
+        const hudOpened = await cdp.eval(`window.__fluidSim.getHudState()`);
+        // Click row 3 (HOSE) at (140, 175) -> selects uiTool=3 & closes dropdown
+        await clickCanvas(140, 175);
+        await cdp.eval(`window.__fluidSim.waitFrames(3)`);
+        const hudHose = await cdp.eval(`window.__fluidSim.getHudState()`);
+        // Click MEDIUM toggle (140, 219) -> toggles hoseAir=true
+        await clickCanvas(140, 219);
+        await cdp.eval(`window.__fluidSim.waitFrames(3)`);
+        const hudMediumAir = await cdp.eval(`window.__fluidSim.getHudState()`);
+        // Click dropdown again to capture open 4-row pure-shader dropdown screenshot
+        await clickCanvas(140, 54);
+        await cdp.eval(`window.__fluidSim.waitFrames(4)`);
         report.screenshots.hud_dropdown_4row = await capturePng(cdp, 'webgpu_hud_4row_dropdown.png', true);
         const pageTitle = await cdp.eval(`(() => {
             window.__fluidSim.setDropdownOpen(false);
@@ -300,7 +315,14 @@ async function main() {
             return document.title;
         })()`);
         report.checks.documentTitle = pageTitle;
-        console.log('Captured webgpu_hud_4row_dropdown.png; title:', pageTitle);
+        report.checks.shaderHudClicks = {
+            openedDropdown: hudOpened.dropdownOpen,
+            selectedHoseUiTool: hudHose.uiTool,
+            closedAfterSelect: !hudHose.dropdownOpen,
+            toggledMediumAir: hudMediumAir.hoseAir,
+            dpiScaleX100: hudOpened.dpiScaleX100,
+        };
+        console.log('Shader HUD clicks:', report.checks.shaderHudClicks, '; title:', pageTitle);
 
         // 2. Viz 1, Viz 2, Viz 3
         for (const [viz, fname] of [
@@ -462,6 +484,11 @@ async function main() {
         if (st16.numParticles !== 16000000) failures.push(`Expected 16M after resample, got ${st16.numParticles}`);
         if (st2m.numParticles !== 2000000) failures.push(`Expected 2M after resample, got ${st2m.numParticles}`);
         if (st8mBack.numParticles !== 8000000) failures.push(`Expected 8M after resample back, got ${st8mBack.numParticles}`);
+        if (!report.checks.shaderHudClicks.openedDropdown) failures.push('Pure-shader HUD dropdown click did not open menu');
+        if (report.checks.shaderHudClicks.selectedHoseUiTool !== 3 || !report.checks.shaderHudClicks.closedAfterSelect) {
+            failures.push(`Pure-shader HUD row-3 HOSE click failed: ${JSON.stringify(report.checks.shaderHudClicks)}`);
+        }
+        if (!report.checks.shaderHudClicks.toggledMediumAir) failures.push('Pure-shader HUD MEDIUM toggle click did not enable hoseAir');
 
         const reportPath = path.join(OUT_DIR, 'verify_report.json');
         fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
