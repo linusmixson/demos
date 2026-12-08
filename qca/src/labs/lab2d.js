@@ -1,5 +1,5 @@
 // Auto-modularized SPA Lab Module: lab2d.js (Zero-Build Native ES Module)
-const TEMPLATE = "<!-- HERO STAGE -->\n    <section class=\"qca-panel overflow-hidden\">\n      <!-- Quiet Top Stage Bar -->\n      <div class=\"flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-[var(--card-border)]\">\n        <!-- 3 Exact Reversible 2D Engines -->\n        <div class=\"flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full\" role=\"tablist\" aria-label=\"2D Quantum Engine\">\n          <button data-engine=\"dirac\" class=\"eng-btn qca-pill shrink-0\">Dirac 2D · GPU</button>\n          <button data-engine=\"clifford\" class=\"eng-btn qca-pill shrink-0\">Clifford 2D · Entangled</button>\n          <button data-engine=\"exact\" class=\"eng-btn qca-pill shrink-0\">Exact 2<sup>N</sup> · Bloch Grid</button>\n        </div>\n\n        <!-- Minimal Playback Dock -->\n        <div class=\"flex items-center gap-1.5\">\n          <button data-id=\"btn-play\" class=\"qca-icon-btn !bg-[var(--primary)] !text-[var(--primary-foreground)] !border-transparent px-3.5\" title=\"Play / Pause (Space)\">\n            <span data-id=\"play-icon\">&#9646;&#9646;</span>\n            <span data-id=\"play-label\">Pause</span>\n          </button>\n          <button data-id=\"btn-step-back\" class=\"qca-icon-btn\" title=\"Step Backward U† (Left Arrow)\">&#9666;</button>\n          <button data-id=\"btn-step-fwd\" class=\"qca-icon-btn\" title=\"Step Forward U (Right Arrow)\">&#9656;</button>\n          <button data-id=\"btn-reverse\" class=\"qca-icon-btn\" title=\"Toggle Unitary Time Reversal U† (V)\">\n            <span>&#8634;</span>\n            <span data-id=\"rev-label\">U</span>\n          </button>\n          <button data-id=\"btn-reset\" class=\"qca-icon-btn\" title=\"Reset Lattice (R)\">&#8635;</button>\n          <button data-id=\"btn-undo-collapse\" class=\"qca-icon-btn hidden\" title=\"Undo Projective Measurement Collapse\">&#8630; Undo</button>\n\n          <span class=\"qca-divider mx-1\"></span>\n\n          <button data-id=\"btn-config\" class=\"qca-icon-btn px-2.5\" aria-expanded=\"false\" title=\"Configure lattice, rules, interactive tools & hardware benchmark\">\n            <span>Configure</span>\n            <span data-id=\"config-caret\" class=\"text-[10px] opacity-70\">&#9662;</span>\n          </button>\n        </div>\n      </div>\n\n      <!-- Progressive Disclosure Configuration Drawer -->\n      <div data-id=\"config-drawer\" class=\"hidden px-4 sm:px-5 py-3 border-b border-[var(--card-border)] flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 text-xs\">\n        <div class=\"flex flex-wrap items-center gap-3\">\n          <label class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Lattice</span>\n            <select data-id=\"sel-grid\" class=\"qca-select tabular-nums\"></select>\n          </label>\n          <label class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Rule</span>\n            <select data-id=\"sel-rule\" class=\"qca-select\"></select>\n          </label>\n          <label class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Init</span>\n            <select data-id=\"sel-init\" class=\"qca-select\"></select>\n          </label>\n        </div>\n\n        <div class=\"flex flex-wrap items-center gap-3\">\n          <!-- Dirac-only Interactive Pointer Tool -->\n          <div data-id=\"dirac-tools-wrap\" class=\"flex items-center gap-2\">\n            <div class=\"qca-track\" role=\"radiogroup\" aria-label=\"Canvas Tool\">\n              <button data-tool=\"packet\" class=\"tool-btn qca-pill-sm\">Inject Packet</button>\n              <button data-tool=\"wall\" class=\"tool-btn qca-pill-sm\">Draw Wall</button>\n              <button data-tool=\"erase\" class=\"tool-btn qca-pill-sm\">Erase</button>\n            </div>\n            <button data-id=\"btn-clear-walls\" class=\"qca-icon-btn px-2.5\" title=\"Remove all reflective unitary walls\">Clear Walls</button>\n          </div>\n\n          <label data-id=\"theta-wrap\" class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span data-id=\"theta-name\">Coin &theta;</span>\n            <input data-id=\"rng-theta\" type=\"range\" min=\"0\" max=\"100\" value=\"50\" class=\"qca-range w-20\" />\n          </label>\n\n          <label data-id=\"gain-wrap\" class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Gain</span>\n            <input data-id=\"rng-gain\" type=\"range\" min=\"60\" max=\"420\" value=\"260\" class=\"qca-range w-16\" />\n          </label>\n\n          <label class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Steps/f</span>\n            <input data-id=\"rng-spf\" type=\"range\" min=\"1\" max=\"8\" value=\"2\" class=\"qca-range w-16\" />\n            <span data-id=\"spf-val\" class=\"font-mono tabular-nums text-[var(--foreground)] w-4\">2</span>\n          </label>\n\n          <button data-id=\"btn-maxout\" class=\"qca-icon-btn !border-[var(--primary)] px-3\" title=\"Auto-benchmark and scale to maximum real-time lattice on your hardware\">\n            <span>&#9889;</span>\n            <span data-id=\"maxout-label\">Max Out Hardware</span>\n          </button>\n        </div>\n      </div>\n\n      <!-- Main 2D Viewport (Dual Stacked WebGL2 + Crisp 2D Canvas) -->\n      <div data-id=\"stage-wrap\" class=\"relative w-full h-[460px] sm:h-[540px] select-none overflow-hidden\">\n        <canvas data-id=\"gl-canvas\" class=\"absolute inset-0 w-full h-full\"></canvas>\n        <canvas data-id=\"overlay-canvas\" class=\"absolute inset-0 w-full h-full\"></canvas>\n\n        <!-- Minimal Top-Left Interactive Hint -->\n        <div data-id=\"stage-hint\" class=\"pointer-events-none absolute top-3 left-3 px-2.5 py-1 rounded-full text-[11px] font-medium backdrop-blur-sm border border-[var(--border)]\">\n          Click or drag to inject spinor wavepackets · Draw unitary mirrors in Configure\n        </div>\n\n        <!-- Hardware Compute Badge -->\n        <div data-id=\"gpu-badge\" class=\"pointer-events-none absolute top-3 right-3 px-2.5 py-1 rounded-full text-xs font-mono tabular-nums border border-[var(--border)] backdrop-blur-sm\">\n          WebGL2 · initializing…\n        </div>\n\n        <!-- Subtle Hover Readout (Bottom Left) -->\n        <div data-id=\"hover-badge\" class=\"pointer-events-none hidden absolute bottom-3 left-3 px-2.5 py-1 rounded-full text-[11px] font-mono tabular-nums border border-[var(--border)] backdrop-blur-sm\">\n        </div>\n      </div>\n\n      <!-- Delicate Stage Footer: Visualization Switcher + Caption -->\n      <div class=\"px-4 sm:px-5 py-2.5 border-t border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3 text-[11px] text-[var(--muted-foreground)]\">\n        <div class=\"flex flex-wrap items-center gap-2.5 min-w-0\">\n          <div data-id=\"view-track\" class=\"qca-track overflow-x-auto no-scrollbar max-w-full\" role=\"radiogroup\" aria-label=\"Visualization Mode\"></div>\n          <span data-id=\"engine-caption\" class=\"leading-relaxed truncate hidden md:inline\">\n            GPU RGBA32F split-step unitary evolution\n          </span>\n        </div>\n        <div data-id=\"shortcut-hint\" class=\"font-mono opacity-80 shrink-0\">\n          Space play · M view · V reverse · R reset · T theme\n        </div>\n      </div>\n    </section>\n\n    <!-- Open Hairline Telemetry Strip (Zero Heavy Cards) -->\n    <section class=\"grid grid-cols-2 sm:grid-cols-4 border-t border-b border-[var(--border)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)]\">\n      <div class=\"py-3 px-3 sm:px-4\">\n        <div class=\"text-[11px] text-[var(--muted-foreground)]\">Active Lattice</div>\n        <div data-id=\"kpi-cells\" class=\"text-base sm:text-lg font-medium font-mono tabular-nums text-[var(--foreground)] mt-0.5\">—</div>\n        <div data-id=\"kpi-cells-sub\" class=\"text-[11px] text-[var(--muted-foreground)] font-mono tabular-nums\">—</div>\n      </div>\n      <div class=\"py-3 px-3 sm:px-4\">\n        <div class=\"text-[11px] text-[var(--muted-foreground)]\">Throughput</div>\n        <div data-id=\"kpi-perf\" class=\"text-base sm:text-lg font-medium font-mono tabular-nums text-[var(--foreground)] mt-0.5\">—</div>\n        <div data-id=\"kpi-perf-sub\" class=\"text-[11px] text-[var(--muted-foreground)] font-mono tabular-nums\">—</div>\n      </div>\n      <div class=\"py-3 px-3 sm:px-4\">\n        <div data-id=\"kpi-q-title\" class=\"text-[11px] text-[var(--muted-foreground)]\">Quantum Conservation</div>\n        <div data-id=\"kpi-q-val\" class=\"text-base sm:text-lg font-medium font-mono tabular-nums text-[var(--foreground)] mt-0.5\">—</div>\n        <div data-id=\"kpi-q-sub\" class=\"text-[11px] text-[var(--muted-foreground)] font-mono tabular-nums\">—</div>\n      </div>\n      <div class=\"py-3 px-3 sm:px-4\">\n        <div class=\"text-[11px] text-[var(--muted-foreground)]\">Evolution Clock</div>\n        <div data-id=\"kpi-time\" class=\"text-base sm:text-lg font-medium font-mono tabular-nums text-[var(--foreground)] mt-0.5\">t = 0</div>\n        <div data-id=\"kpi-time-sub\" class=\"text-[11px] text-[var(--muted-foreground)] font-mono tabular-nums\">Forward U</div>\n      </div>\n    </section>";
+const TEMPLATE = "<!-- HERO STAGE -->\n    <section class=\"qca-panel overflow-hidden\">\n      <!-- Quiet Top Stage Bar -->\n      <div class=\"flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-2.5 border-b border-[var(--card-border)]\">\n        <!-- 3 Exact Reversible 2D Engines -->\n        <div class=\"qca-track overflow-x-auto no-scrollbar max-w-full\" role=\"tablist\" aria-label=\"2D Quantum Engine\">\n          <button data-engine=\"dirac\" class=\"eng-btn qca-pill-sm shrink-0\">Dirac 2D &middot; GPU</button>\n          <button data-engine=\"clifford\" class=\"eng-btn qca-pill-sm shrink-0\">Clifford 2D &middot; Entangled</button>\n          <button data-engine=\"exact\" class=\"eng-btn qca-pill-sm shrink-0\"><span>Exact 2<sup>N</sup> &middot; Bloch Grid</span></button>\n        </div>\n\n        <!-- Minimal Playback Dock -->\n        <div class=\"flex items-center gap-1.5\">\n          <button data-id=\"btn-play\" class=\"qca-icon-btn !bg-[var(--primary)] !text-[var(--primary-foreground)] !border-transparent px-3\" title=\"Play / Pause (Space)\">\n            <span data-id=\"play-icon\">&#9646;&#9646;</span>\n            <span data-id=\"play-label\">Pause</span>\n          </button>\n          <button data-id=\"btn-step-back\" class=\"qca-icon-btn\" title=\"Step Backward U† (Left Arrow)\">&#9666;</button>\n          <button data-id=\"btn-step-fwd\" class=\"qca-icon-btn\" title=\"Step Forward U (Right Arrow)\">&#9656;</button>\n          <button data-id=\"btn-reverse\" class=\"qca-icon-btn\" title=\"Toggle Unitary Time Reversal U† (V)\">\n            <span>&#8634;</span>\n            <span data-id=\"rev-label\">U</span>\n          </button>\n          <button data-id=\"btn-reset\" class=\"qca-icon-btn\" title=\"Reset Lattice (R)\">&#8635;</button>\n          <button data-id=\"btn-undo-collapse\" class=\"qca-icon-btn hidden\" title=\"Undo Projective Measurement Collapse\">&#8630; Undo</button>\n\n          <span class=\"qca-divider mx-0.5\"></span>\n\n          <button data-id=\"btn-config\" class=\"qca-icon-btn px-2.5\" aria-expanded=\"false\" title=\"Configure lattice, rules, interactive tools &amp; hardware benchmark\">\n            <span>Configure</span>\n            <span data-id=\"config-caret\" class=\"text-[10px] opacity-70\">&#9662;</span>\n          </button>\n        </div>\n      </div>\n\n      <!-- Progressive Disclosure Configuration Drawer -->\n      <div data-id=\"config-drawer\" class=\"hidden px-4 sm:px-5 py-3 border-b border-[var(--card-border)] bg-[var(--content)] flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 text-xs\">\n        <div class=\"flex flex-wrap items-center gap-3\">\n          <label class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Lattice</span>\n            <select data-id=\"sel-grid\" class=\"qca-select tabular-nums\"></select>\n          </label>\n          <label class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Rule</span>\n            <select data-id=\"sel-rule\" class=\"qca-select\"></select>\n          </label>\n          <label class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Init</span>\n            <select data-id=\"sel-init\" class=\"qca-select\"></select>\n          </label>\n        </div>\n\n        <div class=\"flex flex-wrap items-center gap-3\">\n          <!-- Dirac-only Interactive Pointer Tool -->\n          <div data-id=\"dirac-tools-wrap\" class=\"flex items-center gap-2\">\n            <div class=\"qca-track\" role=\"radiogroup\" aria-label=\"Canvas Tool\">\n              <button data-tool=\"packet\" class=\"tool-btn qca-pill-sm\">Inject Packet</button>\n              <button data-tool=\"wall\" class=\"tool-btn qca-pill-sm\">Draw Wall</button>\n              <button data-tool=\"erase\" class=\"tool-btn qca-pill-sm\">Erase</button>\n            </div>\n            <button data-id=\"btn-clear-walls\" class=\"qca-icon-btn px-2.5\" title=\"Remove all reflective unitary walls\">Clear Walls</button>\n          </div>\n\n          <label data-id=\"theta-wrap\" class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span data-id=\"theta-name\">Coin &theta;</span>\n            <input data-id=\"rng-theta\" type=\"range\" min=\"0\" max=\"100\" value=\"50\" class=\"qca-range w-20\" />\n          </label>\n\n          <label data-id=\"gain-wrap\" class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Gain</span>\n            <input data-id=\"rng-gain\" type=\"range\" min=\"60\" max=\"420\" value=\"260\" class=\"qca-range w-16\" />\n          </label>\n\n          <label class=\"flex items-center gap-2 text-[var(--muted-foreground)]\">\n            <span>Steps/f</span>\n            <input data-id=\"rng-spf\" type=\"range\" min=\"1\" max=\"8\" value=\"2\" class=\"qca-range w-16\" />\n            <span data-id=\"spf-val\" class=\"font-mono tabular-nums text-[var(--foreground)] w-4\">2</span>\n          </label>\n\n          <button data-id=\"btn-maxout\" class=\"qca-icon-btn !border-[var(--primary)] px-3\" title=\"Auto-benchmark and scale to maximum real-time lattice on your hardware\">\n            <span data-id=\"maxout-label\">Auto-Scale GPU</span>\n          </button>\n        </div>\n      </div>\n\n      <!-- Main 2D Viewport (Dual Stacked WebGL2 + Crisp 2D Canvas) -->\n      <div data-id=\"stage-wrap\" class=\"qca-stage-mat relative w-full h-[460px] sm:h-[530px] select-none overflow-hidden\">\n        <canvas data-id=\"gl-canvas\" class=\"absolute inset-0 w-full h-full\"></canvas>\n        <canvas data-id=\"overlay-canvas\" class=\"absolute inset-0 w-full h-full\"></canvas>\n\n        <!-- Minimal Top-Left Interactive Hint -->\n        <div data-id=\"stage-hint\" class=\"overlay-chip pointer-events-none absolute top-3 left-3 px-2.5 py-1 text-[11px] font-medium\">\n          Click or drag to inject spinor wavepackets\n        </div>\n\n        <!-- Hardware Compute Badge -->\n        <div data-id=\"gpu-badge\" class=\"overlay-chip pointer-events-none absolute top-3 right-3 px-2.5 py-1 text-[11px] font-mono tabular-nums\">\n          WebGL2 &middot; 256&times;256\n        </div>\n\n        <!-- Subtle Hover Readout (Bottom Left) -->\n        <div data-id=\"hover-badge\" class=\"overlay-chip pointer-events-none hidden absolute bottom-3 left-3 px-2.5 py-1 text-[11px] font-mono tabular-nums\">\n        </div>\n      </div>\n\n      <!-- Delicate Stage Footer: Visualization Switcher + Caption -->\n      <div class=\"qca-dock-bar px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[11.5px] text-[var(--muted-foreground)]\">\n        <div class=\"flex flex-wrap items-center gap-3 min-w-0\">\n          <div data-id=\"view-track\" class=\"qca-track overflow-x-auto no-scrollbar max-w-full\" role=\"radiogroup\" aria-label=\"Visualization Mode\"></div>\n          <span data-id=\"engine-caption\" class=\"leading-relaxed truncate hidden md:inline\">\n            GPU RGBA32F split-step unitary evolution\n          </span>\n        </div>\n        <div data-id=\"shortcut-hint\" class=\"font-mono text-[11px] opacity-70 shrink-0 hidden sm:block\">\n          M cycle view &middot; V reverse\n        </div>\n      </div>\n    </section>\n\n    <!-- Open Hairline Telemetry Strip -->\n    <section class=\"grid grid-cols-2 sm:grid-cols-4 border-y border-[var(--card-border)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--card-border)]\">\n      <div class=\"py-3 px-3 sm:px-4\">\n        <div class=\"text-[11px] text-[var(--muted-foreground)]\">Active Lattice</div>\n        <div data-id=\"kpi-cells\" class=\"text-base sm:text-lg font-medium font-mono tabular-nums text-[var(--foreground)] mt-0.5\">—</div>\n        <div data-id=\"kpi-cells-sub\" class=\"text-[11px] text-[var(--muted-foreground)] font-mono tabular-nums\">—</div>\n      </div>\n      <div class=\"py-3 px-3 sm:px-4\">\n        <div class=\"text-[11px] text-[var(--muted-foreground)]\">Throughput</div>\n        <div data-id=\"kpi-perf\" class=\"text-base sm:text-lg font-medium font-mono tabular-nums text-[var(--foreground)] mt-0.5\">—</div>\n        <div data-id=\"kpi-perf-sub\" class=\"text-[11px] text-[var(--muted-foreground)] font-mono tabular-nums\">—</div>\n      </div>\n      <div class=\"py-3 px-3 sm:px-4\">\n        <div data-id=\"kpi-q-title\" class=\"text-[11px] text-[var(--muted-foreground)]\">Quantum Conservation</div>\n        <div data-id=\"kpi-q-val\" class=\"text-base sm:text-lg font-medium font-mono tabular-nums text-[var(--foreground)] mt-0.5\">—</div>\n        <div data-id=\"kpi-q-sub\" class=\"text-[11px] text-[var(--muted-foreground)] font-mono tabular-nums\">—</div>\n      </div>\n      <div class=\"py-3 px-3 sm:px-4\">\n        <div class=\"text-[11px] text-[var(--muted-foreground)]\">Evolution Clock</div>\n        <div data-id=\"kpi-time\" class=\"text-base sm:text-lg font-medium font-mono tabular-nums text-[var(--foreground)] mt-0.5\">t = 0</div>\n        <div data-id=\"kpi-time-sub\" class=\"text-[11px] text-[var(--muted-foreground)] font-mono tabular-nums\">Forward U</div>\n      </div>\n    </section>";
 
 export function mountLab(rootEl, host) {
   rootEl.innerHTML = TEMPLATE;
@@ -78,20 +78,20 @@ export function mountLab(rootEl, host) {
       if (light) {
         return {
           key: 'system', light: true,
-          bg: [0.985, 0.990, 0.996], bgCss: '#fbfcfe',
-          wallRgb: [0.15, 0.21, 0.31], wallCss: '#26354f',
-          gridLine: 'rgba(15, 23, 42, 0.08)', fg: '#0f172a', muted: '#64748b',
-          primary: '#0284c7', accent: '#7c3aed',
-          stops: [[2,132,199],[14,165,233],[99,102,241],[217,70,239],[13,148,136]]
+          bg: [0.988, 0.992, 0.997], bgCss: '#fcfdff',
+          wallRgb: [0.12, 0.17, 0.26], wallCss: '#1e2b42',
+          gridLine: 'rgba(13, 19, 32, 0.08)', fg: '#0d1320', muted: '#5a667a',
+          primary: '#0284c7', accent: '#d97706',
+          stops: [[2,116,184],[13,148,136],[217,119,6],[225,29,72],[29,78,216]]
         };
       }
       return {
         key: 'system', light: false,
-        bg: [0.036, 0.052, 0.088], bgCss: '#090d16',
-        wallRgb: [0.22, 0.29, 0.42], wallCss: '#384a6b',
-        gridLine: 'rgba(148, 163, 184, 0.09)', fg: '#f1f5f9', muted: '#94a3b8',
-        primary: '#38bdf8', accent: '#a78bfa',
-        stops: [[56,189,248],[34,211,238],[167,139,250],[244,114,182],[52,211,153]]
+        bg: [0.027, 0.039, 0.063], bgCss: '#070a10',
+        wallRgb: [0.18, 0.25, 0.36], wallCss: '#2e405c',
+        gridLine: 'rgba(148, 163, 184, 0.09)', fg: '#edf2fa', muted: '#8a9ab5',
+        primary: '#38bdf8', accent: '#f59e0b',
+        stops: [[56,189,248],[45,212,191],[251,191,36],[251,113,133],[96,165,250]]
       };
     }
 
@@ -549,7 +549,13 @@ export function mountLab(rootEl, host) {
         }
 
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-          fragColor = vec4(uBg, 1.0);
+          // Recessed optical-bench mat framing the square quantum cavity
+          float edgeDist = max(max(-uv.x, uv.x - 1.0), max(-uv.y, uv.y - 1.0));
+          float shadow = exp(-edgeDist * 42.0) * (uLightTheme == 1 ? 0.065 : 0.35);
+          vec3 mat = uLightTheme == 1
+            ? mix(uBg, uWallRgb, 0.048)
+            : uBg * 0.56;
+          fragColor = vec4(mat * (1.0 - shadow), 1.0);
           return;
         }
 
@@ -616,18 +622,20 @@ export function mountLab(rootEl, host) {
           float hotCore = smoothstep(0.58, 1.0, v);
 
           if (uLightTheme == 1) {
-            // Sculpted luminous glass / watercolor depth + bright specular caustic rim
-            vec3 base = mix(uBg, prismCol, clamp(v * 1.12, 0.0, 1.0));
-            vec3 softHalo = mix(uBg, bloomCol / max(0.001, bloomAmt), clamp(bloomAmt * 0.42, 0.0, 0.45));
-            col = mix(softHalo, base, smoothstep(0.02, 0.28, v));
-            col = mix(col, prismCol * 0.58, smoothstep(0.76, 1.0, v) * 0.28);
-            col += vec3(1.0, 0.99, 0.97) * caustic * 0.42;
+            // Deep optical-ink interferogram depth + luminous caustic crests
+            float vBoost = pow(clamp(v * 1.18, 0.0, 1.0), 0.84);
+            vec3 inkCol = prismCol * 0.86;
+            vec3 base = mix(uBg, inkCol, clamp(vBoost * 1.05, 0.0, 1.0));
+            vec3 softHalo = mix(uBg, bloomCol / max(0.001, bloomAmt), clamp(bloomAmt * 0.34, 0.0, 0.38));
+            col = mix(softHalo, base, smoothstep(0.015, 0.24, v));
+            col = mix(col, prismCol * 0.42, smoothstep(0.72, 1.0, v) * 0.36);
+            col += vec3(1.0, 0.99, 0.96) * caustic * 0.36;
           } else {
             // Deep laser-cavity optical bloom + incandescent caustic crests
-            col = uBg + bloomCol * 0.72;
-            col = mix(col, prismCol * 1.12, clamp(v * 1.08, 0.0, 1.0));
-            col += prismCol * bloomAmt * 0.45;
-            col += vec3(0.96, 0.99, 1.0) * (hotCore * 0.62 + caustic * 0.52);
+            col = uBg + bloomCol * 0.78;
+            col = mix(col, prismCol * 1.15, clamp(v * 1.10, 0.0, 1.0));
+            col += prismCol * bloomAmt * 0.48;
+            col += vec3(0.96, 0.99, 1.0) * (hotCore * 0.66 + caustic * 0.56);
           }
         } else if (uLens == 1) {
           // 1) Interferogram: Luminous topographic isolines, phase wavefronts & diffraction starburst vortices
@@ -3348,29 +3356,23 @@ export function mountLab(rootEl, host) {
       // Engine tabs
       document.querySelectorAll('.eng-btn').forEach(btn => {
         const active = btn.dataset.engine === app.engine;
-        btn.className = 'eng-btn qca-pill shrink-0 ' + (
-          active ? 'bg-[var(--secondary)] text-[var(--foreground)]'
-                 : 'bg-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-        );
+        btn.className = 'eng-btn qca-pill-sm shrink-0';
+        btn.setAttribute('data-active', active ? 'true' : 'false');
       });
 
       // View pill bar
       const curLens = getActiveLens();
       document.querySelectorAll('#view-track button').forEach(btn => {
         const active = btn.dataset.lensChoice === curLens;
-        btn.className = 'qca-pill-sm shrink-0 ' + (
-          active ? 'bg-[var(--card)] text-[var(--foreground)] shadow-sm'
-                 : 'bg-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-        );
+        btn.className = 'qca-pill-sm shrink-0';
+        btn.setAttribute('data-active', active ? 'true' : 'false');
       });
 
       // Tool buttons
       document.querySelectorAll('.tool-btn').forEach(btn => {
         const active = btn.dataset.tool === app.diracTool;
-        btn.className = 'tool-btn qca-pill-sm ' + (
-          active ? 'bg-[var(--card)] text-[var(--foreground)] shadow-sm'
-                 : 'bg-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-        );
+        btn.className = 'tool-btn qca-pill-sm';
+        btn.setAttribute('data-active', active ? 'true' : 'false');
       });
 
       // Visibility of Dirac-specific controls
@@ -3393,29 +3395,24 @@ export function mountLab(rootEl, host) {
       const hint = document.getElementById('stage-hint');
       if (isDirac) {
         hint.textContent = app.diracTool === 'packet'
-          ? 'Click or drag to inject spinor wavepackets · Draw unitary mirrors in Configure'
+          ? 'Click or drag to inject spinor wavepackets'
           : (app.diracTool === 'wall' ? 'Click & drag to paint reflective unitary mirrors' : 'Click & drag to erase mirrors');
       } else if (app.engine === 'clifford') {
-        hint.textContent = 'Click any qubit to inject a Hadamard seed into the 2D stabilizer sheet';
+        hint.textContent = 'Click any qubit to inject a Hadamard seed';
       } else {
-        hint.textContent = 'Click any qubit node for exact Born-rule projective collapse';
-      }
-
-      // Badge styling contrast across all 5 themes
-      const badgeBg = pal.light ? 'rgba(255,255,255,0.82)' : 'rgba(9,13,22,0.78)';
-      for (const id of ['gpu-badge', 'stage-hint', 'hover-badge']) {
-        const el = document.getElementById(id);
-        el.style.backgroundColor = badgeBg;
-        el.style.color = pal.muted;
+        hint.textContent = 'Click any qubit node for Born-rule collapse';
       }
 
       const gpuBadge = document.getElementById('gpu-badge');
       if (isDirac) {
-        gpuBadge.textContent = hasFloatFBO ? `GPU · ${gpuRendererName}` : 'CPU Float32 Fallback';
+        gpuBadge.textContent = hasFloatFBO ? `WebGL2 · ${app.diracL}×${app.diracL}` : `CPU Float32 · ${app.diracL}×${app.diracL}`;
+        gpuBadge.title = hasFloatFBO ? gpuRendererName : 'Software Float32 fallback';
       } else if (app.engine === 'clifford') {
-        gpuBadge.textContent = `Symplectic Uint32 · ${cliff.words} words/col`;
+        gpuBadge.textContent = `Symplectic Uint32 · ${cliff.L}×${cliff.L}`;
+        gpuBadge.title = `${cliff.words} words/column`;
       } else {
-        gpuBadge.textContent = `Exact Statevector · 2^${exact.N} = ${exact.dim.toLocaleString()}`;
+        gpuBadge.textContent = `Exact 2^${exact.N} · ${exact.dim.toLocaleString()} amp`;
+        gpuBadge.title = `${exact.nx}×${exact.ny} exact statevector`;
       }
     }
 

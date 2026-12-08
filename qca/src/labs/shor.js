@@ -1,5 +1,5 @@
 // Auto-modularized SPA Lab Module: shor.js (Zero-Build Native ES Module)
-const TEMPLATE = "<!-- HERO STAGE -->\n    <section class=\"qca-panel overflow-hidden\">\n      <!-- Quiet Top Control Bar: Factoring Target + Playback Dock -->\n      <div class=\"flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-[var(--card-border)]\">\n        <div class=\"flex flex-wrap items-center gap-2\">\n          <!-- Composite Target N selector -->\n          <div class=\"qca-track\" role=\"radiogroup\" aria-label=\"Composite Number N\">\n            <button data-n=\"15\" class=\"n-btn qca-pill-sm\">N = 15</button>\n            <button data-n=\"21\" class=\"n-btn qca-pill-sm\">N = 21</button>\n            <button data-n=\"33\" class=\"n-btn qca-pill-sm\">N = 33</button>\n            <button data-n=\"35\" class=\"n-btn qca-pill-sm\">N = 35</button>\n          </div>\n          <label class=\"inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] pl-1\">\n            <span>Base a</span>\n            <select data-id=\"sel-base\" class=\"qca-select font-mono tabular-nums\"></select>\n          </label>\n          <label class=\"inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] pl-1 cursor-pointer\" title=\"Collapse work register |a^x mod N⟩ before QFT† to visually reveal the periodic Dirac comb (same QFT probabilities by deferred measurement)\">\n            <input data-id=\"chk-collapse-work\" type=\"checkbox\" checked class=\"accent-[var(--primary)]\" />\n            <span>Collapse work reg</span>\n          </label>\n        </div>\n\n        <!-- Minimal Circuit Playback & Measurement Dock -->\n        <div class=\"flex flex-wrap items-center gap-1.5\">\n          <button data-id=\"btn-play\" class=\"qca-icon-btn !bg-[var(--primary)] !text-[var(--primary-foreground)] !border-transparent px-3.5\" title=\"Run / Pause Gate-by-Gate Circuit (Space)\">\n            <span data-id=\"play-icon\">&#9646;&#9646;</span>\n            <span data-id=\"play-label\">Pause</span>\n          </button>\n          <button data-id=\"btn-step-back\" class=\"qca-icon-btn\" title=\"Uncompute Previous Gate U† (Left Arrow)\">&#9666;</button>\n          <button data-id=\"btn-step-fwd\" class=\"qca-icon-btn\" title=\"Apply Next Gate U (Right Arrow)\">&#9656;</button>\n          <button data-id=\"btn-jump-end\" class=\"qca-icon-btn px-2.5\" title=\"Run full circuit through QFT† immediately\">Run QFT&dagger;</button>\n          <button data-id=\"btn-reset\" class=\"qca-icon-btn\" title=\"Reset to |0…0⟩|1⟩ (R)\">&#8635;</button>\n\n          <span class=\"qca-divider mx-0.5\"></span>\n\n          <button data-id=\"btn-sample\" class=\"qca-icon-btn !border-[var(--primary)] px-3\" title=\"Sample 1 Born-rule measurement from the live quantum state & factor via continued fractions\">\n            Sample Shot\n          </button>\n          <button data-id=\"btn-sample100\" class=\"qca-icon-btn px-2.5\" title=\"Fire 100 Born-rule shots from the live quantum distribution\">\n            100&times;\n          </button>\n        </div>\n      </div>\n\n      <!-- Subtle Stage Progress Strip -->\n      <div class=\"px-4 sm:px-5 py-2 border-b border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2 text-xs\">\n        <div class=\"flex items-center gap-2 min-w-0\">\n          <span data-id=\"stage-pill\" class=\"px-2 py-0.5 rounded-full font-mono text-[11px] bg-[var(--secondary)] text-[var(--foreground)] shrink-0\">Stage 1</span>\n          <span data-id=\"gate-label\" class=\"font-mono text-[var(--foreground)] truncate\">Initializing |0…0⟩ ⊗ |1⟩</span>\n        </div>\n        <div class=\"flex items-center gap-3 font-mono text-[11px] tabular-nums text-[var(--muted-foreground)] shrink-0\">\n          <span data-id=\"gate-progress\">Gate 0 / 0</span>\n          <span data-id=\"hilbert-badge\">12 qubits · 4,096 amp</span>\n        </div>\n      </div>\n\n      <!-- Main High-DPI Interactive Visualization Canvas -->\n      <div class=\"relative w-full h-[460px] sm:h-[520px] select-none overflow-hidden\">\n        <canvas data-id=\"stage-canvas\" class=\"w-full h-full\"></canvas>\n      </div>\n\n      <!-- Delicate Stage Footer: Visualization Switcher + Shortcuts -->\n      <div class=\"px-4 sm:px-5 py-2.5 border-t border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3 text-[11px] text-[var(--muted-foreground)]\">\n        <div class=\"flex flex-wrap items-center gap-2.5 min-w-0\">\n          <div data-id=\"view-track\" class=\"qca-track overflow-x-auto no-scrollbar max-w-full\" role=\"radiogroup\" aria-label=\"Visualization Mode\">\n            <button data-view=\"dual\" class=\"view-btn qca-pill-sm shrink-0\">Register + QFT Spectrum</button>\n            <button data-view=\"joint\" class=\"view-btn qca-pill-sm shrink-0\">Joint (x, aˣ mod N) Map</button>\n            <button data-view=\"circuit\" class=\"view-btn qca-pill-sm shrink-0\">Circuit Timeline</button>\n          </div>\n          <span data-id=\"view-caption\" class=\"hidden md:inline truncate\">\n            Bloch-purity orbs &amp; entanglement harp above live counting-register Fourier interference\n          </span>\n        </div>\n        <span class=\"font-mono opacity-80 shrink-0\">\n          Space play · &larr;/&rarr; gate · S sample · M view · T theme\n        </span>\n      </div>\n    </section>\n\n    <!-- Classical Continued-Fractions Post-Processing & Telemetry Strip -->\n    <section class=\"grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch\">\n      <!-- Open Hairline Factoring Result Readout -->\n      <div class=\"lg:col-span-8 qca-panel px-4 sm:px-5 py-3.5 flex flex-col justify-between gap-2\">\n        <div class=\"flex flex-wrap items-center justify-between gap-2\">\n          <span class=\"text-xs font-medium text-[var(--muted-foreground)]\">Born-Rule Measurement &amp; Continued-Fractions Decoder</span>\n          <span data-id=\"shot-stats\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">0 shots · 0% factored</span>\n        </div>\n        <div data-id=\"factor-headline\" class=\"text-base sm:text-lg font-medium font-mono tabular-nums text-[var(--foreground)]\">\n          Run circuit through QFT&dagger; to concentrate period peaks, then sample a shot.\n        </div>\n        <div data-id=\"factor-trace\" class=\"text-xs font-mono tabular-nums text-[var(--muted-foreground)] leading-relaxed\">\n          Period r of f(x) = aˣ mod N is encoded in the constructive interference spikes at k &approx; s &middot; Q / r.\n        </div>\n      </div>\n\n      <!-- Compact Quantum Telemetry Panel -->\n      <div class=\"lg:col-span-4 qca-panel px-4 sm:px-5 py-3.5 grid grid-cols-2 gap-3 text-xs\">\n        <div>\n          <div class=\"text-[11px] text-[var(--muted-foreground)]\">Exact Register</div>\n          <div data-id=\"kpi-qubits\" class=\"text-sm font-mono font-medium tabular-nums text-[var(--foreground)] mt-0.5\">8 + 4 = 12q</div>\n          <div data-id=\"kpi-dim\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">4,096 amp</div>\n        </div>\n        <div>\n          <div class=\"text-[11px] text-[var(--muted-foreground)]\">Register Entropy</div>\n          <div data-id=\"kpi-ent\" class=\"text-sm font-mono font-medium tabular-nums text-[var(--foreground)] mt-0.5\">0.00 bits</div>\n          <div data-id=\"kpi-ent-sub\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">Product state</div>\n        </div>\n        <div>\n          <div class=\"text-[11px] text-[var(--muted-foreground)]\">Work Register</div>\n          <div data-id=\"kpi-work\" class=\"text-sm font-mono font-medium tabular-nums text-[var(--foreground)] mt-0.5\">|1⟩</div>\n          <div data-id=\"kpi-work-sub\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">Unmeasured</div>\n        </div>\n        <div>\n          <div class=\"text-[11px] text-[var(--muted-foreground)]\">State Norm</div>\n          <div data-id=\"kpi-norm\" class=\"text-sm font-mono font-medium tabular-nums text-[var(--foreground)] mt-0.5\">1.000000</div>\n          <div data-id=\"kpi-ms\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">0.0 ms</div>\n        </div>\n      </div>\n    </section>";
+const TEMPLATE = "<!-- HERO STAGE -->\n    <section class=\"qca-panel overflow-hidden\">\n      <!-- Quiet Top Control Bar: Factoring Target + Playback Dock -->\n      <div class=\"flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-2.5 border-b border-[var(--card-border)]\">\n        <div class=\"flex flex-wrap items-center gap-2\">\n          <!-- Composite Target N selector -->\n          <div class=\"qca-track\" role=\"radiogroup\" aria-label=\"Composite Number N\">\n            <button data-n=\"15\" class=\"n-btn qca-pill-sm\">N = 15</button>\n            <button data-n=\"21\" class=\"n-btn qca-pill-sm\">N = 21</button>\n            <button data-n=\"33\" class=\"n-btn qca-pill-sm\">N = 33</button>\n            <button data-n=\"35\" class=\"n-btn qca-pill-sm\">N = 35</button>\n          </div>\n          <label class=\"inline-flex items-center gap-1.5 text-[11.5px] text-[var(--muted-foreground)] pl-1\">\n            <span>Base a</span>\n            <select data-id=\"sel-base\" class=\"qca-select font-mono tabular-nums\"></select>\n          </label>\n          <label class=\"inline-flex items-center gap-1.5 text-[11.5px] text-[var(--muted-foreground)] pl-1 cursor-pointer\" title=\"Collapse work register |a^x mod N⟩ before QFT† to visually reveal the periodic Dirac comb (same QFT probabilities by deferred measurement)\">\n            <input data-id=\"chk-collapse-work\" type=\"checkbox\" checked class=\"accent-[var(--primary)]\" />\n            <span>Collapse work reg</span>\n          </label>\n        </div>\n\n        <!-- Minimal Circuit Playback & Measurement Dock -->\n        <div class=\"flex flex-wrap items-center gap-1.5\">\n          <button data-id=\"btn-play\" class=\"qca-icon-btn !bg-[var(--primary)] !text-[var(--primary-foreground)] !border-transparent px-3\" title=\"Run / Pause Gate-by-Gate Circuit (Space)\">\n            <span data-id=\"play-icon\">&#9646;&#9646;</span>\n            <span data-id=\"play-label\">Pause</span>\n          </button>\n          <button data-id=\"btn-step-back\" class=\"qca-icon-btn\" title=\"Uncompute Previous Gate U† (Left Arrow)\">&#9666;</button>\n          <button data-id=\"btn-step-fwd\" class=\"qca-icon-btn\" title=\"Apply Next Gate U (Right Arrow)\">&#9656;</button>\n          <button data-id=\"btn-jump-end\" class=\"qca-icon-btn px-2.5\" title=\"Run full circuit through QFT† immediately\">Run QFT&dagger;</button>\n          <button data-id=\"btn-reset\" class=\"qca-icon-btn\" title=\"Reset to |0…0⟩|1⟩ (R)\">&#8635;</button>\n\n          <span class=\"qca-divider mx-0.5\"></span>\n\n          <button data-id=\"btn-sample\" class=\"qca-icon-btn !border-[var(--primary)] px-3\" title=\"Sample 1 Born-rule measurement from the live quantum state &amp; factor via continued fractions\">\n            Sample Shot\n          </button>\n          <button data-id=\"btn-sample100\" class=\"qca-icon-btn px-2.5\" title=\"Fire 100 Born-rule shots from the live quantum distribution\">\n            100&times;\n          </button>\n        </div>\n      </div>\n\n      <!-- Subtle Stage Progress Strip -->\n      <div class=\"px-4 sm:px-5 py-2 border-b border-[var(--card-border)] bg-[var(--content)] flex flex-wrap items-center justify-between gap-2 text-xs\">\n        <div class=\"flex items-center gap-2 min-w-0\">\n          <span data-id=\"stage-pill\" class=\"px-2 py-0.5 rounded-md font-mono text-[11px] bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--card-border)] shrink-0\">Stage 1</span>\n          <span data-id=\"gate-label\" class=\"font-mono text-[11.5px] text-[var(--foreground)] truncate\">Initializing |0…0⟩ ⊗ |1⟩</span>\n        </div>\n        <div class=\"flex items-center gap-3 font-mono text-[11px] tabular-nums text-[var(--muted-foreground)] shrink-0\">\n          <span data-id=\"gate-progress\">Gate 0 / 0</span>\n          <span data-id=\"hilbert-badge\">12 qubits &middot; 4,096 amp</span>\n        </div>\n      </div>\n\n      <!-- Main High-DPI Interactive Visualization Canvas -->\n      <div class=\"relative w-full h-[430px] sm:h-[490px] select-none overflow-hidden\">\n        <canvas data-id=\"stage-canvas\" class=\"w-full h-full\"></canvas>\n      </div>\n\n      <!-- Delicate Stage Footer: Visualization Switcher -->\n      <div class=\"qca-dock-bar px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[11.5px] text-[var(--muted-foreground)]\">\n        <div class=\"flex flex-wrap items-center gap-3 min-w-0\">\n          <div data-id=\"view-track\" class=\"qca-track overflow-x-auto no-scrollbar max-w-full\" role=\"radiogroup\" aria-label=\"Visualization Mode\">\n            <button data-view=\"dual\" class=\"view-btn qca-pill-sm shrink-0\">Register + QFT Spectrum</button>\n            <button data-view=\"joint\" class=\"view-btn qca-pill-sm shrink-0\">Joint (x, aˣ mod N) Map</button>\n            <button data-view=\"circuit\" class=\"view-btn qca-pill-sm shrink-0\">Circuit Timeline</button>\n          </div>\n          <span data-id=\"view-caption\" class=\"hidden md:inline truncate\">\n            Soap-bubble register orbs &amp; entanglement harp above live Fourier interference\n          </span>\n        </div>\n        <span class=\"font-mono text-[11px] opacity-70 shrink-0 hidden sm:block\">\n          S sample &middot; M view\n        </span>\n      </div>\n    </section>\n\n    <!-- Classical Continued-Fractions Post-Processing & Telemetry Strip -->\n    <section class=\"grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch\">\n      <!-- Open Hairline Factoring Result Readout -->\n      <div class=\"lg:col-span-8 qca-panel px-4 sm:px-5 py-3.5 flex flex-col justify-between gap-2\">\n        <div class=\"flex flex-wrap items-center justify-between gap-2\">\n          <span class=\"text-[11.5px] font-medium text-[var(--muted-foreground)]\">Born-Rule Measurement &amp; Continued-Fractions Decoder</span>\n          <span data-id=\"shot-stats\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">0 shots &middot; 0% factored</span>\n        </div>\n        <div data-id=\"factor-headline\" class=\"text-[15px] sm:text-base font-medium font-mono tabular-nums text-[var(--foreground)]\">\n          Run circuit through QFT&dagger; to concentrate period peaks, then sample a shot.\n        </div>\n        <div data-id=\"factor-trace\" class=\"text-[11.5px] font-mono tabular-nums text-[var(--muted-foreground)] leading-relaxed\">\n          Period r of f(x) = aˣ mod N is encoded in the constructive interference spikes at k &approx; s &middot; Q / r.\n        </div>\n      </div>\n\n      <!-- Compact Quantum Telemetry Panel -->\n      <div class=\"lg:col-span-4 qca-panel px-4 sm:px-5 py-3.5 grid grid-cols-2 gap-3 text-xs\">\n        <div>\n          <div class=\"text-[11px] text-[var(--muted-foreground)]\">Exact Register</div>\n          <div data-id=\"kpi-qubits\" class=\"text-sm font-mono font-medium tabular-nums text-[var(--foreground)] mt-0.5\">8 + 4 = 12q</div>\n          <div data-id=\"kpi-dim\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">4,096 amp</div>\n        </div>\n        <div>\n          <div class=\"text-[11px] text-[var(--muted-foreground)]\">Register Entropy</div>\n          <div data-id=\"kpi-ent\" class=\"text-sm font-mono font-medium tabular-nums text-[var(--foreground)] mt-0.5\">0.00 bits</div>\n          <div data-id=\"kpi-ent-sub\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">Product state</div>\n        </div>\n        <div>\n          <div class=\"text-[11px] text-[var(--muted-foreground)]\">Work Register</div>\n          <div data-id=\"kpi-work\" class=\"text-sm font-mono font-medium tabular-nums text-[var(--foreground)] mt-0.5\">|1⟩</div>\n          <div data-id=\"kpi-work-sub\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">Unmeasured</div>\n        </div>\n        <div>\n          <div class=\"text-[11px] text-[var(--muted-foreground)]\">State Norm</div>\n          <div data-id=\"kpi-norm\" class=\"text-sm font-mono font-medium tabular-nums text-[var(--foreground)] mt-0.5\">1.000000</div>\n          <div data-id=\"kpi-ms\" class=\"text-[11px] font-mono tabular-nums text-[var(--muted-foreground)]\">0.0 ms</div>\n        </div>\n      </div>\n    </section>";
 
 export function mountLab(rootEl, host) {
   rootEl.innerHTML = TEMPLATE;
@@ -66,15 +66,15 @@ export function mountLab(rootEl, host) {
       const light = detectHostTheme() === 'light';
       if (light) {
         return {
-          key: 'system', light: true, bgCss: '#fbfcfe', fg: '#0f172a', muted: '#64748b',
-          grid: 'rgba(15, 23, 42, 0.09)', primary: '#0284c7', accent: '#7c3aed',
-          stops: [[2,132,199],[14,165,233],[99,102,241],[217,70,239],[13,148,136]]
+          key: 'system', light: true, bgCss: '#fcfdff', fg: '#0d1320', muted: '#5a667a',
+          grid: 'rgba(13, 19, 32, 0.08)', primary: '#0284c7', accent: '#d97706',
+          stops: [[2,132,199],[13,148,136],[217,119,6],[225,29,72],[29,78,216]]
         };
       }
       return {
-        key: 'system', light: false, bgCss: '#090d16', fg: '#f1f5f9', muted: '#94a3b8',
-        grid: 'rgba(148, 163, 184, 0.10)', primary: '#38bdf8', accent: '#a78bfa',
-        stops: [[56,189,248],[34,211,238],[167,139,250],[244,114,182],[52,211,153]]
+        key: 'system', light: false, bgCss: '#070a10', fg: '#edf2fa', muted: '#8a9ab5',
+        grid: 'rgba(148, 163, 184, 0.09)', primary: '#38bdf8', accent: '#f59e0b',
+        stops: [[56,189,248],[45,212,191],[251,191,36],[251,113,133],[96,165,250]]
       };
     }
 
@@ -646,8 +646,18 @@ export function mountLab(rootEl, host) {
       ctx.textAlign = 'right';
       ctx.fillText(`WORK REGISTER (w0…w${nw - 1} · mod ${app.N})`, w - padX, 18 * dpr);
 
-      // Glowing inter-register entanglement harp arcs proportional to min(S_c, S_w)
-      const cArc = pal.stops[3];
+      // Glowing exterior-bubble-clipped inter-register entanglement harp arcs
+      const cArc = pal.stops[2];
+      const nowSec = performance.now() * 0.001;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, w, topH);
+      for (let q = 0; q < totalQ; q++) {
+        const cx = xOf(q);
+        ctx.moveTo(cx + orbR + 2.5 * dpr, orbY);
+        ctx.arc(cx, orbY, orbR + 2.5 * dpr, 0, Math.PI * 2, true);
+      }
+      ctx.clip('evenodd');
       for (let c = 0; c < nc; c++) {
         const sc = bloch[c].S;
         if (sc < 0.04) continue;
@@ -656,20 +666,27 @@ export function mountLab(rootEl, host) {
           const str = Math.min(sc, sw);
           if (str < 0.04) continue;
           const x1 = xOf(c), x2 = xOf(nc + k);
-          const arch = Math.min(orbY - 22 * dpr, 16 * dpr + Math.abs(x2 - x1) * 0.14);
-          ctx.strokeStyle = `rgba(${cArc[0]},${cArc[1]},${cArc[2]},${(0.05 + 0.18 * str).toFixed(3)})`;
-          ctx.lineWidth = (0.8 + 1.4 * str) * dpr;
+          const arch = Math.min(orbY - 22 * dpr, 18 * dpr + Math.abs(x2 - x1) * 0.14);
+          const lg = ctx.createLinearGradient(x1, orbY, x2, orbY);
+          const aMid = (0.08 + 0.28 * str).toFixed(3);
+          lg.addColorStop(0, `rgba(${cArc[0]},${cArc[1]},${cArc[2]},0)`);
+          lg.addColorStop(0.14, `rgba(${cArc[0]},${cArc[1]},${cArc[2]},${aMid})`);
+          lg.addColorStop(0.86, `rgba(${cArc[0]},${cArc[1]},${cArc[2]},${aMid})`);
+          lg.addColorStop(1, `rgba(${cArc[0]},${cArc[1]},${cArc[2]},0)`);
+          ctx.strokeStyle = lg;
+          ctx.lineWidth = (0.85 + 1.35 * str) * dpr;
           ctx.beginPath();
-          ctx.moveTo(x1, orbY - orbR * 0.5);
-          ctx.quadraticCurveTo((x1 + x2) * 0.5, orbY - arch, x2, orbY - orbR * 0.5);
+          ctx.moveTo(x1, orbY - orbR * 0.35);
+          ctx.quadraticCurveTo((x1 + x2) * 0.5, orbY - arch, x2, orbY - orbR * 0.35);
           ctx.stroke();
         }
       }
+      ctx.restore();
 
       // Active gate wire highlight
       const curGate = app.stepIdx > 0 ? sim.gates[app.stepIdx - 1] : null;
 
-      // Draw every qubit Bloch-Purity Orb
+      // Draw every qubit as a razor-thin translucent soap-bubble Bloch sphere
       for (let q = 0; q < totalQ; q++) {
         const cx = xOf(q), cy = orbY, b = bloch[q];
         const isWork = q >= nc;
@@ -677,49 +694,95 @@ export function mountLab(rootEl, host) {
           (curGate.wire === q) || (curGate.w1 === q) || (curGate.w2 === q) ||
           (curGate.type === 'MEAS_W' && isWork) || (curGate.type === 'CMOD' && isWork)
         );
+        const col = isWork ? pal.stops[2] : pal.stops[0];
+        const rgb = `rgb(${col[0]},${col[1]},${col[2]})`;
 
-        // Local entropy mist
-        if (b.S > 0.04) {
-          const gc = isWork ? pal.stops[2] : pal.stops[3];
-          const grad = ctx.createRadialGradient(cx, cy, orbR * 0.1, cx, cy, orbR * (1.25 + 0.5 * b.S));
-          grad.addColorStop(0, `rgba(${gc[0]},${gc[1]},${gc[2]},${(0.35 * b.S).toFixed(3)})`);
-          grad.addColorStop(1, `rgba(${gc[0]},${gc[1]},${gc[2]},0)`);
-          ctx.fillStyle = grad;
-          ctx.beginPath(); ctx.arc(cx, cy, orbR * (1.25 + 0.5 * b.S), 0, Math.PI * 2); ctx.fill();
+        // Delicate floating contact caustic beneath bubble
+        if (pal.key !== 'scientific') {
+          const causY = cy + orbR + 6 * dpr;
+          const cg = ctx.createRadialGradient(cx, causY, 1, cx, causY, orbR * 0.88);
+          cg.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},${pal.light ? 0.14 : 0.22})`);
+          cg.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},0)`);
+          ctx.fillStyle = cg;
+          ctx.beginPath();
+          ctx.ellipse(cx, causY, orbR * 0.88, orbR * 0.22, 0, 0, Math.PI * 2);
+          ctx.fill();
         }
 
-        ctx.fillStyle = pal.bgCss;
+        // Local entropy mist inside bubble
+        if (b.S > 0.04) {
+          const gc = isWork ? pal.stops[2] : pal.stops[0];
+          const grad = ctx.createRadialGradient(cx, cy, orbR * 0.05, cx, cy, orbR);
+          grad.addColorStop(0, `rgba(${gc[0]},${gc[1]},${gc[2]},${(0.38 * b.S).toFixed(3)})`);
+          grad.addColorStop(1, `rgba(${gc[0]},${gc[1]},${gc[2]},0.02)`);
+          ctx.fillStyle = grad;
+          ctx.beginPath(); ctx.arc(cx, cy, orbR - 0.5 * dpr, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // Grazing-angle Fresnel soap-film rim
+        const fres = ctx.createRadialGradient(cx, cy, orbR * 0.78, cx, cy, orbR);
+        fres.addColorStop(0, 'rgba(255,255,255,0)');
+        fres.addColorStop(0.84, 'rgba(255,255,255,0)');
+        fres.addColorStop(0.95, `rgba(${col[0]},${col[1]},${col[2]},${pal.light ? 0.18 : 0.26})`);
+        fres.addColorStop(1, pal.light ? 'rgba(15,23,42,0.20)' : 'rgba(226,242,255,0.28)');
+        ctx.fillStyle = fres;
         ctx.beginPath(); ctx.arc(cx, cy, orbR, 0, Math.PI * 2); ctx.fill();
 
-        ctx.strokeStyle = isActiveWire ? pal.primary : (pal.light ? 'rgba(20,25,35,0.28)' : 'rgba(226,232,240,0.26)');
-        ctx.lineWidth = (isActiveWire ? 2.0 : 1.1) * dpr;
+        // Thin-film rotating iridescent meniscus (1.1px)
+        if (pal.key !== 'scientific' && typeof ctx.createConicGradient === 'function') {
+          const cg2 = ctx.createConicGradient(nowSec * 0.55 + q * 0.9, cx, cy);
+          const ra = pal.light ? 0.36 : 0.44;
+          cg2.addColorStop(0.0, `rgba(92,240,255,${ra})`);
+          cg2.addColorStop(0.3, `rgba(250,145,232,${ra})`);
+          cg2.addColorStop(0.6, `rgba(255,220,128,${ra})`);
+          cg2.addColorStop(1.0, `rgba(92,240,255,${ra})`);
+          ctx.strokeStyle = cg2;
+          ctx.lineWidth = 1.15 * dpr;
+          ctx.beginPath(); ctx.arc(cx, cy, orbR - 0.5 * dpr, 0, Math.PI * 2); ctx.stroke();
+        }
+
+        // Equator guide hairline
+        ctx.strokeStyle = pal.grid;
+        ctx.lineWidth = 0.75 * dpr;
+        ctx.beginPath(); ctx.ellipse(cx, cy, orbR * 0.96, orbR * 0.30, 0, 0, Math.PI * 2); ctx.stroke();
+
+        // Outer gossamer shell / active gate ring
+        ctx.strokeStyle = isActiveWire ? pal.primary : (pal.light ? 'rgba(13,19,32,0.22)' : 'rgba(226,232,240,0.24)');
+        ctx.lineWidth = (isActiveWire ? 1.85 : 0.85) * dpr;
         ctx.beginPath(); ctx.arc(cx, cy, orbR, 0, Math.PI * 2); ctx.stroke();
 
         // Bloch vector arrow
-        const px = cx + (b.x + b.y * 0.35) * orbR * 0.85;
-        const py = cy + (-b.z + b.y * 0.25) * orbR * 0.85;
-        const col = isWork ? pal.stops[2] : pal.stops[0];
-        const rgb = `rgb(${col[0]},${col[1]},${col[2]})`;
+        const px = cx + (b.x + b.y * 0.35) * orbR * 0.78;
+        const py = cy + (-b.z + b.y * 0.25) * orbR * 0.78;
         if (b.r > 0.04) {
           ctx.strokeStyle = rgb;
           ctx.lineWidth = 1.8 * dpr;
+          ctx.lineCap = 'round';
           ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(px, py); ctx.stroke();
           ctx.fillStyle = rgb;
-          ctx.beginPath(); ctx.arc(px, py, 2.6 * dpr, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(px, py, 2.5 * dpr, 0, Math.PI * 2); ctx.fill();
         } else {
           ctx.fillStyle = `rgb(${cArc[0]},${cArc[1]},${cArc[2]})`;
-          ctx.beginPath(); ctx.arc(cx, cy, 3.2 * dpr, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(cx, cy, 3.0 * dpr, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // Tiny crisp window catchlight
+        if (pal.key !== 'scientific') {
+          ctx.fillStyle = pal.light ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.42)';
+          ctx.beginPath();
+          ctx.ellipse(cx - orbR * 0.36, cy - orbR * 0.38, orbR * 0.18, orbR * 0.085, -0.65, 0, Math.PI * 2);
+          ctx.fill();
         }
 
         ctx.fillStyle = isActiveWire ? pal.fg : pal.muted;
-        ctx.font = `${Math.round(9 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.font = `${Math.round(9.5 * dpr)}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
         ctx.textAlign = 'center';
-        ctx.fillText(isWork ? `w${q - nc}` : `c${q}`, cx, cy + orbR + 12 * dpr);
+        ctx.fillText(isWork ? `w${q - nc}` : `c${q}`, cx, cy + orbR + 13 * dpr);
       }
 
       // 2) Bottom Stage: Exact Counting-Register Probability & Phase Spectrum P(x)
       const plotX = 36 * dpr, plotW = w - 58 * dpr;
-      const plotTop = topH + 28 * dpr, plotBot = h - 32 * dpr, plotH = plotBot - plotTop;
+      const plotTop = topH + 38 * dpr, plotBot = h - 30 * dpr, plotH = plotBot - plotTop;
 
       // Axis baseline & title
       ctx.strokeStyle = pal.grid;
@@ -950,17 +1013,13 @@ export function mountLab(rootEl, host) {
       });
       document.querySelectorAll('.n-btn').forEach(btn => {
         const active = Number(btn.dataset.n) === app.N;
-        btn.className = 'n-btn qca-pill-sm ' + (
-          active ? 'bg-[var(--card)] text-[var(--foreground)] shadow-sm'
-                 : 'bg-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-        );
+        btn.className = 'n-btn qca-pill-sm';
+        btn.setAttribute('data-active', active ? 'true' : 'false');
       });
       document.querySelectorAll('.view-btn').forEach(btn => {
         const active = btn.dataset.view === app.view;
-        btn.className = 'view-btn qca-pill-sm shrink-0 ' + (
-          active ? 'bg-[var(--card)] text-[var(--foreground)] shadow-sm'
-                 : 'bg-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-        );
+        btn.className = 'view-btn qca-pill-sm shrink-0';
+        btn.setAttribute('data-active', active ? 'true' : 'false');
       });
 
       document.getElementById('play-icon').innerHTML = app.playing ? '&#9646;&#9646;' : '&#9654;';
@@ -977,7 +1036,7 @@ export function mountLab(rootEl, host) {
       document.getElementById('kpi-ent').textContent = `${sim.interEnt.toFixed(3)} bits`;
       document.getElementById('kpi-ent-sub').textContent = sim.interEnt > 0.05 ? 'Entangled registers' : 'Separable / collapsed';
       document.getElementById('kpi-work').textContent = app.measuredWorkVal >= 0 ? `|${app.measuredWorkVal}⟩` : (app.stepIdx > sim.nc ? 'Superposition' : '|1⟩');
-      document.getElementById('kpi-work-sub').textContent = app.measuredWorkVal >= 0 ? 'Measured (periodic comb)' : 'Unmeasured';
+      document.getElementById('kpi-work-sub').textContent = app.measuredWorkVal >= 0 ? 'Periodic comb' : 'Unmeasured';
       document.getElementById('kpi-norm').textContent = sim.norm.toFixed(6);
       document.getElementById('kpi-ms').textContent = `${app.lastStepMs.toFixed(2)} ms`;
 

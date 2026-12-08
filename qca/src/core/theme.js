@@ -1,5 +1,12 @@
 // Unified 5-Theme Controller (Zero Layout Shift + Live Canvas Sync)
 export const THEME_ORDER = ['system', 'scientific', 'vertigo', 'phosphor', 'kintsugi'];
+export const THEME_LABELS = {
+  system: 'System',
+  scientific: 'Scientific',
+  vertigo: 'Vertigo',
+  phosphor: 'Phosphor',
+  kintsugi: 'Kintsugi',
+};
 
 let currentTheme = 'system';
 const listeners = new Set();
@@ -21,12 +28,12 @@ export function applyTheme(theme, { persist = true } = {}) {
   if (persist) {
     try { localStorage.setItem('qca-theme', theme); } catch (_) {}
   }
+  const activeLabel = document.getElementById('theme-active-label');
+  if (activeLabel) activeLabel.textContent = THEME_LABELS[theme] || theme;
   document.querySelectorAll('.theme-btn').forEach(btn => {
     const active = btn.dataset.themeChoice === theme;
-    btn.style.backgroundColor = active ? 'var(--card)' : 'transparent';
-    btn.style.color = active ? 'var(--foreground)' : 'var(--muted-foreground)';
-    btn.style.borderColor = active ? 'var(--border)' : 'transparent';
     btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    btn.setAttribute('data-active', active ? 'true' : 'false');
   });
   for (const fn of listeners) {
     try { fn(theme); } catch (e) { console.error(e); }

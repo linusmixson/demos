@@ -1,6 +1,16 @@
-/* Unified Design Tokens, 5 Standardized Themes & Refined Primitives (Zero Layout Shift) */
+/* Precision Instrument Design System — 5 Art-Directed Themes (Zero Layout Shift) */
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; }
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: 'Instrument Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+code, pre, kbd, .font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+}
 canvas { display: block; touch-action: manipulation; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
@@ -8,33 +18,41 @@ canvas { display: block; touch-action: manipulation; }
 
 :root {
   color-scheme: light dark;
-  --background: #f8fafc;
-  --content: #ffffff;
+  --background: #f2f4f8;
+  --content: #f8fafc;
   --card: #ffffff;
-  --card-border: #e2e8f0;
-  --border: #cbd5e1;
-  --foreground: #0f172a;
-  --muted-foreground: #64748b;
-  --primary: #0ea5e9;
+  --card-border: #dfe5ee;
+  --border: #cbd4e1;
+  --foreground: #0d1320;
+  --muted-foreground: #5a667a;
+  --primary: #0284c7;
   --primary-foreground: #ffffff;
-  --secondary: #f1f5f9;
-  --secondary-foreground: #0f172a;
-  --accent: #6366f1;
+  --secondary: #e8edf4;
+  --secondary-foreground: #0d1320;
+  --accent: #d97706;
+  --panel-shadow: 0 1px 2px rgba(13, 19, 32, 0.04), 0 8px 24px -12px rgba(13, 19, 32, 0.08);
+  --pill-active-shadow: 0 1px 2px rgba(13, 19, 32, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --topbar-bg: rgba(242, 244, 248, 0.86);
+  --stage-mat: #eef2f7;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #090d16;
-    --content: #0d1320;
-    --card: #111827;
-    --card-border: #1e293b;
-    --border: #263348;
-    --foreground: #f1f5f9;
-    --muted-foreground: #94a3b8;
+    --background: #070a10;
+    --content: #0a0f18;
+    --card: #0e1420;
+    --card-border: #1b2436;
+    --border: #27344b;
+    --foreground: #edf2fa;
+    --muted-foreground: #8a9ab5;
     --primary: #38bdf8;
-    --primary-foreground: #08121f;
-    --secondary: #172033;
-    --secondary-foreground: #e2e8f0;
-    --accent: #a78bfa;
+    --primary-foreground: #05111c;
+    --secondary: #151e2e;
+    --secondary-foreground: #dce6f5;
+    --accent: #f59e0b;
+    --panel-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+    --pill-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --topbar-bg: rgba(7, 10, 16, 0.84);
+    --stage-mat: #060910;
   }
 }
 
@@ -42,49 +60,59 @@ canvas { display: block; touch-action: manipulation; }
   min-height: 100vh;
   background-color: var(--background);
   color: var(--foreground);
-  transition: background-color 200ms ease, color 200ms ease;
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
+/* Primary Instrument Panels — Crisp 12px Architectural Geometry */
 .qca-panel {
   background-color: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  transition: background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease, transform 180ms ease;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  box-shadow: var(--panel-shadow);
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
 }
 .qca-card-link:hover {
-  border-color: var(--primary);
-  transform: translateY(-2px);
+  border-color: var(--border);
+  transform: translateY(-1px);
+  box-shadow: 0 12px 32px -10px rgba(13, 19, 32, 0.14);
 }
+
+/* Segmented Tracks & Crisp Tactile Controls */
 .qca-track {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
-  border-radius: 9999px;
+  padding: 2px;
+  border-radius: 8px;
   background-color: var(--secondary);
   border: 1px solid var(--card-border);
 }
 .qca-pill {
   height: 26px;
-  padding: 0 11px;
-  border-radius: 9999px;
+  padding: 0 10px;
+  border-radius: 6px;
   font-size: 12px;
   line-height: 1;
   font-weight: 500;
+  letter-spacing: -0.005em;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   white-space: nowrap;
   border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--muted-foreground);
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
 }
+.qca-pill:hover { color: var(--foreground); }
+
 .qca-pill-sm {
   height: 24px;
-  padding: 0 10px;
-  border-radius: 9999px;
-  font-size: 12px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
   line-height: 1;
   font-weight: 500;
   display: inline-flex;
@@ -93,15 +121,33 @@ canvas { display: block; touch-action: manipulation; }
   gap: 5px;
   white-space: nowrap;
   border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--muted-foreground);
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
+.qca-pill-sm:hover { color: var(--foreground); }
+
+/* Active tab / segmented states — guaranteed high-contrast legibility in every theme */
+.qca-pill[data-active="true"],
+.qca-pill-sm[data-active="true"],
+.qca-pill[aria-selected="true"],
+.qca-pill-sm[aria-selected="true"],
+.qca-pill[aria-checked="true"],
+.qca-pill-sm[aria-checked="true"],
+.qca-pill-active {
+  background-color: var(--card) !important;
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+  box-shadow: var(--pill-active-shadow);
+}
+
 .qca-icon-btn {
   height: 28px;
   min-width: 28px;
   padding: 0 9px;
-  border-radius: 9999px;
-  font-size: 12px;
+  border-radius: 7px;
+  font-size: 11.5px;
   line-height: 1;
   font-weight: 500;
   display: inline-flex;
@@ -109,72 +155,151 @@ canvas { display: block; touch-action: manipulation; }
   justify-content: center;
   gap: 5px;
   white-space: nowrap;
-  border: 1px solid var(--border);
-  background-color: transparent;
-  color: var(--foreground);
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, opacity 150ms ease;
-}
-.qca-icon-btn:hover { background-color: var(--secondary); }
-.qca-select {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 9999px;
-  font-size: 12px;
-  line-height: 1;
-  font-weight: 500;
-  border: 1px solid var(--border);
+  border: 1px solid var(--card-border);
   background-color: var(--card);
   color: var(--foreground);
   cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 }
-.qca-select:hover { background-color: var(--secondary); }
+.qca-icon-btn:hover {
+  background-color: var(--secondary);
+  border-color: var(--border);
+}
+
+.qca-select {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  line-height: 1;
+  font-weight: 500;
+  border: 1px solid var(--card-border);
+  background-color: var(--card);
+  color: var(--foreground);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.qca-select:hover {
+  background-color: var(--secondary);
+  border-color: var(--border);
+}
+
 .qca-divider {
   width: 1px;
-  height: 16px;
+  height: 14px;
   background-color: var(--border);
-  opacity: 0.7;
+  opacity: 0.65;
 }
+
 .qca-cta {
   height: 30px;
   padding: 0 13px;
-  border-radius: 9999px;
+  border-radius: 7px;
   font-size: 12px;
   font-weight: 500;
+  letter-spacing: -0.005em;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   background-color: var(--primary);
   color: var(--primary-foreground);
-  transition: opacity 150ms ease;
+  transition: opacity 140ms ease, transform 140ms ease;
 }
+.qca-cta:hover { opacity: 0.92; }
+
 .seg-btn {
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  border-radius: 6px;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
+
+/* Compact Theme Swatch Dock */
+.theme-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 4px 0 7px;
+  border-radius: 8px;
+  background-color: var(--secondary);
+  border: 1px solid var(--card-border);
+}
+.theme-active-name {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  padding-right: 4px;
+  min-width: 54px;
+  letter-spacing: -0.005em;
+}
+.theme-swatch-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+.theme-swatch-btn:hover {
+  background-color: var(--card);
+  transform: translateY(-0.5px);
+}
+.theme-swatch-btn[aria-checked="true"] {
+  background-color: var(--card);
+  border-color: var(--border);
+  box-shadow: var(--pill-active-shadow);
+}
+.theme-swatch-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  display: block;
+}
+
+/* Custom Range Sliders */
 input[type="range"] {
   accent-color: var(--primary);
   cursor: pointer;
 }
 details summary { list-style: none; }
 details summary::-webkit-details-marker { display: none; }
+
+/* Subtle HUD Overlay Chips inside Optical Stages */
 .overlay-chip {
-  background-color: var(--card);
-  border: 1px solid var(--border);
+  background-color: color-mix(in srgb, var(--card) 86%, transparent);
+  border: 1px solid var(--card-border);
   color: var(--muted-foreground);
-  opacity: 0.88;
-  backdrop-filter: blur(8px);
+  border-radius: 6px;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
-/* Persistent SPA Top Apparatus Bar */
+/* Optical Stage Framing Mat (eliminates sterile empty margins around square 2D/3D viewports) */
+.qca-stage-mat {
+  background-color: var(--stage-mat);
+  background-image: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--primary) 5%, transparent), transparent 68%);
+}
+
+/* Docked Instrument Footer Bar inside panels */
+.qca-dock-bar {
+  background-color: color-mix(in srgb, var(--content) 82%, var(--card));
+  border-top: 1px solid var(--card-border);
+}
+
+/* Persistent SPA Top Apparatus Bar — 48px Precision Rail */
 #spa-topbar {
   position: sticky;
   top: 0;
   z-index: 40;
-  background-color: var(--background);
+  background-color: var(--topbar-bg);
   border-bottom: 1px solid var(--card-border);
-  backdrop-filter: blur(12px);
-  transition: transform 200ms ease, opacity 200ms ease, background-color 200ms ease, border-color 200ms ease;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: transform 180ms ease, opacity 180ms ease, background-color 180ms ease, border-color 180ms ease;
 }
 #app-shell.exhibition-mode #spa-topbar {
   display: none;
@@ -192,10 +317,10 @@ details summary::-webkit-details-marker { display: none; }
 }
 .lab-pane.is-active {
   display: block;
-  animation: labFadeIn 180ms ease;
+  animation: labFadeIn 160ms ease;
 }
 @keyframes labFadeIn {
-  from { opacity: 0; transform: translateY(3px); }
+  from { opacity: 0; transform: translateY(2px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -204,12 +329,13 @@ details summary::-webkit-details-marker { display: none; }
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(5, 8, 16, 0.56);
-  backdrop-filter: blur(6px);
+  background: rgba(5, 8, 16, 0.54);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 12vh 16px 24px;
+  padding: 11vh 16px 24px;
 }
 #cmd-backdrop.hidden {
   display: none;
@@ -219,68 +345,81 @@ details summary::-webkit-details-marker { display: none; }
   max-width: 560px;
   background-color: var(--card);
   border: 1px solid var(--border);
-  border-radius: 16px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+  border-radius: 12px;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.42);
   overflow: hidden;
 }
 .cmd-item {
   width: 100%;
   text-align: left;
-  padding: 10px 14px;
+  padding: 9px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-radius: 10px;
+  border-radius: 8px;
   cursor: pointer;
   border: 1px solid transparent;
   background: transparent;
   color: var(--foreground);
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 110ms ease, border-color 110ms ease;
 }
 .cmd-item:hover, .cmd-item.is-selected {
   background-color: var(--secondary);
   border-color: var(--card-border);
 }
 
-/* 5 Standardized Themes (Zero Layout Shift) */
+/* =========================================================================
+   5 ART-DIRECTED THEMES (Zero Layout Shift)
+   ========================================================================= */
 #app-shell[data-theme="scientific"] {
   color-scheme: light;
-  --background: #f5f3ed; --content: #f9f7f2; --card: #fcfbf8;
-  --card-border: #e5e0d5; --border: #d7d1c4;
-  --foreground: #141923; --muted-foreground: #5b6577;
-  --primary: #0c4a6e; --primary-foreground: #fcfbf8;
-  --secondary: #ece8de; --secondary-foreground: #141923; --accent: #c2410c;
+  --background: #f3f0e8; --content: #f8f6f0; --card: #fcfbf7;
+  --card-border: #e2dcd0; --border: #cfc7b8;
+  --foreground: #141923; --muted-foreground: #586274;
+  --primary: #0c4a6e; --primary-foreground: #fcfbf7;
+  --secondary: #e8e3d7; --secondary-foreground: #141923; --accent: #c2410c;
+  --panel-shadow: 0 1px 3px rgba(20, 25, 35, 0.045), 0 6px 20px -12px rgba(20, 25, 35, 0.08);
+  --pill-active-shadow: 0 1px 2px rgba(20, 25, 35, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --topbar-bg: rgba(243, 240, 232, 0.88);
+  --stage-mat: #ede9df;
 }
-#app-shell[data-theme="scientific"] .qca-panel { box-shadow: 0 1px 3px rgba(20, 25, 35, 0.04); }
 
 #app-shell[data-theme="vertigo"] {
   color-scheme: light;
-  --background: #ffffff; --content: #f8fbff; --card: #ffffff;
-  --card-border: #e3ebf7; --border: #cddbf0;
-  --foreground: #050811; --muted-foreground: #4c5d7a;
+  --background: #f7f9fc; --content: #fbfdff; --card: #ffffff;
+  --card-border: #dde6f4; --border: #c4d4ec;
+  --foreground: #050811; --muted-foreground: #4a5b78;
   --primary: #ff3d00; --primary-foreground: #ffffff;
-  --secondary: #f0f5ff; --secondary-foreground: #0044cc; --accent: #0055ff;
-  background-image: linear-gradient(180deg, #ffffff 0%, #f6faff 55%, #ffffff 100%);
+  --secondary: #ecf2fc; --secondary-foreground: #0044cc; --accent: #0055ff;
+  --panel-shadow: 0 10px 30px -12px rgba(0, 85, 255, 0.08), 0 1px 2px rgba(5, 8, 17, 0.05);
+  --pill-active-shadow: 0 1px 2px rgba(0, 68, 204, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --topbar-bg: rgba(247, 249, 252, 0.88);
+  --stage-mat: #eef4fd;
 }
-#app-shell[data-theme="vertigo"] .qca-panel { box-shadow: 0 12px 36px rgba(0, 85, 255, 0.055), 0 1px 2px rgba(5, 8, 17, 0.06); }
 
 #app-shell[data-theme="phosphor"] {
   color-scheme: dark;
-  --background: #030806; --content: #050d09; --card: #06110c;
-  --card-border: #122d20; --border: #193e2c;
-  --foreground: #c4ffe0; --muted-foreground: #5da682;
+  --background: #030806; --content: #050d09; --card: #06120c;
+  --card-border: #122e20; --border: #1d4732;
+  --foreground: #c8ffe3; --muted-foreground: #5ea884;
   --primary: #22e58b; --primary-foreground: #021209;
-  --secondary: #0c2117; --secondary-foreground: #9ff8cb; --accent: #ffb830;
+  --secondary: #0b2016; --secondary-foreground: #a2f8cd; --accent: #ffb830;
+  --panel-shadow: inset 0 1px 0 rgba(45, 255, 155, 0.08), 0 14px 36px -12px rgba(0, 0, 0, 0.65);
+  --pill-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(34, 229, 139, 0.12);
+  --topbar-bg: rgba(3, 8, 6, 0.86);
+  --stage-mat: #020604;
 }
-#app-shell[data-theme="phosphor"] .qca-panel { box-shadow: inset 0 1px 0 rgba(45, 255, 155, 0.08), 0 10px 30px rgba(0, 0, 0, 0.45); }
 
 #app-shell[data-theme="kintsugi"] {
   color-scheme: light;
-  --background: #f1e9da; --content: #f5eee0; --card: #f9f4ea;
-  --card-border: #e4d9c5; --border: #d3c5ad;
-  --foreground: #1d1916; --muted-foreground: #6b5f53;
-  --primary: #b42318; --primary-foreground: #faf5ec;
-  --secondary: #eadfc9; --secondary-foreground: #1d1916; --accent: #b8860b;
+  --background: #efe6d6; --content: #f5eee0; --card: #faf5eb;
+  --card-border: #dfd3bc; --border: #cbbca1;
+  --foreground: #1d1916; --muted-foreground: #685c50;
+  --primary: #b42318; --primary-foreground: #faf5eb;
+  --secondary: #e5d9c2; --secondary-foreground: #1d1916; --accent: #b8860b;
+  --panel-shadow: 0 4px 18px -6px rgba(60, 42, 20, 0.08), 0 1px 2px rgba(60, 42, 20, 0.04);
+  --pill-active-shadow: 0 1px 2px rgba(60, 42, 20, 0.1), inset 0 1px 0 rgba(255, 252, 245, 0.85);
+  --topbar-bg: rgba(239, 230, 214, 0.88);
+  --stage-mat: #eae0cd;
 }
-#app-shell[data-theme="kintsugi"] .qca-panel { box-shadow: 0 4px 18px rgba(60, 42, 20, 0.055); }

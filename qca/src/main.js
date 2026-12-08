@@ -7,27 +7,27 @@ import { createLabHost } from './core/labHost.js';
 const LAB_META = {
   '1d': {
     title: '1D Exact Many-Body QCA',
-    subtitle: 'Soap-bubble Bloch spheres · feathered entanglement harp · spacetime worldsheet · 2^N Hilbert constellation',
+    subtitle: 'Soap-bubble Bloch spheres &middot; feathered entanglement harp &middot; spacetime worldsheet &middot; 2<sup>N</sup> Hilbert constellation',
     loader: () => import('./labs/lab1d.js'),
   },
   '2d': {
-    title: '2D Wavefield & Plaquette QCA',
-    subtitle: 'WebGL2 GPU spinor caustics · bit-packed 2D stabilizer gliders · exact 2^N soap-bubble plaquettes',
+    title: '2D Wavefield &amp; Plaquette QCA',
+    subtitle: 'WebGL2 GPU spinor caustics &middot; bit-packed 2D stabilizer gliders &middot; exact 2<sup>N</sup> soap-bubble plaquettes',
     loader: () => import('./labs/lab2d.js'),
   },
   '3d': {
     title: '3D Volumetric QCA',
-    subtitle: 'WebGL2 3D Dirac iso-shells · 3D Margolus quantum gliders · 3D PXP scars & Hilbert 3D helix',
+    subtitle: 'WebGL2 3D Dirac iso-shells &middot; 3D Margolus quantum gliders &middot; 3D PXP scars &amp; Hilbert 3D helix',
     loader: () => import('./labs/lab3d.js'),
   },
   'shor': {
-    title: 'Shor’s Algorithm — Exact 2^N Quantum Factoring',
-    subtitle: 'Unapproximated gate-by-gate circuit (N = 15, 21, 33, 35) · controlled modular exp · QFT† · continued fractions',
+    title: 'Shor&rsquo;s Algorithm &mdash; Exact 2<sup>N</sup> Quantum Factoring',
+    subtitle: 'Unapproximated gate-by-gate circuit (N = 15, 21, 33, 35) &middot; controlled modular exp &middot; QFT&dagger; &middot; continued fractions',
     loader: () => import('./labs/shor.js'),
   },
   'qca-shor': {
-    title: 'Raussendorf 2D Margolus QCA — Native Shor (N = 15)',
-    subtitle: 'Single fixed translation-invariant 2×2 unitary τ · counter-propagating quantum data & Shor program waves',
+    title: 'Raussendorf 2D Margolus QCA &mdash; Native Shor (N = 15)',
+    subtitle: 'Single fixed translation-invariant 2&times;2 unitary &tau; &middot; counter-propagating quantum data &amp; Shor program waves',
     loader: () => import('./labs/qcaShor.js'),
   },
 };
@@ -51,13 +51,13 @@ function updateCrossBridge(labId) {
   box.innerHTML = '';
   if (labId === 'shor') {
     const btn = document.createElement('button');
-    btn.className = 'qca-icon-btn !border-[var(--primary)] px-3 text-xs';
-    btn.textContent = 'Compile N=15 onto 2D QCA →';
+    btn.className = 'qca-icon-btn px-3 text-[11.5px]';
+    btn.style.borderColor = 'var(--primary)';
+    btn.innerHTML = '<span>Compile N=15 onto 2D QCA</span><span aria-hidden="true">&rarr;</span>';
     btn.title = 'Jump straight into Raussendorf 2D Margolus QCA-Shor with the current base a';
     btn.addEventListener('click', () => {
       const entry = mounted.get('shor');
       const sel = entry?.pane.querySelector('[data-id="sel-base"]');
-      const nBtn = entry?.pane.querySelector('.n-btn[data-active="true"]');
       const curA = sel ? Number(sel.value) : 7;
       const valid15 = [7, 2, 8, 13, 11, 4].includes(curA) ? curA : 7;
       navigateHash('qca-shor', { a: valid15, nc: 4 });
@@ -65,8 +65,8 @@ function updateCrossBridge(labId) {
     box.appendChild(btn);
   } else if (labId === 'qca-shor') {
     const btn = document.createElement('button');
-    btn.className = 'qca-icon-btn px-3 text-xs';
-    btn.textContent = 'Compare Circuit Shor →';
+    btn.className = 'qca-icon-btn px-3 text-[11.5px]';
+    btn.innerHTML = '<span>Compare Circuit Shor</span><span aria-hidden="true">&rarr;</span>';
     btn.title = 'Open the gate-by-gate Shor circuit simulator for N = 15';
     btn.addEventListener('click', () => {
       const entry = mounted.get('qca-shor');
@@ -81,14 +81,12 @@ function updateCrossBridge(labId) {
 function syncNavTabs(labId) {
   document.querySelectorAll('.lab-tab').forEach(btn => {
     const isAct = btn.dataset.lab === labId;
-    btn.style.backgroundColor = isAct ? 'var(--card)' : 'transparent';
-    btn.style.color = isAct ? 'var(--foreground)' : 'var(--muted-foreground)';
-    btn.style.borderColor = isAct ? 'var(--border)' : 'transparent';
     btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    btn.setAttribute('data-active', isAct ? 'true' : 'false');
   });
   const meta = LAB_META[labId];
-  document.getElementById('spa-lab-title').textContent = meta.title;
-  document.getElementById('spa-lab-subtitle').textContent = meta.subtitle;
+  document.getElementById('spa-lab-title').innerHTML = meta.title;
+  document.getElementById('spa-lab-subtitle').innerHTML = meta.subtitle;
   updateCrossBridge(labId);
 }
 
