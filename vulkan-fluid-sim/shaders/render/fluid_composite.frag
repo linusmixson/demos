@@ -878,17 +878,22 @@ vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, uint ef
     rig.ax_r = normalize(cross(rig.ax_u, rig.ax_f));
     rig.ax_f = cross(rig.ax_r, rig.ax_u);
 
-    // Fixed central ceiling anchor + live spring-simulated elastic belly control point (v11.3)
+    // Fixed central ceiling anchor + live 2-node spring-simulated elastic hose (v11.6)
     vec3 neck  = rig.c_pos + rig.ax_u * (APERTURE_BODY_LEN_FACTOR * rig.sc);
     rig.anchor = (ren.hose_anchor.y > 1.0) ? ren.hose_anchor.xyz : vec3(3.0, DOMAIN_MAX.y + 2.2, 2.0);
     float stretch  = clamp((ren.hose_anchor.w > 0.05) ? ren.hose_anchor.w : 1.0, 0.55, 1.90);
     rig.rib_freq   = 40.0 / mix(1.0, stretch, 0.72);
 
-    vec3 ctrl = (ren.hose_anchor.y > 1.0) ? ren.hose_ctrl.xyz : (0.5 * (neck + rig.anchor) - vec3(0.0, 0.55, 0.0));
+    vec3 ctrl1 = (ren.hose_anchor.y > 1.0)
+        ? ren.hose_ctrl.xyz
+        : (mix(neck, rig.anchor, 0.33) - vec3(0.0, 0.55, 0.0));
+    vec3 ctrl2 = (ren.hose_anchor.y > 1.0)
+        ? ren.hose_ctrl2.xyz
+        : (mix(neck, rig.anchor, 0.67) - vec3(0.0, 0.45, 0.0));
 
-    // Exact shared cubic Bezier control points (millimeter-for-millimeter match with physics SDF!)
+    // Exact shared 4-point cubic Bezier (millimeter-for-millimeter match with physics & wall-draping SDF!)
     vec3 B0, B1, B2, B3;
-    apertureHoseBezierControls(neck, rig.ax_u, ctrl, rig.anchor, B0, B1, B2, B3);
+    apertureHoseBezierControls(neck, rig.ax_u, ctrl1, ctrl2, rig.anchor, B0, B1, B2, B3);
 
     // Subtle orthogonal micro-vibration when actively flowing (kept < 0.008*R so silhouette stays 1:1 with sim SDF)
     vec3 chord = B3 - B0;
@@ -928,9 +933,11 @@ vec3 shadeApertureDevice(vec3 base_col, vec3 ro, vec3 rd, float t_fluid, uint ef
     }
     rig.total_len = max(rig.arc[8], 0.2);
 
-    // Guarantee deep downward gravity sag at hose_ctrl never clips the bounding AABB
-    bmin = min(bmin, vec3(ctrl.x - (pad_r + 0.15), ctrl.y - 0.35, ctrl.z - (pad_r + 0.15)));
-    bmax = max(bmax, ctrl + vec3(pad_r + 0.15));
+    // Guarantee deep downward gravity sag & wall-draping arch at both hose_ctrl & hose_ctrl2 never clip AABB
+    bmin = min(bmin, vec3(ctrl1.x - (pad_r + 0.15), ctrl1.y - 0.35, ctrl1.z - (pad_r + 0.15)));
+    bmax = max(bmax, ctrl1 + vec3(pad_r + 0.15));
+    bmin = min(bmin, vec3(ctrl2.x - (pad_r + 0.15), ctrl2.y - 0.35, ctrl2.z - (pad_r + 0.15)));
+    bmax = max(bmax, ctrl2 + vec3(pad_r + 0.15));
 
     // Extend tight AABB vertically for the fixed central ceiling anchor coupler & straight riser
     float y_top = max(rig.anchor.y + 8.0, ren.cam_pos.y + 8.0);
@@ -1217,28 +1224,23 @@ float sdRoundBox(vec2 p, vec2 bmin, vec2 bmax, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
-// Lookup character at index `slot` for each tool name (zero loop overhead!)
-int toolNameChar(uint tool_id, bool invert, bool menu_mode, int slot) {
-    uint eff = menu_mode ? tool_id : effectiveToolMode(tool_id, invert ? 1u : 0u);
-    if (eff == TOOL_STIR) {
+// Map unified 4-row UI dropdown tool + WATER/AIR medium flag to internal TOOL_* enum
+uint uiToolToInternal(uint ui_tool, bool hose_air) {
+    if (ui_tool == UI_TOOL_STIR)   return TOOL_STIR;
+    if (ui_tool == UI_TOOL_VORTEX) return TOOL_VORTEX;
+    if (ui_tool == UI_TOOL_BLAST)  return TOOL_BLAST;
+    return hose_air ? TOOL_AIRJET : TOOL_HOSE;
+}
+
+// Lookup character at index `slot` for unified 4-row UI dropdown & header (zero loop overhead!)
+int uiToolNameChar(uint ui_tool, bool invert, bool hose_air, bool menu_mode, int slot) {
+    if (ui_tool == UI_TOOL_STIR) {
         const int s[11] = int[](83,84,73,82,32,80,65,68,68,76,69); // "STIR PADDLE"
         return (slot >= 0 && slot < 11) ? s[slot] : 0;
-    } else if (eff == TOOL_AIRJET) {
-        const int s[10] = int[](65,73,82,32,66,76,79,87,69,82); // "AIR BLOWER"
-        return (slot >= 0 && slot < 10) ? s[slot] : 0;
-    } else if (eff == TOOL_VORTEX) {
+    } else if (ui_tool == UI_TOOL_VORTEX) {
         const int s[6] = int[](86,79,82,84,69,88); // "VORTEX"
         return (slot >= 0 && slot < 6) ? s[slot] : 0;
-    } else if (eff == TOOL_HOSE) {
-        const int s[4] = int[](72,79,83,69); // "HOSE"
-        return (slot >= 0 && slot < 4) ? s[slot] : 0;
-    } else if (eff == TOOL_PUMP) {
-        const int s[4] = int[](80,85,77,80); // "PUMP"
-        return (slot >= 0 && slot < 4) ? s[slot] : 0;
-    } else if (eff == TOOL_AIR_VAC) {
-        const int s[10] = int[](65,73,82,32,86,65,67,85,85,77); // "AIR VACUUM"
-        return (slot >= 0 && slot < 10) ? s[slot] : 0;
-    } else {
+    } else if (ui_tool == UI_TOOL_BLAST) {
         if (menu_mode) {
             const int s[15] = int[](66,76,65,83,84,32,47,32,83,85,67,84,73,79,78); // "BLAST / SUCTION"
             return (slot >= 0 && slot < 15) ? s[slot] : 0;
@@ -1248,6 +1250,28 @@ int toolNameChar(uint tool_id, bool invert, bool menu_mode, int slot) {
         } else {
             const int s[5] = int[](66,76,65,83,84); // "BLAST"
             return (slot >= 0 && slot < 5) ? s[slot] : 0;
+        }
+    } else {
+        // Unified Aperture HOSE tool
+        if (menu_mode) {
+            const int s[4] = int[](72,79,83,69); // "HOSE"
+            return (slot >= 0 && slot < 4) ? s[slot] : 0;
+        } else if (!hose_air) {
+            if (!invert) {
+                const int s[10] = int[](72,79,83,69,58,32,80,79,85,82); // "HOSE: POUR"
+                return (slot >= 0 && slot < 10) ? s[slot] : 0;
+            } else {
+                const int s[10] = int[](72,79,83,69,58,32,80,85,77,80); // "HOSE: PUMP"
+                return (slot >= 0 && slot < 10) ? s[slot] : 0;
+            }
+        } else {
+            if (!invert) {
+                const int s[10] = int[](72,79,83,69,58,32,66,76,79,87); // "HOSE: BLOW"
+                return (slot >= 0 && slot < 10) ? s[slot] : 0;
+            } else {
+                const int s[10] = int[](72,79,83,69,58,32,83,85,67,75); // "HOSE: SUCK"
+                return (slot >= 0 && slot < 10) ? s[slot] : 0;
+            }
         }
     }
 }
@@ -1259,7 +1283,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
     float dpi = max(float(ren.hud_state.w) * 0.01, 0.5);
     vec2 p = frag_xy / dpi;
 
-    // Fast bounding-box early-out (>96% of pixels exit in 1 branch!)
+    // Fast bounding-box early-out (>95% of pixels exit in 1 branch!)
     vec2 pmin = vec2(HUD_PANEL_X, HUD_PANEL_Y);
     vec2 pmax = vec2(HUD_PANEL_X + HUD_PANEL_W, HUD_PANEL_Y + HUD_PANEL_H);
     if (p.x < pmin.x - 10.0 || p.x > pmax.x + 10.0 ||
@@ -1272,9 +1296,11 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
     bool drag_str      = (flags & HUD_FLAG_DRAG_STRENGTH) != 0u;
     bool drag_rad      = (flags & HUD_FLAG_DRAG_RADIUS) != 0u;
     bool drag_part     = (flags & HUD_FLAG_DRAG_PARTICLES) != 0u;
+    bool hose_air      = (flags & HUD_FLAG_HOSE_AIR) != 0u;
     uint hover_id      = ren.hud_state.y;
-    uint active_tool   = min(ren.hud_state.z, TOOL_COUNT - 1u);
-    vec3 accent        = toolAccentColor(active_tool, invert_on);
+    uint ui_tool       = min(ren.hud_state.z, UI_TOOL_COUNT - 1u);
+    uint internal_tool = uiToolToInternal(ui_tool, hose_air);
+    vec3 accent        = toolAccentColor(internal_tool, invert_on);
 
     // 1. Frosted obsidian-navy glass panel + soft drop shadow
     float d_panel = sdRoundBox(p, pmin, pmax, 10.0);
@@ -1329,7 +1355,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
             int slot = int(floor((p.x - 55.0) / 8.0));
             float ox = p.x - 55.0 - float(slot) * 8.0;
             if (ox < 6.0) {
-                int ch = toolNameChar(active_tool, invert_on, false, slot);
+                int ch = uiToolNameChar(ui_tool, invert_on, hose_air, false, slot);
                 if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 49.0) * 0.5))) {
                     res = mix(res, vec3(0.95, 0.98, 1.00), 0.96);
                 }
@@ -1453,7 +1479,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
         }
     }
 
-    // --- Invert Toggle Pill (x = 30..250, y = 172..200) ---
+    // --- Toggle 1: Direction / Invert Pill (x = 30..250, y = 172..198, center y = 185) ---
     float d_inv = sdRoundBox(p, vec2(HUD_INNER_X0, HUD_INVERT_Y0), vec2(HUD_INNER_X1, HUD_INVERT_Y1), 6.0);
     if (d_inv <= 1.0) {
         bool inv_hot = (hover_id == HUD_HOVER_INVERT);
@@ -1463,55 +1489,131 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
             ? (inv_hot ? vec3(0.10, 0.30, 0.46) : vec3(0.08, 0.24, 0.38))
             : (inv_hot ? vec3(0.11, 0.155, 0.235) : vec3(0.075, 0.108, 0.168));
         vec3 inv_bc = invert_on
-            ? vec3(0.32, 0.88, 1.00)
+            ? mix(accent, vec3(0.45, 0.92, 1.00), 0.40)
             : (inv_hot ? vec3(0.46, 0.64, 0.84) : vec3(0.26, 0.40, 0.58));
         res = mix(res, inv_bg, cov * 0.94);
         res = mix(res, inv_bc, bdr * (invert_on ? 0.95 : 0.65));
 
-        // Label: "MODE: NORMAL" or "MODE: INVERT" at x=42, y=181..191
-        if (p.y >= 181.0 && p.y < 191.0 && p.x >= 42.0 && p.x < 146.0) {
+        // Context-smart label at x=42, y=180..190:
+        // HOSE+WATER -> "FLOW: POUR" / "FLOW: PUMP", HOSE+AIR -> "FLOW: BLOW" / "FLOW: SUCK", else "MODE: NORMAL" / "MODE: INVERT"
+        if (p.y >= 180.0 && p.y < 190.0 && p.x >= 42.0 && p.x < 146.0) {
             int slot = int(floor((p.x - 42.0) / 8.0));
             float ox = p.x - 42.0 - float(slot) * 8.0;
             if (ox < 6.0 && slot >= 0 && slot < 12) {
                 int ch = 0;
-                if (invert_on) {
+                if (ui_tool == UI_TOOL_HOSE) {
+                    if (slot < 10) {
+                        if (!hose_air && !invert_on) {
+                            const int s[10] = int[](70,76,79,87,58,32,80,79,85,82); // "FLOW: POUR"
+                            ch = s[slot];
+                        } else if (!hose_air && invert_on) {
+                            const int s[10] = int[](70,76,79,87,58,32,80,85,77,80); // "FLOW: PUMP"
+                            ch = s[slot];
+                        } else if (hose_air && !invert_on) {
+                            const int s[10] = int[](70,76,79,87,58,32,66,76,79,87); // "FLOW: BLOW"
+                            ch = s[slot];
+                        } else {
+                            const int s[10] = int[](70,76,79,87,58,32,83,85,67,75); // "FLOW: SUCK"
+                            ch = s[slot];
+                        }
+                    }
+                } else if (invert_on) {
                     const int s[12] = int[](77,79,68,69,58,32,73,78,86,69,82,84); // "MODE: INVERT"
                     ch = s[slot];
                 } else {
                     const int s[12] = int[](77,79,68,69,58,32,78,79,82,77,65,76); // "MODE: NORMAL"
                     ch = s[slot];
                 }
-                if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 181.0) * 0.5))) {
-                    res = mix(res, invert_on ? vec3(0.75, 0.98, 1.00) : vec3(0.86, 0.92, 0.98), 0.94);
+                if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 180.0) * 0.5))) {
+                    res = mix(res, invert_on ? vec3(0.75, 0.98, 1.00) : vec3(0.88, 0.94, 1.00), 0.94);
                 }
             }
         }
 
-        // Toggle switch indicator on right of pill (x=222..240, y=186)
-        float d_sw = sdRoundBox(p, vec2(220.0, 180.0), vec2(242.0, 192.0), 6.0);
+        // Toggle switch indicator on right of pill (x=220..242, y=179..191, center y=185)
+        float d_sw = sdRoundBox(p, vec2(220.0, 179.0), vec2(242.0, 191.0), 6.0);
         if (d_sw <= 0.8) {
-            res = mix(res, invert_on ? vec3(0.22, 0.78, 0.98) : vec3(0.16, 0.22, 0.32), smoothstep(0.8, -0.4, d_sw));
+            res = mix(res, invert_on ? mix(accent, vec3(0.28, 0.84, 1.0), 0.35) : vec3(0.16, 0.22, 0.32), smoothstep(0.8, -0.4, d_sw));
         }
         float knob_x = invert_on ? 236.0 : 226.0;
-        float d_kn = length(p - vec2(knob_x, 186.0)) - 4.2;
+        float d_kn = length(p - vec2(knob_x, 185.0)) - 4.2;
         if (d_kn <= 0.8) {
             res = mix(res, vec3(0.96, 0.99, 1.00), smoothstep(0.8, -0.4, d_kn));
         }
     }
 
-    // --- Subtle separator above v10 Particle Count Resolution Slider (y = 205) ---
-    if (abs(p.y - 205.5) < 0.6 && p.x >= HUD_INNER_X0 && p.x <= HUD_INNER_X1) {
+    // --- Toggle 2: Hose Medium Pill ("MEDIUM: WATER" <-> "MEDIUM: AIR", y = 206..232, center y = 219) ---
+    float d_med = sdRoundBox(p, vec2(HUD_INNER_X0, HUD_MEDIUM_Y0), vec2(HUD_INNER_X1, HUD_MEDIUM_Y1), 6.0);
+    if (d_med <= 1.0) {
+        bool med_hot = (hover_id == HUD_HOVER_MEDIUM);
+        bool is_hose_ui = (ui_tool == UI_TOOL_HOSE);
+        float cov = smoothstep(1.0, -0.5, d_med);
+        float bdr = smoothstep(1.2, 0.0, abs(d_med));
+
+        vec3 med_accent = hose_air
+            ? (invert_on ? vec3(0.60, 0.45, 1.00) : vec3(1.00, 0.68, 0.16))
+            : vec3(0.18, 0.76, 1.00);
+        vec3 med_bg_hi = hose_air
+            ? (invert_on ? vec3(0.15, 0.11, 0.28) : vec3(0.24, 0.15, 0.06))
+            : vec3(0.06, 0.18, 0.29);
+        vec3 med_bg = is_hose_ui
+            ? (med_hot ? mix(med_bg_hi, med_accent, 0.14) : med_bg_hi)
+            : (med_hot ? vec3(0.11, 0.155, 0.235) : vec3(0.068, 0.095, 0.148));
+        vec3 med_bc = is_hose_ui
+            ? med_accent
+            : (med_hot ? mix(med_accent, vec3(0.65, 0.80, 0.95), 0.4) : vec3(0.24, 0.36, 0.52));
+
+        res = mix(res, med_bg, cov * 0.94);
+        res = mix(res, med_bc, bdr * (is_hose_ui ? 0.92 : (med_hot ? 0.78 : 0.52)));
+
+        // Label: "MEDIUM: WATER" (13) or "MEDIUM: AIR" (11) at x=42, y=214..224
+        if (p.y >= 214.0 && p.y < 224.0 && p.x >= 42.0 && p.x < 154.0) {
+            int slot = int(floor((p.x - 42.0) / 8.0));
+            float ox = p.x - 42.0 - float(slot) * 8.0;
+            if (ox < 6.0 && slot >= 0 && slot < 13) {
+                int ch = 0;
+                if (hose_air) {
+                    if (slot < 11) {
+                        const int s[11] = int[](77,69,68,73,85,77,58,32,65,73,82); // "MEDIUM: AIR"
+                        ch = s[slot];
+                    }
+                } else {
+                    const int s[13] = int[](77,69,68,73,85,77,58,32,87,65,84,69,82); // "MEDIUM: WATER"
+                    ch = s[slot];
+                }
+                if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 214.0) * 0.5))) {
+                    vec3 mtxt = is_hose_ui ? mix(vec3(0.92, 0.97, 1.00), med_accent, 0.28) : vec3(0.72, 0.82, 0.92);
+                    res = mix(res, mtxt, is_hose_ui ? 0.96 : 0.82);
+                }
+            }
+        }
+
+        // Toggle switch indicator on right of pill (x=220..242, y=213..225, center y=219)
+        float d_sw = sdRoundBox(p, vec2(220.0, 213.0), vec2(242.0, 225.0), 6.0);
+        if (d_sw <= 0.8) {
+            vec3 sw_c = is_hose_ui ? mix(med_accent * 0.85, vec3(0.18, 0.26, 0.38), 0.15) : vec3(0.16, 0.22, 0.32);
+            res = mix(res, sw_c, smoothstep(0.8, -0.4, d_sw));
+        }
+        float knob_x = hose_air ? 236.0 : 226.0;
+        float d_kn = length(p - vec2(knob_x, 219.0)) - 4.2;
+        if (d_kn <= 0.8) {
+            res = mix(res, vec3(0.96, 0.99, 1.00), smoothstep(0.8, -0.4, d_kn));
+        }
+    }
+
+    // --- Subtle separator above v10 Particle Count Resolution Slider (y = 237.5) ---
+    if (abs(p.y - 237.5) < 0.6 && p.x >= HUD_INNER_X0 && p.x <= HUD_INNER_X1) {
         res = mix(res, vec3(0.24, 0.36, 0.54), 0.55);
     }
 
-    // --- v10 Particles label + dynamic readout ("PARTICLES" ... "8.0M" / "64.0M" / "500M") at y=210..220 ---
-    if (p.y >= 210.0 && p.y < 220.0) {
+    // --- v10 Particles label + dynamic readout ("PARTICLES" ... "8.0M" / "64.0M" / "500M") at y=242..252 ---
+    if (p.y >= 242.0 && p.y < 252.0) {
         if (p.x >= HUD_INNER_X0 && p.x < 110.0) {
             int slot = int(floor((p.x - HUD_INNER_X0) / 8.0));
             float ox = p.x - HUD_INNER_X0 - float(slot) * 8.0;
             if (ox < 6.0 && slot >= 0 && slot < 9) {
                 const int lbl[9] = int[](80,65,82,84,73,67,76,69,83); // "PARTICLES"
-                if (sampleGlyph(lbl[slot], int(ox * 0.5), int((p.y - 210.0) * 0.5))) {
+                if (sampleGlyph(lbl[slot], int(ox * 0.5), int((p.y - 242.0) * 0.5))) {
                     res = mix(res, vec3(0.76, 0.85, 0.94), 0.90);
                 }
             }
@@ -1545,7 +1647,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
                              (slot == 1) ? (48 + (v1 / 10) % 10) :
                              (slot == 2) ? (48 + (v1 % 10)) : 77; // "500M"
                     }
-                    if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 210.0) * 0.5))) {
+                    if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 242.0) * 0.5))) {
                         vec3 part_col = mix(vec3(0.32, 0.96, 0.80), vec3(1.00, 0.80, 0.34), clamp(ren.hud_particles.x, 0.0, 1.0));
                         res = mix(res, part_col, 0.96);
                     }
@@ -1554,9 +1656,9 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
         }
     }
 
-    // --- v10 Logarithmic Particles Slider Track & Thumb (y center = 235) ---
+    // --- v10 Logarithmic Particles Slider Track & Thumb (y center = 267) ---
     {
-        float ty = 0.5 * (HUD_PARTICLES_Y0 + HUD_PARTICLES_Y1); // 235.0
+        float ty = 0.5 * (HUD_PARTICLES_Y0 + HUD_PARTICLES_Y1); // 267.0
         float norm = clamp(ren.hud_particles.x, 0.0, 1.0);
         float thumb_x = mix(HUD_TRACK_X0, HUD_TRACK_X1, norm);
         bool hot = (hover_id == HUD_HOVER_PARTICLES) || drag_part;
@@ -1592,10 +1694,10 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
         }
     }
 
-    // 5. Open Dropdown Menu Popover (7 rows, rendered ON TOP of sliders when HUD_FLAG_DROPDOWN is set!)
+    // 5. Open Dropdown Menu Popover (4 unified rows, rendered ON TOP of sliders when HUD_FLAG_DROPDOWN is set!)
     if (dropdown_open) {
         vec2 mmin = vec2(HUD_INNER_X0, HUD_MENU_Y0);
-        vec2 mmax = vec2(HUD_INNER_X1, HUD_MENU_Y0 + float(TOOL_COUNT) * HUD_MENU_ROW_H);
+        vec2 mmax = vec2(HUD_INNER_X1, HUD_MENU_Y0 + float(UI_TOOL_COUNT) * HUD_MENU_ROW_H);
         float d_menu = sdRoundBox(p, mmin, mmax, 7.0);
         float d_mshd = sdRoundBox(p - vec2(0.0, 4.0), mmin, mmax, 7.0);
         if (d_menu > 0.0 && d_mshd < 10.0) {
@@ -1606,14 +1708,15 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
             float mbdr = smoothstep(1.25, 0.0, abs(d_menu));
             res = mix(res, vec3(0.052, 0.078, 0.128), mcov * 0.97);
 
-            // Identify row 0..6 (Stir Paddle, Air Blower, Vortex, Blast/Suction, Hose, Pump, Air Vacuum)
-            int row = clamp(int(floor((p.y - HUD_MENU_Y0) / HUD_MENU_ROW_H)), 0, int(TOOL_COUNT) - 1);
+            // Identify row 0..3 (Stir Paddle, Vortex, Blast / Suction, Hose)
+            int row = clamp(int(floor((p.y - HUD_MENU_Y0) / HUD_MENU_ROW_H)), 0, int(UI_TOOL_COUNT) - 1);
             uint urow = uint(row);
             float row_y0 = HUD_MENU_Y0 + float(row) * HUD_MENU_ROW_H;
             float row_cy = row_y0 + 0.5 * HUD_MENU_ROW_H;
-            bool row_sel = (urow == active_tool);
+            bool row_sel = (urow == ui_tool);
             bool row_hot = (hover_id == (HUD_HOVER_ITEM_0 + urow));
-            vec3 row_acc = toolAccentColor(urow, (urow == TOOL_BLAST) ? invert_on : false);
+            uint row_int = uiToolToInternal(urow, hose_air);
+            vec3 row_acc = toolAccentColor(row_int, (urow == UI_TOOL_BLAST || urow == UI_TOOL_HOSE) ? invert_on : false);
 
             if (row_hot) {
                 res = mix(res, mix(vec3(0.14, 0.21, 0.32), row_acc, 0.22), mcov * 0.92);
@@ -1645,7 +1748,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
                 int slot = int(floor((p.x - 56.0) / 8.0));
                 float ox = p.x - 56.0 - float(slot) * 8.0;
                 if (ox < 6.0) {
-                    int ch = toolNameChar(urow, invert_on, true, slot);
+                    int ch = uiToolNameChar(urow, invert_on, hose_air, true, slot);
                     if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - ty0) * 0.5))) {
                         vec3 txt_c = (row_sel || row_hot) ? vec3(0.97, 0.99, 1.00) : vec3(0.80, 0.88, 0.96);
                         res = mix(res, txt_c, 0.96);

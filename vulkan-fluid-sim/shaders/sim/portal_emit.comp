@@ -50,20 +50,34 @@ void main() {
     float rv = r_norm * sin(theta) * mouth_r;
 
     // Spread continuously along one frame's jet travel distance for an unbroken column
-    float axial_span = max(jet_speed * sim.dt, 0.03);
+    // v11.5: When lifted above the tank rim (tpos.y > DOMAIN_MAX.y - WALL_PAD), project
+    // the falling stream cleanly to the top tank entry plane with free-fall acceleration
+    // so pouring from high above the walls stays seamless with zero pancake flattening!
+    vec3  spawn_origin = tpos;
+    float entry_speed  = jet_speed;
+    float y_entry      = DOMAIN_MAX.y - WALL_PAD - 0.02;
+    if (tpos.y > y_entry) {
+        float drop_h = tpos.y - y_entry;
+        float t_drop = drop_h / max(-pour_dir.y, 0.25);
+        spawn_origin = tpos + pour_dir * t_drop;
+        spawn_origin.y = y_entry;
+        entry_speed  = min(sqrt(jet_speed * jet_speed + 2.0 * abs(sim.gravity) * drop_h), MAX_PARTICLE_SPEED * 0.85);
+    }
+
+    float axial_span = max(entry_speed * sim.dt, 0.03);
     float axial      = hash01(seed ^ 0xC2B2AE35u) * axial_span;
 
-    vec3 pos = tpos + tangent_u * ru + tangent_v * rv + pour_dir * axial;
+    vec3 pos = spawn_origin + tangent_u * ru + tangent_v * rv + pour_dir * axial;
 
     // Lively pressurized nozzle stream profile: crisp core + gentle turbulent spray edge
     vec3  radial_dir = tangent_u * cos(theta) + tangent_v * sin(theta);
     float core_prof  = mix(1.08, 0.88, r_norm * r_norm);
-    float spread     = (0.03 + 0.06 * r_norm) * jet_speed;
-    float swirl_spd  = 0.05 * jet_speed * r_norm;
+    float spread     = (0.03 + 0.06 * r_norm) * entry_speed;
+    float swirl_spd  = 0.05 * entry_speed * r_norm;
     vec3  swirl_dir  = -tangent_u * sin(theta) + tangent_v * cos(theta);
-    vec3  jit_v      = (hash3(dst, sim.frame_idx + 73u) - 0.5) * (0.10 * jet_speed);
+    vec3  jit_v      = (hash3(dst, sim.frame_idx + 73u) - 0.5) * (0.10 * entry_speed);
 
-    vec3 vel = pour_dir * (jet_speed * core_prof)
+    vec3 vel = pour_dir * (entry_speed * core_prof)
              + radial_dir * spread
              + swirl_dir * swirl_spd
              + jit_v;

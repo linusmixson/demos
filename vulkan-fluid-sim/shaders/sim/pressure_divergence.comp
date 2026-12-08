@@ -138,21 +138,39 @@ void main() {
     }
 
     // Sub-grid numerical cavitation void suppression (reuses LDS neighbors, zero global reads!)
+    // v11.5: Exempt freshly carved underwater air cavities near active AIR BLOWER mouth & plume
+    // so injected underwater air pockets retain real +dP pressure and rise buoyantly!
     if (!is_fluid) {
-        int fluid_nb = 0;
-        int solid_nb = 0;
-        float nw;
-        nw = float(sh_fv[si - 1u].w);   if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
-        nw = float(sh_fv[si + 1u].w);   if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
-        nw = float(sh_fv[si - 10u].w);  if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
-        nw = float(sh_fv[si + 10u].w);  if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
-        nw = float(sh_fv[si - 100u].w); if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
-        nw = float(sh_fv[si + 100u].w); if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+        bool near_blower = false;
+        if (sim.tool_params.y != 0u && sim.tool_vel_strength.w > 1e-4 &&
+            effectiveToolMode(sim.tool_params.x, sim.tool_params.z) == TOOL_AIRJET) {
+            vec3  pos_c = cellCenter(c);
+            float R_b   = max(sim.tool_pos_radius.w, 0.20);
+            vec3  jdir  = -apertureUpAxis(TOOL_AIRJET, sim.tool_vel_strength.xyz);
+            vec3  mrel  = pos_c - (sim.tool_pos_radius.xyz + jdir * (0.22 * R_b));
+            float r_ex  = R_b * 1.50;
+            bool  in_cav   = (dot(mrel, mrel) < r_ex * r_ex);
+            bool  in_plume = (mrel.y > -0.20 * R_b && mrel.y < 2.6 * R_b &&
+                              dot(mrel.xz, mrel.xz) < (1.15 * R_b) * (1.15 * R_b));
+            near_blower = in_cav || in_plume;
+        }
 
-        if (fluid_nb >= 4 || (fluid_nb >= 3 && (fluid_nb + solid_nb) >= 5)) {
-            grid_pressure_rhs[idx] = f16vec2(float16_t(0.0), float16_t(-INV_RHO_AIR));
-            grid_pressure[idx]     = 0.0;
-            return;
+        if (!near_blower) {
+            int fluid_nb = 0;
+            int solid_nb = 0;
+            float nw;
+            nw = float(sh_fv[si - 1u].w);   if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si + 1u].w);   if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si - 10u].w);  if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si + 10u].w);  if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si - 100u].w); if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+            nw = float(sh_fv[si + 100u].w); if (nw < 0.0) solid_nb++; else if (nw > 0.08) fluid_nb++;
+
+            if (fluid_nb >= 4 || (fluid_nb >= 3 && (fluid_nb + solid_nb) >= 5)) {
+                grid_pressure_rhs[idx] = f16vec2(float16_t(0.0), float16_t(-INV_RHO_AIR));
+                grid_pressure[idx]     = 0.0;
+                return;
+            }
         }
     }
 
@@ -173,13 +191,33 @@ void main() {
         div_u -= 0.025 * excess / dt_safe;
     }
 
-    // v11.4 True Volumetric Air Mass Source (AIR BLOWER) / Sink (AIR VACUUM)
+    // v11.4/v11.5 True Volumetric Air Mass Source (AIR BLOWER) / Sink (AIR VACUUM)
     // Injects/extracts real air volume into the Helmholtz pressure solver, enabling chamber-wide
-    // barometric pressurization (+dP) and vacuum water-column lifting (-dP) with zero particle change!
-    // Bounded smoothly by physical stall pressures (+28 / -24 kPa); zero cost when inactive.
-    if (!is_fluid && sim.tool_params.y != 0u && sim.tool_vel_strength.w > 1e-4) {
+    // barometric pressurization (+dP), vacuum water-column lifting (-dP), and underwater bubble
+    // cavity inflation on both air cells and low-phi bubbly cells (< 0.65)! Zero cost when inactive.
+    if (sim.tool_params.y != 0u && sim.tool_vel_strength.w > 1e-4) {
         uint eff_tool = effectiveToolMode(sim.tool_params.x, sim.tool_params.z);
-        if (eff_tool == TOOL_AIRJET || eff_tool == TOOL_AIR_VAC) {
+        if (eff_tool == TOOL_AIRJET && (!is_fluid || raw_phi < 0.65)) {
+            vec3  pos   = cellCenter(c);
+            float R     = max(sim.tool_pos_radius.w, 0.20);
+            vec3  jdir  = -apertureUpAxis(TOOL_AIRJET, sim.tool_vel_strength.xyz);
+            vec3  tpos  = sim.tool_pos_radius.xyz + (is_fluid ? jdir * (0.22 * R) : vec3(0.0));
+            float str   = clamp(sim.tool_vel_strength.w, 0.0, 3.0);
+            float r_src = R * 0.95;
+            vec3  rel   = pos - tpos;
+            float r2    = dot(rel, rel);
+            if (r2 < r_src * r_src) {
+                float r = sqrt(r2);
+                float w = smoothstep(r_src, 0.0, r) * (0.40 + 0.60 * exp(-r2 / (0.35 * R * R)));
+                if (!is_fluid) {
+                    float headroom = clamp(1.0 - dp_adv / 28.0, 0.0, 1.0);
+                    div_u -= 95.0 * str * w * headroom;
+                } else {
+                    float bub_w = clamp(1.0 - raw_phi / 0.65, 0.0, 1.0);
+                    div_u -= 48.0 * str * w * bub_w;
+                }
+            }
+        } else if (eff_tool == TOOL_AIR_VAC && !is_fluid) {
             vec3  pos   = cellCenter(c);
             vec3  tpos  = sim.tool_pos_radius.xyz;
             float R     = max(sim.tool_pos_radius.w, 0.20);
@@ -190,13 +228,8 @@ void main() {
             if (r2 < r_src * r_src) {
                 float r = sqrt(r2);
                 float w = smoothstep(r_src, 0.0, r) * (0.40 + 0.60 * exp(-r2 / (0.35 * R * R)));
-                if (eff_tool == TOOL_AIRJET) {
-                    float headroom = clamp(1.0 - dp_adv / 28.0, 0.0, 1.0);
-                    div_u -= 95.0 * str * w * headroom;
-                } else {
-                    float headroom = clamp(1.0 + dp_adv / 24.0, 0.0, 1.0);
-                    div_u += 95.0 * str * w * headroom;
-                }
+                float headroom = clamp(1.0 + dp_adv / 24.0, 0.0, 1.0);
+                div_u += 95.0 * str * w * headroom;
             }
         }
     }

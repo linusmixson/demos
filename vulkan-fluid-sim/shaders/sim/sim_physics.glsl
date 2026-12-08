@@ -248,7 +248,7 @@ vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
     if (sim.tool_params.y == 0u || sim.tool_vel_strength.w <= 1e-4) return vec3(0.0);
 
     uint  mode   = effectiveToolMode(sim.tool_params.x, sim.tool_params.z);
-    if (mode == TOOL_AIRJET || mode == TOOL_AIR_VAC || mode == TOOL_HOSE) return vec3(0.0);
+    if (mode == TOOL_AIR_VAC || mode == TOOL_HOSE) return vec3(0.0);
 
     bool  invert = (sim.tool_params.z != 0u);
     vec3  tpos   = sim.tool_pos_radius.xyz;
@@ -277,6 +277,43 @@ vec3 computeInteractiveFluidImpulse(vec3 pos, vec3 cur_vel, float dt) {
             float sgn = invert ? -1.0 : 1.0;
             return clampSpeed(rad * (sgn * 7.0 * str * w * dt), 2.0);
         }
+    } else if (mode == TOOL_AIRJET) {
+        // v11.5 Submerged AIR BLOWER: zero impulse when hovering in open air above pool;
+        // when dunked underwater, blasts water out of diffuser mouth to carve a real multi-cell
+        // underwater CELL_AIR bubble cavity and drives a buoyant rising jacuzzi plume!
+        float dlen = length(tvel);
+        vec3  jdir = (dlen > 1e-4) ? (tvel / dlen) : vec3(0.0, -1.0, 0.0);
+        if (jdir.y > -0.25) jdir = normalize(vec3(jdir.x, -0.25, jdir.z));
+        vec3  mouth = tpos + jdir * (0.25 * R);
+        vec3  mrel  = pos - mouth;
+        float mr2   = dot(mrel, mrel);
+
+        vec3  imp   = vec3(0.0);
+        float r_cav = R * 1.15;
+        if (mr2 < r_cav * r_cav) {
+            float mr  = sqrt(mr2);
+            float w   = smoothstep(r_cav, 0.0, mr) * (0.45 + 0.55 * exp(-mr2 / (0.38 * R * R)));
+            vec3  rad = (mr > 1e-4) ? (mrel / mr) : jdir;
+            vec3  push_dir = normalize(rad * 0.72 + jdir * 0.42 + vec3(0.0, 0.58, 0.0));
+            vec3  v_tgt    = clampSpeed(push_dir * (11.5 * sqrt(max(str, 0.1))), 22.0);
+            float k_blend  = clamp(w * mix(0.24, 0.52, str_t), 0.0, 0.56);
+            imp += k_blend * (v_tgt - cur_vel);
+        }
+
+        // Rising buoyant bubble-plume lift straight above submerged blower mouth
+        if (mrel.y > -0.15 * R && mrel.y < 3.0 * R) {
+            float r_xz    = length(mrel.xz);
+            float r_plume = R * (0.68 + 0.28 * max(mrel.y / R, 0.0));
+            if (r_xz < r_plume) {
+                float wp = smoothstep(r_plume, 0.0, r_xz)
+                         * smoothstep(-0.15 * R, 0.25 * R, mrel.y)
+                         * smoothstep(3.0 * R, 0.75 * R, mrel.y);
+                vec3  spread = (r_xz > 1e-4) ? (vec3(mrel.x, 0.0, mrel.z) / r_xz) : vec3(0.0);
+                vec3  buoy   = (vec3(0.0, 10.5, 0.0) + spread * (2.2 * smoothstep(0.6 * R, 2.2 * R, mrel.y))) * (str * wp * dt);
+                imp += clampSpeed(buoy, 2.2);
+            }
+        }
+        return clampSpeed(imp, 6.0);
     } else if (mode == TOOL_VORTEX) {
         float r_xz2 = rel.x * rel.x + rel.z * rel.z;
         float h_max = R * 1.85;
@@ -514,7 +551,7 @@ bool buildApertureBodyRig(out ApertureBodyRig rig) {
     rig.v_head   = clampSpeed(sim.hose_ctrl_vel.xyz * 0.90, 16.0);
 
     vec3 b0, b1, b2, b3;
-    apertureHoseBezierControls(rig.neck, rig.ax_u, sim.hose_ctrl.xyz, sim.hose_anchor.xyz, b0, b1, b2, b3);
+    apertureHoseBezierControls(rig.neck, rig.ax_u, sim.hose_ctrl.xyz, sim.hose_ctrl2.xyz, sim.hose_anchor.xyz, b0, b1, b2, b3);
     rig.pts[0] = b0;
     rig.pts[1] = evalApertureHosePoint(0.25, b0, b1, b2, b3);
     rig.pts[2] = evalApertureHosePoint(0.50, b0, b1, b2, b3);

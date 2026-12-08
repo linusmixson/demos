@@ -112,13 +112,12 @@ vec3 apertureUpAxis(uint eff_tool, vec3 tool_vel) {
     return normalize(tilt);
 }
 
-void apertureHoseBezierControls(vec3 neck, vec3 ax_u, vec3 ctrl, vec3 anchor,
+void apertureHoseBezierControls(vec3 neck, vec3 ax_u, vec3 ctrl1, vec3 ctrl2, vec3 anchor,
                                 out vec3 b0, out vec3 b1, out vec3 b2, out vec3 b3) {
     b0 = neck;
+    b1 = ctrl1;
+    b2 = ctrl2;
     b3 = anchor;
-    float chord = max(length(anchor - neck), 0.25);
-    b1 = mix(neck + ax_u * min(0.32 * chord, 0.75), ctrl, 0.68);
-    b2 = mix(ctrl, anchor - vec3(0.0, min(0.35 * chord, 0.95), 0.0), 0.58);
 }
 
 vec3 evalApertureHosePoint(float t, vec3 b0, vec3 b1, vec3 b2, vec3 b3) {
@@ -131,13 +130,21 @@ const float TOOL_STRENGTH_MAX = 3.00;
 const float TOOL_RADIUS_MIN   = 0.25;
 const float TOOL_RADIUS_MAX   = 1.25;
 
-// v3.3/v10 Pure-Shader HUD Flags & Hover IDs (shared 1:1 between C++ hit-test and GLSL render)
+// v11.6 Unified 4-Row UI Tool Dropdown
+const uint UI_TOOL_STIR   = 0u;
+const uint UI_TOOL_VORTEX = 1u;
+const uint UI_TOOL_BLAST  = 2u;
+const uint UI_TOOL_HOSE   = 3u;
+const uint UI_TOOL_COUNT  = 4u;
+
+// v3.3/v10/v11.6 Pure-Shader HUD Flags & Hover IDs (shared 1:1 between C++ hit-test and GLSL render)
 const uint HUD_FLAG_SHOW           = 1u << 0u;
 const uint HUD_FLAG_DROPDOWN       = 1u << 1u;
 const uint HUD_FLAG_INVERT         = 1u << 2u;
 const uint HUD_FLAG_DRAG_STRENGTH  = 1u << 3u;
 const uint HUD_FLAG_DRAG_RADIUS    = 1u << 4u;
 const uint HUD_FLAG_DRAG_PARTICLES = 1u << 5u;
+const uint HUD_FLAG_HOSE_AIR       = 1u << 6u; // 0 = WATER (Pour/Pump), 1 = AIR (Blow/Suck)
 
 const uint HUD_HOVER_NONE      = 0u;
 const uint HUD_HOVER_DROPDOWN  = 1u;
@@ -145,19 +152,17 @@ const uint HUD_HOVER_ITEM_0    = 2u;
 const uint HUD_HOVER_ITEM_1    = 3u;
 const uint HUD_HOVER_ITEM_2    = 4u;
 const uint HUD_HOVER_ITEM_3    = 5u;
-const uint HUD_HOVER_ITEM_4    = 6u;
-const uint HUD_HOVER_ITEM_5    = 7u;
-const uint HUD_HOVER_ITEM_6    = 8u;
-const uint HUD_HOVER_STRENGTH  = 9u;
-const uint HUD_HOVER_RADIUS    = 10u;
-const uint HUD_HOVER_INVERT    = 11u;
-const uint HUD_HOVER_PARTICLES = 12u;
+const uint HUD_HOVER_STRENGTH  = 6u;
+const uint HUD_HOVER_RADIUS    = 7u;
+const uint HUD_HOVER_INVERT    = 8u;
+const uint HUD_HOVER_MEDIUM    = 9u;
+const uint HUD_HOVER_PARTICLES = 10u;
 
-// v3.3/v10/v11.4 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
+// v3.3/v10/v11.6 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
 const float HUD_PANEL_X      = 18.0;
 const float HUD_PANEL_Y      = 18.0;
 const float HUD_PANEL_W      = 244.0;
-const float HUD_PANEL_H      = 242.0; // y = 18..260
+const float HUD_PANEL_H      = 278.0; // y = 18..296
 const float HUD_INNER_X0     = 30.0;
 const float HUD_INNER_X1     = 250.0; // width = 220
 const float HUD_TRACK_X0     = 36.0;
@@ -165,15 +170,17 @@ const float HUD_TRACK_X1     = 244.0; // slider track width = 208
 const float HUD_DROPDOWN_Y0  = 40.0;
 const float HUD_DROPDOWN_Y1  = 68.0;
 const float HUD_MENU_Y0      = 70.0;
-const float HUD_MENU_ROW_H   = 26.0;  // 7 rows: y = 70..252 (fits cleanly inside panel y<=260)
+const float HUD_MENU_ROW_H   = 30.0;  // 4 rows: y = 70..190
 const float HUD_STRENGTH_Y0  = 92.0;
 const float HUD_STRENGTH_Y1  = 114.0; // track center y = 103
 const float HUD_RADIUS_Y0    = 138.0;
 const float HUD_RADIUS_Y1    = 160.0; // track center y = 149
 const float HUD_INVERT_Y0    = 172.0;
-const float HUD_INVERT_Y1    = 200.0;
-const float HUD_PARTICLES_Y0 = 224.0;
-const float HUD_PARTICLES_Y1 = 246.0; // track center y = 235
+const float HUD_INVERT_Y1    = 198.0;
+const float HUD_MEDIUM_Y0    = 206.0;
+const float HUD_MEDIUM_Y1    = 232.0;
+const float HUD_PARTICLES_Y0 = 256.0;
+const float HUD_PARTICLES_Y1 = 278.0; // track center y = 267
 
 // SimUBO.flags bitmask
 const uint SIM_FLAG_STATS        = 1u << 0u; // Reset stats & run fused pass-0 particle stats in g2p_advect
@@ -421,10 +428,11 @@ layout(std140, set = 0, binding = 0) uniform SimUBO {
     uint  thick_mask;         // thick_stride - 1 (power of 2 minus 1; 3u at 8M)
     float particle_spacing;   // inter-particle spacing (m)
 
-    // v11.3 Fixed Central Ceiling Anchor + Elastic Springy Corrugated Hose (mirrored 1:1 with RenderUBO)
+    // v11.3/v11.6 Fixed Central Ceiling Anchor + 2-Node Elastic Springy Corrugated Hose (mirrored 1:1 with RenderUBO)
     vec4  hose_anchor;        // xyz = fixed ceiling anchor (3.0, 6.2, 2.0), w = stretch_ratio
-    vec4  hose_ctrl;          // xyz = live spring-simulated elastic belly pos, w = hose_sway_amp
-    vec4  hose_ctrl_vel;      // xyz = spring belly velocity (m/s), w = nozzle_body_radius
+    vec4  hose_ctrl;          // xyz = lower elastic spring node (b1), w = hose_sway_amp
+    vec4  hose_ctrl_vel;      // xyz = lower spring node velocity (m/s), w = nozzle_body_radius
+    vec4  hose_ctrl2;         // xyz = upper elastic spring node (b2), w = 0
 } sim;
 
 // Particle SoA buffers (v5: 16 bytes/particle total = 128 MB for 8M particles!):
@@ -495,16 +503,17 @@ layout(std140, set = 1, binding = 0) uniform RenderUBO {
     vec4  tool_vel_strength; // xyz = 3D drag vel or aim ray dir, w = strength
     uvec4 tool_params;       // x = tool_mode (0..3), y = active (0/1), z = invert (0/1), w = preview (0/1)
 
-    // v3.3/v10 Pure-Shader Interactive HUD state (top-left panel)
+    // v3.3/v10/v11.6 Pure-Shader Interactive HUD state (top-left panel)
     vec4  hud_values;      // x = strength_norm [0..1], y = strength_raw, z = radius_norm [0..1], w = radius_raw
-    uvec4 hud_state;       // x = hud_flags, y = hover_id (0..11), z = active_tool (0..5), w = dpi_scale_x100
+    uvec4 hud_state;       // x = hud_flags, y = hover_id (0..10), z = ui_tool (0..3), w = dpi_scale_x100
     vec4  hud_particles;   // x = particle_norm [0..1], y = float(N), z = float(N_max), w = thick_weight_scale
     uvec4 hud_particles_u; // x = N_active, y = N_max, z = thick_mask, w = 0
 
-    // v11.2/v11.3 Fixed Central Ceiling Anchor + Elastic Springy Corrugated Hose
+    // v11.2/v11.6 Fixed Central Ceiling Anchor + 2-Node Elastic Springy Corrugated Hose
     vec4  hose_anchor;     // xyz = fixed ceiling anchor (3.0, 6.2, 2.0), w = stretch_ratio (~0.55..1.9)
-    vec4  hose_ctrl;       // xyz = live spring-simulated elastic belly pos, w = hose_sway_amp
-    vec4  hose_ctrl_vel;   // xyz = spring belly velocity (m/s), w = nozzle_body_radius
+    vec4  hose_ctrl;       // xyz = lower elastic spring node (b1), w = hose_sway_amp
+    vec4  hose_ctrl_vel;   // xyz = lower spring node velocity (m/s), w = nozzle_body_radius
+    vec4  hose_ctrl2;      // xyz = upper elastic spring node (b2), w = 0
 } ren;
 #endif
 

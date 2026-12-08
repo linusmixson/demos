@@ -141,6 +141,34 @@ void main() {
                        + smoothstep(1.0, 4.5, dv_mag) * 0.55;
         foam = clamp(max(foam * pc.param_f, foam_gen), 0.0, 1.0);
 
+        // v11.5 Submerged AIR BLOWER bubble aeration: dense frothy whitewater bubbles around
+        // the diffuser mouth and rising buoyant plume (uniform-guarded -> 0 cost when inactive!)
+        if (has_aperture && ap_rig.eff_tool == TOOL_AIRJET) {
+            float R_b  = ap_rig.R;
+            vec3  jdir = -ap_rig.ax_u;
+            vec3  mrel = pos - (ap_rig.tpos + jdir * (0.25 * R_b));
+            float mr2  = dot(mrel, mrel);
+            float r_c  = R_b * 1.35;
+            float w_b  = 0.0;
+            if (mr2 < r_c * r_c) {
+                w_b = smoothstep(r_c, 0.0, sqrt(mr2));
+            }
+            if (mrel.y > -0.15 * R_b && mrel.y < 3.0 * R_b) {
+                float r_xz = length(mrel.xz);
+                float rp   = R_b * (0.72 + 0.28 * max(mrel.y / R_b, 0.0));
+                if (r_xz < rp) {
+                    float wp = smoothstep(rp, 0.0, r_xz)
+                             * smoothstep(-0.15 * R_b, 0.25 * R_b, mrel.y)
+                             * smoothstep(3.0 * R_b, 0.65 * R_b, mrel.y);
+                    w_b = max(w_b, wp * 0.90);
+                }
+            }
+            if (w_b > 0.01) {
+                float str_b = clamp(sim.tool_vel_strength.w, 0.2, 2.5);
+                foam = min(1.0, foam + 0.55 * w_b * str_b);
+            }
+        }
+
         // RK2 Midpoint Advection (reuses cell_pos, skips extra grid lookup when midpoint stays in same cell)
         vec3  mid_pos = clamp(pos + 0.5 * sim.dt * v_new,
                               DOMAIN_MIN + vec3(WALL_PAD),

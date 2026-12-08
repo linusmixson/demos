@@ -62,10 +62,11 @@ struct ToolState {
     uint32_t invert = 0;
     uint32_t preview = 0;
 
-    // v11.2/v11.3 Fixed central ceiling anchor + elastic springy corrugated hose state
+    // v11.2/v11.6 Fixed central ceiling anchor + 2-node elastic springy corrugated hose state
     float hose_anchor[4]   = {3.0f, sim_abi::DOMAIN_MAX_Y + 2.2f, 2.0f, 1.0f};
-    float hose_ctrl[4]     = {3.0f, 3.8f, 2.0f, 0.0f};
+    float hose_ctrl[4]     = {3.0f, 3.6f, 2.0f, 0.0f};
     float hose_ctrl_vel[4] = {0.0f, 0.0f, 0.0f, 0.25f};
+    float hose_ctrl2[4]    = {3.0f, 4.9f, 2.0f, 0.0f};
 };
 
 Vec3 aperture_up_axis(uint32_t eff_tool, const float vel[3]) {
@@ -85,67 +86,92 @@ Vec3 aperture_up_axis(uint32_t eff_tool, const float vel[3]) {
     });
 }
 
-void resolve_aperture_wall_baffle(Vec3& pos, Vec3* vel, float pad_xz, float pad_y_lo, float pad_y_hi,
-                                  uint32_t scenario_id, float restitution, bool only_sides_inside_tank) {
-    // Floor contact
-    if (pos.y < pad_y_lo) {
-        pos.y = pad_y_lo;
+void resolve_solid_aabb(Vec3& pos, Vec3* vel,
+                        const float bmin[3], const float bmax[3],
+                        float pad, float restitution, bool allow_top_push) {
+    const float x0 = bmin[0] - pad, x1 = bmax[0] + pad;
+    const float y0 = bmin[1] - pad, y1 = bmax[1] + pad;
+    const float z0 = bmin[2] - pad, z1 = bmax[2] + pad;
+    if (pos.x <= x0 || pos.x >= x1 || pos.y <= y0 || pos.y >= y1 || pos.z <= z0 || pos.z >= z1) {
+        return;
+    }
+    const float dx_lo = pos.x - x0;
+    const float dx_hi = x1 - pos.x;
+    const float dy_lo = pos.y - y0;
+    const float dy_hi = allow_top_push ? (y1 - pos.y) : 1.0e9f;
+    const float dz_lo = pos.z - z0;
+    const float dz_hi = z1 - pos.z;
+
+    float best = dx_lo;
+    int face = 0; // 0:-x, 1:+x, 2:-y, 3:+y, 4:-z, 5:+z
+    if (dx_hi < best) { best = dx_hi; face = 1; }
+    if (dy_lo < best) { best = dy_lo; face = 2; }
+    if (dy_hi < best) { best = dy_hi; face = 3; }
+    if (dz_lo < best) { best = dz_lo; face = 4; }
+    if (dz_hi < best) { best = dz_hi; face = 5; }
+
+    switch (face) {
+        case 0: pos.x = x0; if (vel && vel->x > 0.0f) vel->x = -vel->x * restitution; break;
+        case 1: pos.x = x1; if (vel && vel->x < 0.0f) vel->x = -vel->x * restitution; break;
+        case 2: pos.y = y0; if (vel && vel->y > 0.0f) vel->y = -vel->y * restitution; break;
+        case 3: pos.y = y1; if (vel && vel->y < 0.0f) vel->y = -vel->y * restitution; break;
+        case 4: pos.z = z0; if (vel && vel->z > 0.0f) vel->z = -vel->z * restitution; break;
+        case 5: pos.z = z1; if (vel && vel->z < 0.0f) vel->z = -vel->z * restitution; break;
+    }
+}
+
+void resolve_aperture_wall_baffle(Vec3& pos, Vec3* vel, float body_pad, float floor_pad, float y_ceiling_cap,
+                                  uint32_t scenario_id, float restitution, bool enforce_outer_bounds) {
+    // 1. Solid floor + open airspace ceiling below central anchor (6.2m)
+    if (pos.y < floor_pad) {
+        pos.y = floor_pad;
         if (vel && vel->y < 0.0f) vel->y = -vel->y * restitution;
     }
-    if (pad_y_hi > pad_y_lo && pos.y > pad_y_hi) {
-        pos.y = pad_y_hi;
+    if (y_ceiling_cap > floor_pad && pos.y > y_ceiling_cap) {
+        pos.y = y_ceiling_cap;
         if (vel && vel->y > 0.0f) vel->y = -vel->y * restitution;
     }
+    if (enforce_outer_bounds) {
+        const float ox0 = sim_abi::DOMAIN_MIN_X - 0.60f;
+        const float ox1 = sim_abi::DOMAIN_MAX_X + 0.60f;
+        const float oz0 = sim_abi::DOMAIN_MIN_Z - 0.40f;
+        const float oz1 = sim_abi::DOMAIN_MAX_Z + 0.40f;
+        if (pos.x < ox0) { pos.x = ox0; if (vel && vel->x < 0.0f) vel->x = -vel->x * restitution; }
+        if (pos.x > ox1) { pos.x = ox1; if (vel && vel->x > 0.0f) vel->x = -vel->x * restitution; }
+        if (pos.z < oz0) { pos.z = oz0; if (vel && vel->z < 0.0f) vel->z = -vel->z * restitution; }
+        if (pos.z > oz1) { pos.z = oz1; if (vel && vel->z > 0.0f) vel->z = -vel->z * restitution; }
+    }
 
-    if (!only_sides_inside_tank || pos.y < sim_abi::DOMAIN_MAX_Y) {
-        const float x_lo = sim_abi::DOMAIN_MIN_X + pad_xz;
-        const float x_hi = sim_abi::DOMAIN_MAX_X - pad_xz;
-        const float z_lo = sim_abi::DOMAIN_MIN_Z + pad_xz;
-        const float z_hi = sim_abi::DOMAIN_MAX_Z - pad_xz;
-        if (pos.x < x_lo) {
-            pos.x = x_lo;
-            if (vel && vel->x < 0.0f) vel->x = -vel->x * restitution;
-        } else if (pos.x > x_hi) {
-            pos.x = x_hi;
-            if (vel && vel->x > 0.0f) vel->x = -vel->x * restitution;
-        }
-        if (pos.z < z_lo) {
-            pos.z = z_lo;
-            if (vel && vel->z < 0.0f) vel->z = -vel->z * restitution;
-        } else if (pos.z > z_hi) {
-            pos.z = z_hi;
-            if (vel && vel->z > 0.0f) vel->z = -vel->z * restitution;
-        }
+    // 2. True 3D solid glass wall shells (height [0, DOMAIN_MAX_Y] — lift above y=4.0+pad to sail over!)
+    // Asymmetric outer bias (-0.04/+0.03) ensures exact x=0 or x=6 resolves cleanly inward into tank
+    const float w_left_min[3]  = {-0.04f, 0.0f, -0.04f};
+    const float w_left_max[3]  = { 0.03f, sim_abi::DOMAIN_MAX_Y, sim_abi::DOMAIN_MAX_Z + 0.04f};
+    const float w_right_min[3] = {sim_abi::DOMAIN_MAX_X - 0.03f, 0.0f, -0.04f};
+    const float w_right_max[3] = {sim_abi::DOMAIN_MAX_X + 0.04f, sim_abi::DOMAIN_MAX_Y, sim_abi::DOMAIN_MAX_Z + 0.04f};
+    const float w_back_min[3]  = {-0.04f, 0.0f, -0.04f};
+    const float w_back_max[3]  = {sim_abi::DOMAIN_MAX_X + 0.04f, sim_abi::DOMAIN_MAX_Y, 0.03f};
+    const float w_front_min[3] = {-0.04f, 0.0f, sim_abi::DOMAIN_MAX_Z - 0.03f};
+    const float w_front_max[3] = {sim_abi::DOMAIN_MAX_X + 0.04f, sim_abi::DOMAIN_MAX_Y, sim_abi::DOMAIN_MAX_Z + 0.04f};
 
-        if (scenario_id == sim_abi::SCENARIO_DAM_CHAMBER) {
-            const float bx0 = sim_abi::DAM_BAFFLE_MIN[0] - pad_xz;
-            const float bx1 = sim_abi::DAM_BAFFLE_MAX[0] + pad_xz;
-            const float by0 = sim_abi::DAM_BAFFLE_MIN[1] - pad_xz;
-            const float by1 = sim_abi::DAM_BAFFLE_MAX[1] + pad_xz;
-            if (pos.x > bx0 && pos.x < bx1 && pos.y > by0 && pos.y < by1) {
-                const float dl = pos.x - bx0;
-                const float dr = bx1 - pos.x;
-                const float db = pos.y - by0;
-                if (db <= dl && db <= dr) {
-                    pos.y = by0;
-                    if (vel && vel->y > 0.0f) vel->y = -vel->y * restitution;
-                } else if (dl <= dr) {
-                    pos.x = bx0;
-                    if (vel && vel->x > 0.0f) vel->x = -vel->x * restitution;
-                } else {
-                    pos.x = bx1;
-                    if (vel && vel->x < 0.0f) vel->x = -vel->x * restitution;
-                }
-            }
-        }
+    resolve_solid_aabb(pos, vel, w_left_min,  w_left_max,  body_pad, restitution, true);
+    resolve_solid_aabb(pos, vel, w_right_min, w_right_max, body_pad, restitution, true);
+    resolve_solid_aabb(pos, vel, w_back_min,  w_back_max,  body_pad, restitution, true);
+    resolve_solid_aabb(pos, vel, w_front_min, w_front_max, body_pad, restitution, true);
+
+    // 3. Solid dam_chamber baffle (can lift cleanly over y=4.0+pad OR dip under y=1.15-pad!)
+    if (scenario_id == sim_abi::SCENARIO_DAM_CHAMBER) {
+        resolve_solid_aabb(pos, vel, sim_abi::DAM_BAFFLE_MIN, sim_abi::DAM_BAFFLE_MAX,
+                           body_pad, restitution, true);
     }
 }
 
 struct ElasticHoseSpring {
     Vec3 head_pos{3.0f, 2.2f, 2.0f};
     Vec3 head_vel{0.0f, 0.0f, 0.0f};
-    Vec3 ctrl_pos{3.0f, 3.8f, 2.0f};
-    Vec3 ctrl_vel{0.0f, 0.0f, 0.0f};
+    Vec3 ctrl1_pos{3.0f, 3.6f, 2.0f};
+    Vec3 ctrl1_vel{0.0f, 0.0f, 0.0f};
+    Vec3 ctrl2_pos{3.0f, 4.9f, 2.0f};
+    Vec3 ctrl2_vel{0.0f, 0.0f, 0.0f};
     bool initialized = false;
 
     static Vec3 fixed_anchor() {
@@ -163,18 +189,84 @@ struct ElasticHoseSpring {
                     : sim_abi::APERTURE_HOSE_BODY_R_FACTOR) * rr;
     }
 
-    static Vec3 compute_rest_ctrl(Vec3 anchor, Vec3 neck, float& out_stretch) {
+    static void compute_rest_nodes(Vec3 anchor, Vec3 neck, Vec3 ax_u,
+                                   Vec3& out_r1, Vec3& out_r2, float& out_stretch) {
         const Vec3 diff = anchor - neck;
         const float chord_len = std::sqrt(dot3(diff, diff));
         constexpr float kRestLen = 3.2f;
         out_stretch = std::clamp(chord_len / kRestLen, 0.55f, 1.90f);
         // Lush natural gravity sag under hose weight when slack; pulls tauter near corners
-        const float sag = std::clamp(0.85f + 0.55f * std::max(0.0f, 3.6f - chord_len), 0.30f, 1.55f);
-        return {
-            anchor.x * 0.44f + neck.x * 0.56f,
-            0.5f * (anchor.y + neck.y) - sag,
-            anchor.z * 0.44f + neck.z * 0.56f
+        const float sag = std::clamp(0.85f + 0.55f * std::max(0.0f, 3.6f - chord_len), 0.25f, 1.55f);
+        const float lead = std::min(0.32f * chord_len, 0.65f);
+        // Lower node b1 leaves smoothly along nozzle collar axis ax_u with lush gravity sag
+        const Vec3 t1{
+            neck.x * 0.64f + anchor.x * 0.36f,
+            neck.y * 0.64f + anchor.y * 0.36f - sag * 0.92f,
+            neck.z * 0.64f + anchor.z * 0.36f
         };
+        out_r1 = {
+            (neck.x + ax_u.x * lead) * 0.36f + t1.x * 0.64f,
+            (neck.y + ax_u.y * lead) * 0.36f + t1.y * 0.64f,
+            (neck.z + ax_u.z * lead) * 0.36f + t1.z * 0.64f
+        };
+        // Upper node b2 enters smoothly vertically into central ceiling anchor with moderate gravity sag
+        const float drop = std::min(0.36f * chord_len, 0.95f);
+        const Vec3 t2{
+            neck.x * 0.30f + anchor.x * 0.70f,
+            neck.y * 0.30f + anchor.y * 0.70f - sag * 0.55f,
+            neck.z * 0.30f + anchor.z * 0.70f
+        };
+        out_r2 = {
+            t2.x * 0.55f + anchor.x * 0.45f,
+            t2.y * 0.55f + (anchor.y - drop) * 0.45f,
+            t2.z * 0.55f + anchor.z * 0.45f
+        };
+    }
+
+    static void resolve_nozzle_capsule(Vec3& mouth, Vec3* vel, Vec3 ax_u, float r,
+                                       float body_pad, float floor_pad, float y_cap,
+                                       uint32_t scenario_id, float restitution) {
+        // Resolve mouth endpoint
+        resolve_aperture_wall_baffle(mouth, vel, body_pad, floor_pad, y_cap, scenario_id, restitution, true);
+        // Resolve neck endpoint so the full oriented ceramic housing capsule never clips glass/baffle
+        const float body_len = sim_abi::APERTURE_BODY_LEN_FACTOR * r;
+        const Vec3 neck_orig{mouth.x + ax_u.x * body_len, mouth.y + ax_u.y * body_len, mouth.z + ax_u.z * body_len};
+        Vec3 neck = neck_orig;
+        resolve_aperture_wall_baffle(neck, vel, body_pad, floor_pad, 0.0f, scenario_id, restitution, true);
+        const Vec3 push = neck - neck_orig;
+        if (dot3(push, push) > 1.0e-8f) {
+            mouth = {mouth.x + push.x, mouth.y + push.y, mouth.z + push.z};
+            resolve_aperture_wall_baffle(mouth, vel, body_pad, floor_pad, y_cap, scenario_id, restitution, true);
+        }
+    }
+
+    static void drape_hose_nodes(Vec3 neck, Vec3& c1, Vec3* v1, Vec3& c2, Vec3* v2, Vec3 anchor,
+                                 float hose_pad, uint32_t scenario_id, float restitution) {
+        resolve_aperture_wall_baffle(c1, v1, hose_pad, 0.20f, 0.0f, scenario_id, restitution, false);
+        resolve_aperture_wall_baffle(c2, v2, hose_pad, 0.20f, 0.0f, scenario_id, restitution, false);
+        // Check intermediate curve midpoints so hose physically drapes OVER glass rims & baffle instead of slicing through!
+        auto drape_mid = [&](Vec3 a, Vec3 b, Vec3& node_a, Vec3* vel_a, Vec3* node_b, Vec3* vel_b) {
+            Vec3 mid{0.5f * (a.x + b.x), 0.5f * (a.y + b.y), 0.5f * (a.z + b.z)};
+            const Vec3 mid_orig = mid;
+            resolve_aperture_wall_baffle(mid, nullptr, hose_pad, 0.20f, 0.0f, scenario_id, 0.0f, false);
+            const Vec3 push = mid - mid_orig;
+            if (dot3(push, push) > 1.0e-8f) {
+                if (node_b) {
+                    node_a = {node_a.x + push.x * 0.75f, node_a.y + push.y * 0.75f, node_a.z + push.z * 0.75f};
+                    *node_b = {node_b->x + push.x * 0.75f, node_b->y + push.y * 0.75f, node_b->z + push.z * 0.75f};
+                    if (vel_a) *vel_a = *vel_a * 0.85f;
+                    if (vel_b) *vel_b = *vel_b * 0.85f;
+                } else {
+                    node_a = {node_a.x + push.x * 1.15f, node_a.y + push.y * 1.15f, node_a.z + push.z * 1.15f};
+                    if (vel_a) *vel_a = *vel_a * 0.85f;
+                }
+            }
+        };
+        drape_mid(neck, c1, c1, v1, nullptr, nullptr);
+        drape_mid(c1, c2, c1, v1, &c2, v2);
+        drape_mid(c2, anchor, c2, v2, nullptr, nullptr);
+        resolve_aperture_wall_baffle(c1, v1, hose_pad, 0.20f, 0.0f, scenario_id, restitution, false);
+        resolve_aperture_wall_baffle(c2, v2, hose_pad, 0.20f, 0.0f, scenario_id, restitution, false);
     }
 
     void reset_for_drop(Vec3 target_pos, float r) {
@@ -183,12 +275,18 @@ struct ElasticHoseSpring {
         head_pos = {target_pos.x, y_ceiling, target_pos.z};
         head_vel = {0.0f, -14.0f, 0.0f};
         const Vec3 target_neck{target_pos.x, target_pos.y + sim_abi::APERTURE_BODY_LEN_FACTOR * std::max(r, 0.20f), target_pos.z};
-        ctrl_pos = {
-            anchor.x * 0.62f + target_neck.x * 0.38f,
-            anchor.y - 0.50f,
-            anchor.z * 0.62f + target_neck.z * 0.38f
+        ctrl1_pos = {
+            anchor.x * 0.55f + target_neck.x * 0.45f,
+            anchor.y - 0.85f,
+            anchor.z * 0.55f + target_neck.z * 0.45f
         };
-        ctrl_vel = {0.0f, -7.5f, 0.0f};
+        ctrl1_vel = {0.0f, -8.0f, 0.0f};
+        ctrl2_pos = {
+            anchor.x * 0.80f + target_neck.x * 0.20f,
+            anchor.y - 0.35f,
+            anchor.z * 0.80f + target_neck.z * 0.20f
+        };
+        ctrl2_vel = {0.0f, -4.5f, 0.0f};
         initialized = true;
     }
 
@@ -198,86 +296,103 @@ struct ElasticHoseSpring {
         const float r = std::max(render_tool.radius, 0.20f);
         const float body_r = body_radius_for(eff_tool, r);
         const float hose_r = sim_abi::APERTURE_HOSE_TUBE_R_FACTOR * r;
-        const float wall_pad = 0.04f + body_r + 0.02f;
+        const float wall_pad = body_r + 0.03f;
+        const float hose_pad = hose_r + 0.03f;
         const float floor_pad = 0.04f + 0.14f * r;
+        const float y_max_lift = sim_abi::DOMAIN_MAX_Y + 1.55f; // 5.55m — lifts cleanly over 4.0m rim!
+        const Vec3 ax_u = aperture_up_axis(eff_tool, render_tool.vel);
 
         Vec3 clamped_target = target_hit;
-        resolve_aperture_wall_baffle(clamped_target, nullptr, wall_pad, floor_pad,
-                                     sim_abi::DOMAIN_MAX_Y - 0.12f, scenario_id, 0.0f, false);
+        clamped_target.x = std::clamp(clamped_target.x, sim_abi::DOMAIN_MIN_X - 0.80f, sim_abi::DOMAIN_MAX_X + 0.80f);
+        clamped_target.y = std::clamp(clamped_target.y, floor_pad, y_max_lift);
+        clamped_target.z = std::clamp(clamped_target.z, sim_abi::DOMAIN_MIN_Z - 0.60f, sim_abi::DOMAIN_MAX_Z + 0.60f);
 
+        float stretch = 1.0f;
         if (!initialized) {
             head_pos = clamped_target;
+            resolve_nozzle_capsule(head_pos, nullptr, ax_u, r, wall_pad, floor_pad, y_max_lift, scenario_id, 0.0f);
             head_vel = {0.0f, 0.0f, 0.0f};
-            const Vec3 ax_u = aperture_up_axis(eff_tool, render_tool.vel);
             const Vec3 neck{
                 head_pos.x + ax_u.x * sim_abi::APERTURE_BODY_LEN_FACTOR * r,
                 head_pos.y + ax_u.y * sim_abi::APERTURE_BODY_LEN_FACTOR * r,
                 head_pos.z + ax_u.z * sim_abi::APERTURE_BODY_LEN_FACTOR * r
             };
-            float stretch = 1.0f;
-            ctrl_pos = compute_rest_ctrl(anchor, neck, stretch);
-            ctrl_vel = {0.0f, 0.0f, 0.0f};
+            compute_rest_nodes(anchor, neck, ax_u, ctrl1_pos, ctrl2_pos, stretch);
+            ctrl1_vel = {0.0f, 0.0f, 0.0f};
+            ctrl2_vel = {0.0f, 0.0f, 0.0f};
+            drape_hose_nodes(neck, ctrl1_pos, nullptr, ctrl2_pos, nullptr, anchor, hose_pad, scenario_id, 0.0f);
             initialized = true;
         }
 
         const float dt_s = std::clamp(dt_wall, 1.0f / 240.0f, 0.025f);
 
-        // 1. Snappy spring-mass nozzle head with extra hydrodynamic damping when dipped in water
+        // 8-substep swept continuous 3D wall/baffle collision for BOTH full nozzle capsule AND 2-node elastic hose!
+        constexpr int kSubsteps = 8;
+        const float dt_sub = dt_s / static_cast<float>(kSubsteps);
         constexpr float kHeadStiff = 240.0f;
-        const float head_damp = (head_pos.y < 1.65f) ? 21.0f : 15.0f;
-        const Vec3 h_disp = clamped_target - head_pos;
-        head_vel = {
-            head_vel.x + (h_disp.x * kHeadStiff - head_vel.x * head_damp) * dt_s,
-            head_vel.y + (h_disp.y * kHeadStiff - head_vel.y * head_damp) * dt_s,
-            head_vel.z + (h_disp.z * kHeadStiff - head_vel.z * head_damp) * dt_s
-        };
-        head_pos = {
-            head_pos.x + head_vel.x * dt_s,
-            head_pos.y + head_vel.y * dt_s,
-            head_pos.z + head_vel.z * dt_s
-        };
-        // Resolve physical wall/baffle collision with playful elastic bounce (allow y > DOMAIN_MAX during drop-in)
-        resolve_aperture_wall_baffle(head_pos, &head_vel, wall_pad, floor_pad, 0.0f, scenario_id, 0.35f, true);
+        constexpr float kHoseStiff = 70.0f;
+        constexpr float kHoseDamp  = 4.8f;
+        constexpr float kLinkStiff = 42.0f;
+
+        Vec3 r1{ctrl1_pos}, r2{ctrl2_pos};
+        for (int s = 0; s < kSubsteps; ++s) {
+            const float head_damp = (head_pos.y < 1.65f && head_pos.x > 0.0f && head_pos.x < sim_abi::DOMAIN_MAX_X) ? 21.0f : 15.0f;
+            const Vec3 h_disp = clamped_target - head_pos;
+            head_vel = {
+                head_vel.x + (h_disp.x * kHeadStiff - head_vel.x * head_damp) * dt_sub,
+                head_vel.y + (h_disp.y * kHeadStiff - head_vel.y * head_damp) * dt_sub,
+                head_vel.z + (h_disp.z * kHeadStiff - head_vel.z * head_damp) * dt_sub
+            };
+            head_pos = {
+                head_pos.x + head_vel.x * dt_sub,
+                head_pos.y + head_vel.y * dt_sub,
+                head_pos.z + head_vel.z * dt_sub
+            };
+            const float y_cap = (head_pos.y <= y_max_lift + 0.05f) ? y_max_lift : 0.0f;
+            resolve_nozzle_capsule(head_pos, &head_vel, ax_u, r, wall_pad, floor_pad, y_cap, scenario_id, 0.35f);
+
+            const Vec3 neck{
+                head_pos.x + ax_u.x * sim_abi::APERTURE_BODY_LEN_FACTOR * r,
+                head_pos.y + ax_u.y * sim_abi::APERTURE_BODY_LEN_FACTOR * r,
+                head_pos.z + ax_u.z * sim_abi::APERTURE_BODY_LEN_FACTOR * r
+            };
+            compute_rest_nodes(anchor, neck, ax_u, r1, r2, stretch);
+
+            const Vec3 d1 = r1 - ctrl1_pos;
+            const Vec3 d2 = r2 - ctrl2_pos;
+            const Vec3 link = (ctrl2_pos - ctrl1_pos) - (r2 - r1);
+            ctrl1_vel = {
+                ctrl1_vel.x + (d1.x * kHoseStiff + link.x * kLinkStiff - ctrl1_vel.x * kHoseDamp) * dt_sub,
+                ctrl1_vel.y + (d1.y * kHoseStiff + link.y * kLinkStiff - ctrl1_vel.y * kHoseDamp) * dt_sub,
+                ctrl1_vel.z + (d1.z * kHoseStiff + link.z * kLinkStiff - ctrl1_vel.z * kHoseDamp) * dt_sub
+            };
+            ctrl2_vel = {
+                ctrl2_vel.x + (d2.x * kHoseStiff - link.x * kLinkStiff - ctrl2_vel.x * kHoseDamp) * dt_sub,
+                ctrl2_vel.y + (d2.y * kHoseStiff - link.y * kLinkStiff - ctrl2_vel.y * kHoseDamp) * dt_sub,
+                ctrl2_vel.z + (d2.z * kHoseStiff - link.z * kLinkStiff - ctrl2_vel.z * kHoseDamp) * dt_sub
+            };
+            ctrl1_pos = {ctrl1_pos.x + ctrl1_vel.x * dt_sub, ctrl1_pos.y + ctrl1_vel.y * dt_sub, ctrl1_pos.z + ctrl1_vel.z * dt_sub};
+            ctrl2_pos = {ctrl2_pos.x + ctrl2_vel.x * dt_sub, ctrl2_pos.y + ctrl2_vel.y * dt_sub, ctrl2_pos.z + ctrl2_vel.z * dt_sub};
+
+            drape_hose_nodes(neck, ctrl1_pos, &ctrl1_vel, ctrl2_pos, &ctrl2_vel, anchor, hose_pad, scenario_id, 0.25f);
+        }
 
         render_tool.pos[0] = head_pos.x;
         render_tool.pos[1] = head_pos.y;
         render_tool.pos[2] = head_pos.z;
         sim_tool.pos[0] = head_pos.x;
-        sim_tool.pos[1] = std::clamp(head_pos.y, floor_pad, sim_abi::DOMAIN_MAX_Y - 0.12f);
+        sim_tool.pos[1] = head_pos.y;
         sim_tool.pos[2] = head_pos.z;
-        if (head_pos.y > sim_abi::DOMAIN_MAX_Y - 0.05f) {
+        const bool over_tank_footprint =
+            head_pos.x >= sim_abi::DOMAIN_MIN_X + 0.04f && head_pos.x <= sim_abi::DOMAIN_MAX_X - 0.04f &&
+            head_pos.z >= sim_abi::DOMAIN_MIN_Z + 0.04f && head_pos.z <= sim_abi::DOMAIN_MAX_Z - 0.04f;
+        if (head_pos.y > sim_abi::DOMAIN_MAX_Y + 1.45f || !over_tank_footprint) {
             sim_tool.active = 0u;
             sim_tool.strength = 0.0f;
         }
 
-        // 2. Bouncy underdamped elastic hose belly (k=72, c=5.0 -> zeta~0.295, 2-3 juicy bounces!)
-        const Vec3 ax_u = aperture_up_axis(eff_tool, render_tool.vel);
-        const Vec3 neck{
-            head_pos.x + ax_u.x * sim_abi::APERTURE_BODY_LEN_FACTOR * r,
-            head_pos.y + ax_u.y * sim_abi::APERTURE_BODY_LEN_FACTOR * r,
-            head_pos.z + ax_u.z * sim_abi::APERTURE_BODY_LEN_FACTOR * r
-        };
-        float stretch = 1.0f;
-        const Vec3 rest = compute_rest_ctrl(anchor, neck, stretch);
-
-        constexpr float kHoseStiff = 72.0f;
-        constexpr float kHoseDamp  = 5.0f;
-        const Vec3 disp = rest - ctrl_pos;
-        ctrl_vel = {
-            ctrl_vel.x + (disp.x * kHoseStiff - ctrl_vel.x * kHoseDamp) * dt_s,
-            ctrl_vel.y + (disp.y * kHoseStiff - ctrl_vel.y * kHoseDamp) * dt_s,
-            ctrl_vel.z + (disp.z * kHoseStiff - ctrl_vel.z * kHoseDamp) * dt_s
-        };
-        ctrl_pos = {
-            ctrl_pos.x + ctrl_vel.x * dt_s,
-            ctrl_pos.y + ctrl_vel.y * dt_s,
-            ctrl_pos.z + ctrl_vel.z * dt_s
-        };
-        // Drape sagging hose belly cleanly off floor, side glass walls, and dam_chamber baffle
-        resolve_aperture_wall_baffle(ctrl_pos, &ctrl_vel, 0.04f + hose_r, 0.22f, 0.0f, scenario_id, 0.25f, true);
-
-        const float vel_mag = std::sqrt(dot3(ctrl_vel, ctrl_vel));
-        const float disp_mag = std::sqrt(dot3(rest - ctrl_pos, rest - ctrl_pos));
+        const float vel_mag = std::sqrt(dot3(ctrl1_vel, ctrl1_vel));
+        const float disp_mag = std::sqrt(dot3(r1 - ctrl1_pos, r1 - ctrl1_pos));
         const float sway_amp = std::clamp(vel_mag * 0.22f + disp_mag * 0.90f, 0.0f, 1.6f);
 
         auto write_hose = [&](ToolState& dst) {
@@ -285,14 +400,18 @@ struct ElasticHoseSpring {
             dst.hose_anchor[1] = anchor.y;
             dst.hose_anchor[2] = anchor.z;
             dst.hose_anchor[3] = stretch;
-            dst.hose_ctrl[0] = ctrl_pos.x;
-            dst.hose_ctrl[1] = ctrl_pos.y;
-            dst.hose_ctrl[2] = ctrl_pos.z;
+            dst.hose_ctrl[0] = ctrl1_pos.x;
+            dst.hose_ctrl[1] = ctrl1_pos.y;
+            dst.hose_ctrl[2] = ctrl1_pos.z;
             dst.hose_ctrl[3] = sway_amp;
-            dst.hose_ctrl_vel[0] = ctrl_vel.x;
-            dst.hose_ctrl_vel[1] = ctrl_vel.y;
-            dst.hose_ctrl_vel[2] = ctrl_vel.z;
+            dst.hose_ctrl_vel[0] = ctrl1_vel.x;
+            dst.hose_ctrl_vel[1] = ctrl1_vel.y;
+            dst.hose_ctrl_vel[2] = ctrl1_vel.z;
             dst.hose_ctrl_vel[3] = body_r;
+            dst.hose_ctrl2[0] = ctrl2_pos.x;
+            dst.hose_ctrl2[1] = ctrl2_pos.y;
+            dst.hose_ctrl2[2] = ctrl2_pos.z;
+            dst.hose_ctrl2[3] = 0.0f;
         };
         write_hose(render_tool);
         write_hose(sim_tool);
@@ -303,52 +422,63 @@ struct ElasticHoseSpring {
         const float r = std::max(tool.radius, 0.20f);
         const float body_r = body_radius_for(eff_tool, r);
         const float hose_r = sim_abi::APERTURE_HOSE_TUBE_R_FACTOR * r;
-        const float wall_pad = 0.04f + body_r + 0.02f;
+        const float wall_pad = body_r + 0.03f;
+        const float hose_pad = hose_r + 0.03f;
         const float floor_pad = 0.04f + 0.14f * r;
+        const float y_max_lift = sim_abi::DOMAIN_MAX_Y + 1.55f;
+        const Vec3 ax_u = aperture_up_axis(eff_tool, tool.vel);
 
-        // Enforce physical wall & dam_chamber baffle clamp on headless --tool-pos too!
         Vec3 pos{tool.pos[0], tool.pos[1], tool.pos[2]};
-        resolve_aperture_wall_baffle(pos, nullptr, wall_pad, floor_pad,
-                                     sim_abi::DOMAIN_MAX_Y - 0.12f, scenario_id, 0.0f, false);
+        resolve_nozzle_capsule(pos, nullptr, ax_u, r, wall_pad, floor_pad, y_max_lift, scenario_id, 0.0f);
         tool.pos[0] = pos.x;
         tool.pos[1] = pos.y;
         tool.pos[2] = pos.z;
 
-        const Vec3 ax_u = aperture_up_axis(eff_tool, tool.vel);
         const Vec3 neck{
             pos.x + ax_u.x * sim_abi::APERTURE_BODY_LEN_FACTOR * r,
             pos.y + ax_u.y * sim_abi::APERTURE_BODY_LEN_FACTOR * r,
             pos.z + ax_u.z * sim_abi::APERTURE_BODY_LEN_FACTOR * r
         };
+        Vec3 r1{}, r2{};
         float stretch = 1.0f;
-        const Vec3 rest = compute_rest_ctrl(anchor, neck, stretch);
+        compute_rest_nodes(anchor, neck, ax_u, r1, r2, stretch);
 
-        // Deterministic elastic spring lag + harmonic gravity-weighted oscillation for headless renders
         const float vx = tool.vel[0];
         const float vz = tool.vel[2];
         const float v_lat = std::hypot(vx, vz);
         const float osc_x = 0.09f * std::sin(sim_time * 9.5f);
         const float osc_y = 0.06f * std::cos(sim_time * 8.2f);
-        Vec3 ctrl{
-            rest.x - std::clamp(vx * 0.20f, -0.55f, 0.55f) + osc_x,
-            rest.y + osc_y,
-            rest.z - std::clamp(vz * 0.20f, -0.55f, 0.55f)
+        Vec3 c1{
+            r1.x - std::clamp(vx * 0.20f, -0.55f, 0.55f) + osc_x,
+            r1.y + osc_y,
+            r1.z - std::clamp(vz * 0.20f, -0.55f, 0.55f)
         };
-        resolve_aperture_wall_baffle(ctrl, nullptr, 0.04f + hose_r, 0.22f, 0.0f, scenario_id, 0.0f, true);
+        Vec3 c2{
+            r2.x - std::clamp(vx * 0.10f, -0.30f, 0.30f) + 0.5f * osc_x,
+            r2.y + 0.5f * osc_y,
+            r2.z - std::clamp(vz * 0.10f, -0.30f, 0.30f)
+        };
+        for (int it = 0; it < 4; ++it) {
+            drape_hose_nodes(neck, c1, nullptr, c2, nullptr, anchor, hose_pad, scenario_id, 0.0f);
+        }
 
         const float sway_amp = std::clamp(0.24f + 0.28f * v_lat, 0.15f, 1.35f);
         tool.hose_anchor[0] = anchor.x;
         tool.hose_anchor[1] = anchor.y;
         tool.hose_anchor[2] = anchor.z;
         tool.hose_anchor[3] = stretch;
-        tool.hose_ctrl[0] = ctrl.x;
-        tool.hose_ctrl[1] = ctrl.y;
-        tool.hose_ctrl[2] = ctrl.z;
+        tool.hose_ctrl[0] = c1.x;
+        tool.hose_ctrl[1] = c1.y;
+        tool.hose_ctrl[2] = c1.z;
         tool.hose_ctrl[3] = sway_amp;
         tool.hose_ctrl_vel[0] = 0.65f * vx + 0.09f * 9.5f * std::cos(sim_time * 9.5f);
         tool.hose_ctrl_vel[1] = -0.06f * 8.2f * std::sin(sim_time * 8.2f);
         tool.hose_ctrl_vel[2] = 0.65f * vz;
         tool.hose_ctrl_vel[3] = body_r;
+        tool.hose_ctrl2[0] = c2.x;
+        tool.hose_ctrl2[1] = c2.y;
+        tool.hose_ctrl2[2] = c2.z;
+        tool.hose_ctrl2[3] = 0.0f;
     }
 };
 
@@ -356,17 +486,38 @@ struct HudUiState {
     bool show_hud = false;
     bool dropdown_open = false;
     bool invert_latched = false;
+    bool hose_air = false; // false = WATER (Pour/Pump), true = AIR (Blow/Suck)
     bool dragging_strength = false;
     bool dragging_radius = false;
     bool dragging_particles = false;
     uint32_t hover_id = sim_abi::HUD_HOVER_NONE;
-    uint32_t active_tool = sim_abi::TOOL_STIR;
+    uint32_t ui_tool = sim_abi::UI_TOOL_STIR; // 0..3: Stir, Vortex, Blast, Hose
     float strength = 1.0f;
     float radius = 0.55f;
     uint32_t dpi_scale_x100 = 100u;
     uint32_t particles = sim_abi::DEFAULT_PARTICLES;
     uint32_t max_particles = sim_abi::PARTICLES_MAX_HARD_CAP;
 };
+
+void sync_hud_from_tool_mode(uint32_t tool_mode, uint32_t tool_invert, HudUiState& hud) {
+    const uint32_t eff = sim_abi::effective_tool_mode(tool_mode, tool_invert);
+    hud.ui_tool = sim_abi::ui_tool_from_internal(eff);
+    if (eff == sim_abi::TOOL_AIRJET) {
+        hud.hose_air = true;
+        hud.invert_latched = false;
+    } else if (eff == sim_abi::TOOL_AIR_VAC) {
+        hud.hose_air = true;
+        hud.invert_latched = true;
+    } else if (eff == sim_abi::TOOL_HOSE) {
+        hud.hose_air = false;
+        hud.invert_latched = false;
+    } else if (eff == sim_abi::TOOL_PUMP) {
+        hud.hose_air = false;
+        hud.invert_latched = true;
+    } else {
+        hud.invert_latched = (tool_invert != 0u);
+    }
+}
 
 float hud_particle_norm_from_count(uint32_t n, uint32_t n_max) {
     const double lo = static_cast<double>(sim_abi::PARTICLES_MIN);
@@ -401,9 +552,9 @@ uint32_t hud_hit_test(float mx, float my, const HudUiState& hud) {
     if (!hud.show_hud) return sim_abi::HUD_HOVER_NONE;
     if (hud.dropdown_open &&
         mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
-        my >= sim_abi::HUD_MENU_Y0 && my < sim_abi::HUD_MENU_Y0 + static_cast<float>(sim_abi::TOOL_COUNT) * sim_abi::HUD_MENU_ROW_H) {
+        my >= sim_abi::HUD_MENU_Y0 && my < sim_abi::HUD_MENU_Y0 + static_cast<float>(sim_abi::UI_TOOL_COUNT) * sim_abi::HUD_MENU_ROW_H) {
         int row = static_cast<int>((my - sim_abi::HUD_MENU_Y0) / sim_abi::HUD_MENU_ROW_H);
-        row = std::clamp(row, 0, static_cast<int>(sim_abi::TOOL_COUNT) - 1);
+        row = std::clamp(row, 0, static_cast<int>(sim_abi::UI_TOOL_COUNT) - 1);
         return sim_abi::HUD_HOVER_ITEM_0 + static_cast<uint32_t>(row);
     }
     if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
@@ -422,6 +573,10 @@ uint32_t hud_hit_test(float mx, float my, const HudUiState& hud) {
         if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
             my >= sim_abi::HUD_INVERT_Y0 && my <= sim_abi::HUD_INVERT_Y1) {
             return sim_abi::HUD_HOVER_INVERT;
+        }
+        if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
+            my >= sim_abi::HUD_MEDIUM_Y0 && my <= sim_abi::HUD_MEDIUM_Y1) {
+            return sim_abi::HUD_HOVER_MEDIUM;
         }
         if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
             my >= sim_abi::HUD_PARTICLES_Y0 && my <= sim_abi::HUD_PARTICLES_Y1) {
@@ -464,7 +619,7 @@ struct OrbitCamera {
 
     // Raycast logical window mouse coords onto camera-facing plane through fluid tank center
     bool raycast_tank_plane(float mx, float my, float win_w, float win_h,
-                            Vec3& out_hit, Vec3& out_ray_dir) const {
+                            Vec3& out_hit, Vec3& out_ray_dir, bool allow_above_rim = false) const {
         constexpr float kDeg2Rad = 3.14159265358979323846f / 180.0f;
         const Vec3 eye = position();
         const Vec3 f = normalize3(target - eye);
@@ -494,6 +649,17 @@ struct OrbitCamera {
             eye.y + out_ray_dir.y * t,
             eye.z + out_ray_dir.z * t
         };
+
+        if (allow_above_rim) {
+            const bool near_tank =
+                raw_hit.x >= sim_abi::DOMAIN_MIN_X - 0.85f && raw_hit.x <= sim_abi::DOMAIN_MAX_X + 0.85f &&
+                raw_hit.y >= sim_abi::DOMAIN_MIN_Y - 0.40f && raw_hit.y <= sim_abi::DOMAIN_MAX_Y + 1.85f &&
+                raw_hit.z >= sim_abi::DOMAIN_MIN_Z - 0.65f && raw_hit.z <= sim_abi::DOMAIN_MAX_Z + 0.65f;
+            out_hit.x = std::clamp(raw_hit.x, sim_abi::DOMAIN_MIN_X - 0.60f, sim_abi::DOMAIN_MAX_X + 0.60f);
+            out_hit.y = std::clamp(raw_hit.y, sim_abi::DOMAIN_MIN_Y + 0.10f, sim_abi::DOMAIN_MAX_Y + 1.55f);
+            out_hit.z = std::clamp(raw_hit.z, sim_abi::DOMAIN_MIN_Z - 0.40f, sim_abi::DOMAIN_MAX_Z + 0.40f);
+            return near_tank;
+        }
 
         const bool near_tank =
             raw_hit.x >= sim_abi::DOMAIN_MIN_X - 0.6f && raw_hit.x <= sim_abi::DOMAIN_MAX_X + 0.6f &&
@@ -646,9 +812,10 @@ struct OrbitCamera {
         if (hud.dragging_strength)  hflags |= sim_abi::HUD_FLAG_DRAG_STRENGTH;
         if (hud.dragging_radius)    hflags |= sim_abi::HUD_FLAG_DRAG_RADIUS;
         if (hud.dragging_particles) hflags |= sim_abi::HUD_FLAG_DRAG_PARTICLES;
+        if (hud.hose_air)           hflags |= sim_abi::HUD_FLAG_HOSE_AIR;
         ubo.hud_state[0] = hflags;
         ubo.hud_state[1] = hud.hover_id;
-        ubo.hud_state[2] = hud.active_tool;
+        ubo.hud_state[2] = hud.ui_tool;
         ubo.hud_state[3] = hud.dpi_scale_x100;
 
         const uint32_t safe_n = std::max(num_particles, 1u);
@@ -669,6 +836,7 @@ struct OrbitCamera {
             ubo.hose_anchor[i]   = tool.hose_anchor[i];
             ubo.hose_ctrl[i]     = tool.hose_ctrl[i];
             ubo.hose_ctrl_vel[i] = tool.hose_ctrl_vel[i];
+            ubo.hose_ctrl2[i]    = tool.hose_ctrl2[i];
         }
     }
 };
@@ -1245,6 +1413,7 @@ sim_abi::SimUBO make_sim_ubo(const AppConfig& cfg, uint32_t frame_idx, float sim
         ubo.hose_anchor[i]   = tool.hose_anchor[i];
         ubo.hose_ctrl[i]     = tool.hose_ctrl[i];
         ubo.hose_ctrl_vel[i] = tool.hose_ctrl_vel[i];
+        ubo.hose_ctrl2[i]    = tool.hose_ctrl2[i];
     }
     return ubo;
 }
@@ -1433,8 +1602,7 @@ int run_headless(AppConfig cfg) {
         HudUiState hud{};
         hud.show_hud = cfg.show_hud;
         hud.dropdown_open = cfg.hud_dropdown_open;
-        hud.invert_latched = (cfg.tool_invert != 0u);
-        hud.active_tool = cfg.tool_mode;
+        sync_hud_from_tool_mode(cfg.tool_mode, cfg.tool_invert, hud);
         hud.strength = cfg.tool_strength_set ? cfg.tool_strength : 1.0f;
         hud.radius = cfg.tool_radius;
         hud.dpi_scale_x100 = 100u;
@@ -1632,8 +1800,8 @@ int run_interactive(AppConfig cfg) {
     HudUiState hud{};
     hud.show_hud = true; // Shown by default in interactive mode (toggle with H)
     hud.dropdown_open = false;
-    hud.invert_latched = (cfg.tool_invert != 0u);
-    hud.active_tool = cfg.tool_mode;
+    sync_hud_from_tool_mode(cfg.tool_mode, cfg.tool_invert, hud);
+    cfg.tool_mode = sim_abi::internal_tool_from_ui(hud.ui_tool, hud.hose_air);
     hud.strength = cfg.tool_strength_set
                        ? std::clamp(cfg.tool_strength, sim_abi::TOOL_STRENGTH_MIN, sim_abi::TOOL_STRENGTH_MAX)
                        : 1.0f;
@@ -1660,9 +1828,10 @@ int run_interactive(AppConfig cfg) {
               << format_particle_count(hud.max_particles) << ")\n"
               << "  H                        : Show / Hide top-left Tool HUD panel\n"
               << "  Left-Drag / Wheel        : Orbit / Zoom camera\n"
-              << "  Right-Drag / Shift+Drag  : Direct 3D Fluid & Air Tool (Stir / Air Blower / Vortex / Blast / Hose / Pump / Air Vacuum)\n"
-              << "  T                        : Cycle 3D Tool (Stir -> Air Blower -> Vortex -> Blast -> Hose -> Pump -> Air Vacuum)\n"
-              << "  Alt / X (hold)           : Momentarily invert Tool (Suction / reverse Vortex / Hose <-> Pump / Air Blower <-> Vacuum)\n"
+              << "  Right-Drag / Shift+Drag  : Direct 3D Fluid & Air Tool (Stir / Vortex / Blast / Hose)\n"
+              << "  T                        : Cycle 3D Tool (Stir -> Vortex -> Blast -> Hose)\n"
+              << "  M                        : Toggle Hose Medium (WATER <-> AIR)\n"
+              << "  Alt / X (hold)           : Momentarily invert Tool (Pour <-> Pump / Blow <-> Suck / Blast <-> Suction)\n"
               << "  Up / Down                : Adjust 3D Tool brush radius\n"
               << "  = / -                    : Adjust Air Pressure visibility (opacity)\n"
               << "  Space (hold)             : Fire pneumatic overhead air-cannon pulse\n"
@@ -1696,9 +1865,9 @@ int run_interactive(AppConfig cfg) {
                     const uint32_t hit = hud_hit_test(mouse_x, mouse_y, hud);
                     if (hit == sim_abi::HUD_HOVER_DROPDOWN) {
                         hud.dropdown_open = !hud.dropdown_open;
-                    } else if (hit >= sim_abi::HUD_HOVER_ITEM_0 && hit <= sim_abi::HUD_HOVER_ITEM_6) {
-                        cfg.tool_mode = hit - sim_abi::HUD_HOVER_ITEM_0;
-                        hud.active_tool = cfg.tool_mode;
+                    } else if (hit >= sim_abi::HUD_HOVER_ITEM_0 && hit <= sim_abi::HUD_HOVER_ITEM_3) {
+                        hud.ui_tool = hit - sim_abi::HUD_HOVER_ITEM_0;
+                        cfg.tool_mode = sim_abi::internal_tool_from_ui(hud.ui_tool, hud.hose_air);
                         hud.dropdown_open = false;
                     } else if (hit == sim_abi::HUD_HOVER_STRENGTH) {
                         hud.dragging_strength = true;
@@ -1713,6 +1882,11 @@ int run_interactive(AppConfig cfg) {
                         cfg.tool_radius = hud.radius;
                     } else if (hit == sim_abi::HUD_HOVER_INVERT) {
                         hud.invert_latched = !hud.invert_latched;
+                    } else if (hit == sim_abi::HUD_HOVER_MEDIUM) {
+                        hud.hose_air = !hud.hose_air;
+                        if (hud.ui_tool == sim_abi::UI_TOOL_HOSE) {
+                            cfg.tool_mode = sim_abi::internal_tool_from_ui(hud.ui_tool, hud.hose_air);
+                        }
                     } else if (hit == sim_abi::HUD_HOVER_PARTICLES) {
                         hud.dragging_particles = true;
                         const float t = hud_slider_norm_from_x(mouse_x);
@@ -1788,8 +1962,14 @@ int run_interactive(AppConfig cfg) {
                         x_invert = true;
                         break;
                     case SDLK_T:
-                        cfg.tool_mode = (cfg.tool_mode + 1u) % sim_abi::TOOL_COUNT;
-                        hud.active_tool = cfg.tool_mode;
+                        hud.ui_tool = (hud.ui_tool + 1u) % sim_abi::UI_TOOL_COUNT;
+                        cfg.tool_mode = sim_abi::internal_tool_from_ui(hud.ui_tool, hud.hose_air);
+                        break;
+                    case SDLK_M:
+                        hud.hose_air = !hud.hose_air;
+                        if (hud.ui_tool == sim_abi::UI_TOOL_HOSE) {
+                            cfg.tool_mode = sim_abi::internal_tool_from_ui(hud.ui_tool, hud.hose_air);
+                        }
                         break;
                     case SDLK_EQUALS:
                     case SDLK_PLUS:
@@ -1885,7 +2065,7 @@ int run_interactive(AppConfig cfg) {
         SDL_GetWindowSize(window, &win_w, &win_h);
         const float dpi_scale = static_cast<float>(renderer.width()) / static_cast<float>(std::max(win_w, 1));
         hud.dpi_scale_x100 = static_cast<uint32_t>(std::clamp(std::lround(dpi_scale * 100.0f), 50L, 400L));
-        hud.active_tool = cfg.tool_mode;
+        cfg.tool_mode = sim_abi::internal_tool_from_ui(hud.ui_tool, hud.hose_air);
         hud.radius = cfg.tool_radius;
         hud.hover_id = hud_hit_test(mouse_x, mouse_y, hud);
 
@@ -1901,8 +2081,10 @@ int run_interactive(AppConfig cfg) {
 
         Vec3 hit{3.0f, 1.45f, 2.0f};
         Vec3 ray_dir{0.0f, 0.0f, -1.0f};
+        const uint32_t eff_tool_pre = sim_abi::effective_tool_mode(cfg.tool_mode, invert_flag);
+        const bool allow_lift = sim_abi::is_aperture_hardware_tool(eff_tool_pre);
         const bool over_tank = cam.raycast_tank_plane(
-            mouse_x, mouse_y, static_cast<float>(win_w), static_cast<float>(win_h), hit, ray_dir);
+            mouse_x, mouse_y, static_cast<float>(win_w), static_cast<float>(win_h), hit, ray_dir, allow_lift);
 
         ToolState tool{};
         tool.mode = cfg.tool_mode;

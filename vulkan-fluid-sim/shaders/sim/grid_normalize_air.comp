@@ -85,7 +85,28 @@ void main() {
 
     // Bit-exact dead-work skip: fluid cells (phi > 0.08) never read grid_air_curr before
     // grid_project_couple unconditionally overwrites it -> skips 16-tap RK2 air advection on ~35-45% of grid!
-    if (float(fv.w) > 0.08) return;
+    // Exception (v11.5, uniform-guarded -> 0 cost when inactive): seed transitional bubbly cells
+    // around a submerged AIR BLOWER mouth so rising air bubbles feed cleanly into air_raymarch!
+    if (float(fv.w) > 0.08) {
+        if (has_aperture && ap_rig.eff_tool == TOOL_AIRJET && raw_phi < 0.65) {
+            float R_b  = ap_rig.R;
+            vec3  jdir = -ap_rig.ax_u;
+            vec3  mpos = ap_rig.tpos + jdir * (0.22 * R_b);
+            vec3  mrel = pos - mpos;
+            float mr2  = dot(mrel, mrel);
+            float r_b  = R_b * 1.35;
+            if (mr2 < r_b * r_b) {
+                float mr   = sqrt(mr2);
+                float str  = clamp(sim.tool_vel_strength.w, 0.0, 3.0);
+                float w    = smoothstep(r_b, 0.0, mr) * (1.0 - raw_phi / 0.65);
+                vec3  rad  = (mr > 1e-4) ? (mrel / mr) : jdir;
+                vec3  u_b  = clampSpeed((rad * 0.55 + jdir * 0.45 + vec3(0.0, 0.75, 0.0)) * (11.0 * sqrt(max(str, 0.1))), MAX_AIR_SPEED);
+                float dp_b = clamp(8.5 * str * w, 0.0, 26.0);
+                grid_air_curr[idx] = f16vec4(u_b, dp_b);
+            }
+        }
+        return;
+    }
 
     // -------------------------------------------------------------------------
     // 2. Semi-Lagrangian air advection (exact-zero skip + calm-air RK1 + energetic RK2)

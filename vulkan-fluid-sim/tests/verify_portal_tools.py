@@ -265,11 +265,11 @@ def main() -> int:
         errors.append(f"[pump_inv] Inverted pump did not emit (N_end={pi_n_end:,})")
     report["invert_flip"] = {"hose_inv_n_end": hi_n_end, "pump_inv_n_end": pi_n_end}
 
-    # 5. Open 7-Row Tool Dropdown HUD Capture
+    # 5. Open Unified 4-Row Tool Dropdown HUD Capture (STIR, VORTEX, BLAST, HOSE + MEDIUM toggle)
     run_case(
         args.bin,
-        "hud_7row_open",
-        args.out_dir / "hud_7row_open",
+        "hud_4row_open",
+        args.out_dir / "hud_4row_open",
         36,
         [
             "--tool", "airvac",
@@ -282,15 +282,15 @@ def main() -> int:
         screenshot_every=35,
     )
     img_closed = args.out_dir / "portal_hose" / "air_cannon_viz0_frame0035.png"
-    img_open = args.out_dir / "hud_7row_open" / "air_cannon_viz0_frame0035.png"
+    img_open = args.out_dir / "hud_4row_open" / "air_cannon_viz0_frame0035.png"
     diff = ImageChops.difference(
         Image.open(img_closed).convert("RGB"), Image.open(img_open).convert("RGB")
     ).tobytes()
     hud_mad = sum(diff) / len(diff)
-    print(f"  [hud_7row_open] Closed vs Open 7-row dropdown MAD = {hud_mad:.2f}")
+    print(f"  [hud_4row_open] Closed vs Open 4-row unified dropdown MAD = {hud_mad:.2f}")
     if hud_mad < 1.0:
-        errors.append(f"[hud_7row_open] 7-row dropdown menu did not visibly render (MAD={hud_mad:.2f})")
-    report["hud_7row_mad"] = round(hud_mad, 3)
+        errors.append(f"[hud_4row_open] 4-row dropdown menu did not visibly render (MAD={hud_mad:.2f})")
+    report["hud_4row_mad"] = round(hud_mad, 3)
 
     # 6. Barometric Pressure Chamber Proof (dam_chamber sealed right chamber: BLOWER vs BASE vs VACUUM)
     dam_base = run_case(
@@ -406,6 +406,88 @@ def main() -> int:
             f"(KE={wake_ke:.0f} vs base40={base_ke_40:.0f})"
         )
     report["submerged_body_wake_ke"] = wake_ke
+
+    # 8. Over-the-Wall Lift Test (Hose hovering at y=4.75m ABOVE the 4.0m tank rim!)
+    over_rim = run_case(
+        args.bin,
+        "over_rim_hose",
+        args.out_dir / "over_rim_hose",
+        46,
+        [
+            "--tool", "hose",
+            "--tool-pos", "3.0,4.75,2.0",
+            "--tool-vel", "0.0,-1.0,0.0",
+            "--tool-radius", "0.55",
+            "--tool-strength", "1.5",
+            "--show-hud",
+        ],
+        screenshot_every=45,
+    )
+    orf = over_rim["frames"]
+    errors.extend(check_clean(orf, "over_rim_hose"))
+    or_n_end = int(orf[-1]["active_particles"])
+    print(f"  [over_rim_hose] y=4.75m (above 4.0m rim): N_end={or_n_end:,}, nan/inf/oob=0")
+    if or_n_end <= 9_000_000:
+        errors.append(f"[over_rim_hose] Expected waterfall emission > 9M particles, got {or_n_end:,}")
+    report["over_rim_hose_n_end"] = or_n_end
+
+    # 9. Submerged Underwater AIR BLOWER Bubbling Cavity & Jacuzzi Plume Proof
+    uw_air = run_case(
+        args.bin,
+        "underwater_air_blower",
+        args.out_dir / "underwater_air_blower",
+        51,
+        [
+            "--tool", "airblower",
+            "--tool-pos", "3.0,0.75,2.0",
+            "--tool-vel", "0.0,-1.0,0.0",
+            "--tool-radius", "0.55",
+            "--tool-strength", "1.8",
+            "--show-hud",
+        ],
+        screenshot_every=45,
+    )
+    uwf = uw_air["frames"]
+    errors.extend(check_clean(uwf, "underwater_air_blower"))
+    if any(int(f["active_particles"]) != 8_000_000 for f in uwf):
+        errors.append("[underwater_air_blower] AIR BLOWER unexpectedly modified particle count!")
+    uw_ke = max(float(f["total_kinetic_energy"]) for f in uwf)
+    uw_maxv = max(float(f["max_speed"]) for f in uwf)
+    uw_maxp = max(float(f["max_air_pressure"]) for f in uwf)
+    print(
+        f"  [underwater_air_blower] N=8,000,000 exact | peak_KE={uw_ke:,.0f}, "
+        f"maxV={uw_maxv:.2f} m/s, max_airP={uw_maxp:+.2f} kPa"
+    )
+    if uw_ke < 500_000:
+        errors.append(f"[underwater_air_blower] Weak underwater bubble plume KE={uw_ke:.0f} (< 500,000)")
+    if uw_maxv < 5.0:
+        errors.append(f"[underwater_air_blower] Weak underwater plume velocity maxV={uw_maxv:.2f} (< 5.0)")
+    if uw_maxp < 4.0:
+        errors.append(f"[underwater_air_blower] Weak underwater injected air pressure {uw_maxp:.2f} (< 4.0 kPa)")
+    report["underwater_air_blower"] = {
+        "peak_ke": uw_ke,
+        "max_speed": uw_maxv,
+        "max_air_pressure": uw_maxp,
+    }
+
+    # 10. 2-Node Hose Baffle Draping Capture (dam_chamber right chamber)
+    baffle_drape = run_case(
+        args.bin,
+        "baffle_drape_hose",
+        args.out_dir / "baffle_drape_hose",
+        41,
+        [
+            "--tool", "hose",
+            "--tool-pos", "4.85,2.25,2.0",
+            "--tool-vel", "0.3,-1.0,0.0",
+            "--tool-radius", "0.55",
+            "--tool-strength", "1.5",
+            "--show-hud",
+        ],
+        screenshot_every=40,
+        scenario="dam_chamber",
+    )
+    errors.extend(check_clean(baffle_drape["frames"], "baffle_drape_hose"))
 
     report["errors"] = errors
     rp = args.out_dir / "portal_tools_report.json"

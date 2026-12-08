@@ -137,13 +137,40 @@ constexpr float TOOL_STRENGTH_MAX = 3.00f;
 constexpr float TOOL_RADIUS_MIN   = 0.25f;
 constexpr float TOOL_RADIUS_MAX   = 1.25f;
 
-// v3.3 Pure-Shader HUD Flags & Hover IDs (shared 1:1 between C++ hit-test and GLSL render)
+// v11.6 Unified 4-Row UI Tool Dropdown (maps cleanly onto internal TOOL_* modes via Medium + Invert toggles)
+constexpr uint32_t UI_TOOL_STIR   = 0u;
+constexpr uint32_t UI_TOOL_VORTEX = 1u;
+constexpr uint32_t UI_TOOL_BLAST  = 2u;
+constexpr uint32_t UI_TOOL_HOSE   = 3u;
+constexpr uint32_t UI_TOOL_COUNT  = 4u;
+
+inline uint32_t ui_tool_from_internal(uint32_t tool_mode) {
+    switch (tool_mode) {
+        case TOOL_STIR:   return UI_TOOL_STIR;
+        case TOOL_VORTEX: return UI_TOOL_VORTEX;
+        case TOOL_BLAST:  return UI_TOOL_BLAST;
+        default:          return UI_TOOL_HOSE; // HOSE / PUMP / AIRJET / AIR_VAC
+    }
+}
+
+inline uint32_t internal_tool_from_ui(uint32_t ui_tool, bool hose_air) {
+    switch (ui_tool) {
+        case UI_TOOL_STIR:   return TOOL_STIR;
+        case UI_TOOL_VORTEX: return TOOL_VORTEX;
+        case UI_TOOL_BLAST:  return TOOL_BLAST;
+        case UI_TOOL_HOSE:   return hose_air ? TOOL_AIRJET : TOOL_HOSE;
+        default:             return TOOL_HOSE;
+    }
+}
+
+// v3.3/v10/v11.6 Pure-Shader HUD Flags & Hover IDs (shared 1:1 between C++ hit-test and GLSL render)
 constexpr uint32_t HUD_FLAG_SHOW           = 1u << 0;
 constexpr uint32_t HUD_FLAG_DROPDOWN       = 1u << 1;
 constexpr uint32_t HUD_FLAG_INVERT         = 1u << 2;
 constexpr uint32_t HUD_FLAG_DRAG_STRENGTH  = 1u << 3;
 constexpr uint32_t HUD_FLAG_DRAG_RADIUS    = 1u << 4;
 constexpr uint32_t HUD_FLAG_DRAG_PARTICLES = 1u << 5;
+constexpr uint32_t HUD_FLAG_HOSE_AIR       = 1u << 6; // 0 = WATER (Pour/Pump), 1 = AIR (Blow/Suck)
 
 constexpr uint32_t HUD_HOVER_NONE      = 0u;
 constexpr uint32_t HUD_HOVER_DROPDOWN  = 1u;
@@ -151,19 +178,17 @@ constexpr uint32_t HUD_HOVER_ITEM_0    = 2u;
 constexpr uint32_t HUD_HOVER_ITEM_1    = 3u;
 constexpr uint32_t HUD_HOVER_ITEM_2    = 4u;
 constexpr uint32_t HUD_HOVER_ITEM_3    = 5u;
-constexpr uint32_t HUD_HOVER_ITEM_4    = 6u;
-constexpr uint32_t HUD_HOVER_ITEM_5    = 7u;
-constexpr uint32_t HUD_HOVER_ITEM_6    = 8u;
-constexpr uint32_t HUD_HOVER_STRENGTH  = 9u;
-constexpr uint32_t HUD_HOVER_RADIUS    = 10u;
-constexpr uint32_t HUD_HOVER_INVERT    = 11u;
-constexpr uint32_t HUD_HOVER_PARTICLES = 12u;
+constexpr uint32_t HUD_HOVER_STRENGTH  = 6u;
+constexpr uint32_t HUD_HOVER_RADIUS    = 7u;
+constexpr uint32_t HUD_HOVER_INVERT    = 8u;
+constexpr uint32_t HUD_HOVER_MEDIUM    = 9u;
+constexpr uint32_t HUD_HOVER_PARTICLES = 10u;
 
-// v3.3/v10/v11.4 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
+// v3.3/v10/v11.6 Shared HUD Layout in Logical Pixels (origin = top-left; divide gl_FragCoord by dpi_scale)
 constexpr float HUD_PANEL_X       = 18.0f;
 constexpr float HUD_PANEL_Y       = 18.0f;
 constexpr float HUD_PANEL_W       = 244.0f;
-constexpr float HUD_PANEL_H       = 242.0f; // y = 18..260
+constexpr float HUD_PANEL_H       = 278.0f; // y = 18..296
 constexpr float HUD_INNER_X0      = 30.0f;
 constexpr float HUD_INNER_X1      = 250.0f; // width = 220
 constexpr float HUD_TRACK_X0      = 36.0f;
@@ -171,15 +196,17 @@ constexpr float HUD_TRACK_X1      = 244.0f; // slider track width = 208
 constexpr float HUD_DROPDOWN_Y0   = 40.0f;
 constexpr float HUD_DROPDOWN_Y1   = 68.0f;
 constexpr float HUD_MENU_Y0       = 70.0f;
-constexpr float HUD_MENU_ROW_H    = 26.0f;  // 7 rows: y = 70..252 (fits cleanly inside panel y<=260)
+constexpr float HUD_MENU_ROW_H    = 30.0f;  // 4 rows: y = 70..190
 constexpr float HUD_STRENGTH_Y0   = 92.0f;
 constexpr float HUD_STRENGTH_Y1   = 114.0f; // track center y = 103
 constexpr float HUD_RADIUS_Y0     = 138.0f;
 constexpr float HUD_RADIUS_Y1     = 160.0f; // track center y = 149
 constexpr float HUD_INVERT_Y0     = 172.0f;
-constexpr float HUD_INVERT_Y1     = 200.0f;
-constexpr float HUD_PARTICLES_Y0  = 224.0f;
-constexpr float HUD_PARTICLES_Y1  = 246.0f; // track center y = 235
+constexpr float HUD_INVERT_Y1     = 198.0f;
+constexpr float HUD_MEDIUM_Y0     = 206.0f;
+constexpr float HUD_MEDIUM_Y1     = 232.0f;
+constexpr float HUD_PARTICLES_Y0  = 256.0f;
+constexpr float HUD_PARTICLES_Y1  = 278.0f; // track center y = 267
 
 // SimUBO.flags bitmask
 constexpr uint32_t SIM_FLAG_STATS        = 1u << 0; // Reset stats & accumulate pass-0 particle stats in g2p_advect
@@ -227,7 +254,7 @@ constexpr uint32_t BIND_SIM_STATS        = 11; // SimStats (128B)
 constexpr uint32_t BIND_MG_P_COARSE      = 12; // float[MG_COARSE_CELLS] (FP32)
 constexpr uint32_t BIND_MG_RHS_COARSE    = 13; // f16vec2[MG_COARSE_CELLS]
 
-// Set 0, Binding 0: Simulation uniform buffer (std140, 176 bytes)
+// Set 0, Binding 0: Simulation uniform buffer (std140, 192 bytes)
 struct alignas(16) SimUBO {
     uint32_t num_particles;
     uint32_t frame_idx;
@@ -245,7 +272,7 @@ struct alignas(16) SimUBO {
     // v3.2 Interactive 3D fluid & air tool
     float    tool_pos_radius[4];   // xyz = 3D world pos inside tank, w = brush radius (default 0.55m)
     float    tool_vel_strength[4]; // xyz = 3D drag vel (Stir) or ray/pour dir, w = strength (>0 active)
-    uint32_t tool_params[4];       // x = tool_mode (0..5), y = active (0/1), z = invert (0/1), w = preview (0/1)
+    uint32_t tool_params[4];       // x = tool_mode (0..6), y = active (0/1), z = invert (0/1), w = preview (0/1)
 
     // v10 Dynamic Resolution Scaling (resolution-invariant mass & thickness optics)
     float    mass_scale;           // reference volume weight (1.0 at 8M)
@@ -253,12 +280,13 @@ struct alignas(16) SimUBO {
     uint32_t thick_mask;           // thick_stride - 1 (power of 2 minus 1; 3 at 8M)
     float    particle_spacing;     // inter-particle spacing (m)
 
-    // v11.3 Fixed Central Ceiling Anchor + Elastic Springy Corrugated Hose (mirrored 1:1 with RenderUBO)
+    // v11.3/v11.6 Fixed Central Ceiling Anchor + 2-Node Elastic Springy Corrugated Hose (mirrored 1:1 with RenderUBO)
     float    hose_anchor[4];       // xyz = fixed ceiling anchor (3.0, 6.2, 2.0), w = stretch_ratio
-    float    hose_ctrl[4];         // xyz = live spring-simulated elastic belly pos, w = hose_sway_amp
-    float    hose_ctrl_vel[4];     // xyz = spring belly velocity (m/s), w = nozzle_body_radius
+    float    hose_ctrl[4];         // xyz = lower elastic spring node (b1), w = hose_sway_amp
+    float    hose_ctrl_vel[4];     // xyz = lower spring node velocity (m/s), w = nozzle_body_radius
+    float    hose_ctrl2[4];        // xyz = upper elastic spring node (b2), w = 0
 };
-static_assert(sizeof(SimUBO) == 176, "SimUBO size mismatch");
+static_assert(sizeof(SimUBO) == 192, "SimUBO size mismatch");
 
 // Compute push constants for simulation passes (16 bytes)
 struct SimPushConstants {
@@ -313,7 +341,7 @@ struct alignas(16) SimStats {
 };
 static_assert(sizeof(SimStats) == 128, "SimStats size mismatch");
 
-// Set 1, Binding 0: Render uniform buffer (std140, 528 bytes)
+// Set 1, Binding 0: Render uniform buffer (std140, 544 bytes)
 struct alignas(16) RenderUBO {
     float view[16];
     float proj[16];
@@ -331,20 +359,21 @@ struct alignas(16) RenderUBO {
     // v3.2 Interactive 3D tool cursor state (mirrors SimUBO)
     float    tool_pos_radius[4];   // xyz = 3D world pos inside tank, w = brush radius
     float    tool_vel_strength[4]; // xyz = 3D drag vel or aim ray dir, w = strength
-    uint32_t tool_params[4];       // x = tool_mode (0..5), y = active (0/1), z = invert (0/1), w = preview (0/1)
+    uint32_t tool_params[4];       // x = tool_mode (0..6), y = active (0/1), z = invert (0/1), w = preview (0/1)
 
-    // v3.3/v10 Pure-Shader Interactive HUD state (top-left panel)
+    // v3.3/v10/v11.6 Pure-Shader Interactive HUD state (top-left panel)
     float    hud_values[4];      // x = strength_norm [0..1], y = strength_raw, z = radius_norm [0..1], w = radius_raw
-    uint32_t hud_state[4];       // x = hud_flags, y = hover_id (0..11), z = active_tool (0..5), w = dpi_scale_x100
+    uint32_t hud_state[4];       // x = hud_flags, y = hover_id (0..10), z = ui_tool (0..3), w = dpi_scale_x100
     float    hud_particles[4];   // x = particle_norm [0..1], y = float(N), z = float(N_max), w = thick_weight_scale
     uint32_t hud_particles_u[4]; // x = N_active, y = N_max, z = thick_mask, w = 0
 
-    // v11.2/v11.3 Fixed Central Ceiling Anchor + Elastic Springy Corrugated Hose
+    // v11.2/v11.6 Fixed Central Ceiling Anchor + 2-Node Elastic Springy Corrugated Hose
     float    hose_anchor[4];     // xyz = fixed ceiling anchor (3.0, 6.2, 2.0), w = stretch_ratio (~0.55..1.9)
-    float    hose_ctrl[4];       // xyz = live spring-simulated elastic belly pos, w = hose_sway_amp
-    float    hose_ctrl_vel[4];   // xyz = spring belly velocity (m/s), w = nozzle_body_radius
+    float    hose_ctrl[4];       // xyz = lower elastic spring node (b1), w = hose_sway_amp
+    float    hose_ctrl_vel[4];   // xyz = lower spring node velocity (m/s), w = nozzle_body_radius
+    float    hose_ctrl2[4];      // xyz = upper elastic spring node (b2), w = 0
 };
-static_assert(sizeof(RenderUBO) == 528, "RenderUBO size mismatch");
+static_assert(sizeof(RenderUBO) == 544, "RenderUBO size mismatch");
 
 // Helper: power-of-2 thickness stride targeting ~2M thickness atomics/frame (exact 4 at 8M)
 inline uint32_t compute_thick_stride(uint32_t num_particles) {

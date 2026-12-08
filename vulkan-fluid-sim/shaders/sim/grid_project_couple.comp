@@ -216,6 +216,37 @@ void main() {
     dv_center    = clampSpeed(dv_center, MAX_PARTICLE_SPEED);
 
     float p_self = vented ? 0.0 : clamp(sh_p[si], -MAX_PRESSURE, MAX_PRESSURE);
+    float air_dp_out = self_air ? p_self : 0.0;
+
+    // v11.5 Submerged AIR BLOWER: preserve positive bubble pressure in transitional frothy cells
+    // (0.08 < phi < 0.65) around the diffuser & rising plume for crisp underwater air rendering!
+    // Uniform-guarded -> 0.000 ms overhead when AIR BLOWER is inactive.
+    if (!self_air && phi < 0.65 && sim.tool_params.y != 0u && sim.tool_vel_strength.w > 1e-4 &&
+        effectiveToolMode(sim.tool_params.x, sim.tool_params.z) == TOOL_AIRJET) {
+        vec3  pos_c = cellCenter(c);
+        float R_b   = max(sim.tool_pos_radius.w, 0.20);
+        vec3  jdir  = -apertureUpAxis(TOOL_AIRJET, sim.tool_vel_strength.xyz);
+        vec3  mrel  = pos_c - (sim.tool_pos_radius.xyz + jdir * (0.22 * R_b));
+        float r_b   = R_b * 1.45;
+        float mr2   = dot(mrel, mrel);
+        float str   = clamp(sim.tool_vel_strength.w, 0.0, 3.0);
+        float w_bub = 0.0;
+        if (mr2 < r_b * r_b) {
+            w_bub = smoothstep(r_b, 0.0, sqrt(mr2));
+        }
+        if (mrel.y > -0.15 * R_b && mrel.y < 2.6 * R_b) {
+            float r_xz = length(mrel.xz);
+            float rp   = R_b * (0.72 + 0.25 * max(mrel.y / R_b, 0.0));
+            if (r_xz < rp) {
+                float wp = smoothstep(rp, 0.0, r_xz) * smoothstep(2.6 * R_b, 0.4 * R_b, mrel.y);
+                w_bub = max(w_bub, wp * 0.85);
+            }
+        }
+        if (w_bub > 0.01) {
+            float bub_frac = clamp(1.0 - phi / 0.65, 0.0, 1.0);
+            air_dp_out = clamp(max(p_self, 7.5 * str * w_bub) * bub_frac, 0.0, 26.0);
+        }
+    }
 
     if (!self_air) {
         grid_mac_new[idx] = f16vec4(u_center_new, p_self);
@@ -223,6 +254,6 @@ void main() {
     grid_fluid_vel[idx] = f16vec4(dv_center, phi);
     grid_air_curr[idx]  = f16vec4(
         clampSpeed(u_center_new, MAX_AIR_SPEED),
-        self_air ? p_self : 0.0
+        air_dp_out
     );
 }
