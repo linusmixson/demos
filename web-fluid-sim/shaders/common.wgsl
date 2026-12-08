@@ -338,6 +338,39 @@ const HUD_MEDIUM_Y0: f32    = 206.0;
 const HUD_MEDIUM_Y1: f32    = 232.0;
 const HUD_PARTICLES_Y0: f32 = 256.0;
 const HUD_PARTICLES_Y1: f32 = 278.0; // track center y = 267
+const HUD_PARTICLES_LABEL_Y: f32 = 242.0;
+const HUD_TOGGLE_ROW_STEP: f32   = 34.0;
+
+// Context-sensitive HUD layout helpers (shared 1:1 with js/hose_physics.js & vulkan-fluid-sim)
+// STIR omits INVERT + MEDIUM (panel_h=210); VORTEX/BLAST omit MEDIUM (panel_h=244); HOSE shows all (panel_h=278)
+fn hudHasInvert(ui_tool: u32) -> bool {
+    return ui_tool != UI_TOOL_STIR;
+}
+
+fn hudHasMedium(ui_tool: u32) -> bool {
+    return ui_tool == UI_TOOL_HOSE;
+}
+
+fn hudRowShift(ui_tool: u32) -> f32 {
+    return select(HUD_TOGGLE_ROW_STEP, 0.0, hudHasInvert(ui_tool))
+         + select(HUD_TOGGLE_ROW_STEP, 0.0, hudHasMedium(ui_tool));
+}
+
+fn hudPanelH(ui_tool: u32) -> f32 {
+    return HUD_PANEL_H - hudRowShift(ui_tool);
+}
+
+fn hudParticlesY0(ui_tool: u32) -> f32 {
+    return HUD_PARTICLES_Y0 - hudRowShift(ui_tool);
+}
+
+fn hudParticlesY1(ui_tool: u32) -> f32 {
+    return HUD_PARTICLES_Y1 - hudRowShift(ui_tool);
+}
+
+fn hudParticlesLabelY(ui_tool: u32) -> f32 {
+    return HUD_PARTICLES_LABEL_Y - hudRowShift(ui_tool);
+}
 
 // SimUBO.flags bitmask
 const SIM_FLAG_STATS: u32        = 1u << 0u;

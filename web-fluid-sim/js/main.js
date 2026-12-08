@@ -14,6 +14,11 @@ import {
     isApertureHardwareTool,
     internalToolFromUi,
     particleCountFromNorm,
+    hudHasInvert,
+    hudHasMedium,
+    hudPanelH,
+    hudParticlesY0,
+    hudParticlesY1,
 } from './hose_physics.js';
 import { SimPipeline } from './sim_pipeline.js';
 import { Renderer } from './renderer.js';
@@ -94,16 +99,18 @@ function hudHitTest(mx, my, hud) {
             my >= SIM.HUD_RADIUS_Y0 && my <= SIM.HUD_RADIUS_Y1) {
             return SIM.HUD_HOVER_RADIUS;
         }
-        if (mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
+        if (hudHasInvert(hud.uiTool) &&
+            mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
             my >= SIM.HUD_INVERT_Y0 && my <= SIM.HUD_INVERT_Y1) {
             return SIM.HUD_HOVER_INVERT;
         }
-        if (mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
+        if (hudHasMedium(hud.uiTool) &&
+            mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
             my >= SIM.HUD_MEDIUM_Y0 && my <= SIM.HUD_MEDIUM_Y1) {
             return SIM.HUD_HOVER_MEDIUM;
         }
         if (mx >= SIM.HUD_INNER_X0 && mx <= SIM.HUD_INNER_X1 &&
-            my >= SIM.HUD_PARTICLES_Y0 && my <= SIM.HUD_PARTICLES_Y1) {
+            my >= hudParticlesY0(hud.uiTool) && my <= hudParticlesY1(hud.uiTool)) {
             return SIM.HUD_HOVER_PARTICLES;
         }
     }
@@ -113,7 +120,7 @@ function hudHitTest(mx, my, hud) {
 function hudInPanel(mx, my, hud) {
     if (!hud.showHud) return false;
     return mx >= SIM.HUD_PANEL_X && mx <= SIM.HUD_PANEL_X + SIM.HUD_PANEL_W &&
-           my >= SIM.HUD_PANEL_Y && my <= SIM.HUD_PANEL_Y + SIM.HUD_PANEL_H;
+           my >= SIM.HUD_PANEL_Y && my <= SIM.HUD_PANEL_Y + hudPanelH(hud.uiTool);
 }
 
 function hudSliderNormFromX(mx) {
@@ -756,7 +763,7 @@ class FluidApp {
             this.canvas.style.cursor = 'ew-resize';
         } else if (h !== SIM.HUD_HOVER_NONE) {
             this.canvas.style.cursor = 'pointer';
-        } else if (hudInPanel(this.mouseX, this.mouseY, this.hud)) {
+        } else if (hudInPanel(this.mouseX / Math.max(this._hudCssScale, 0.25), this.mouseY / Math.max(this._hudCssScale, 0.25), this.hud)) {
             this.canvas.style.cursor = 'default';
         } else {
             this.canvas.style.cursor = 'grab';

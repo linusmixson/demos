@@ -570,16 +570,18 @@ uint32_t hud_hit_test(float mx, float my, const HudUiState& hud) {
             my >= sim_abi::HUD_RADIUS_Y0 && my <= sim_abi::HUD_RADIUS_Y1) {
             return sim_abi::HUD_HOVER_RADIUS;
         }
-        if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
+        if (sim_abi::hud_has_invert(hud.ui_tool) &&
+            mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
             my >= sim_abi::HUD_INVERT_Y0 && my <= sim_abi::HUD_INVERT_Y1) {
             return sim_abi::HUD_HOVER_INVERT;
         }
-        if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
+        if (sim_abi::hud_has_medium(hud.ui_tool) &&
+            mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
             my >= sim_abi::HUD_MEDIUM_Y0 && my <= sim_abi::HUD_MEDIUM_Y1) {
             return sim_abi::HUD_HOVER_MEDIUM;
         }
         if (mx >= sim_abi::HUD_INNER_X0 && mx <= sim_abi::HUD_INNER_X1 &&
-            my >= sim_abi::HUD_PARTICLES_Y0 && my <= sim_abi::HUD_PARTICLES_Y1) {
+            my >= sim_abi::hud_particles_y0(hud.ui_tool) && my <= sim_abi::hud_particles_y1(hud.ui_tool)) {
             return sim_abi::HUD_HOVER_PARTICLES;
         }
     }
@@ -589,7 +591,7 @@ uint32_t hud_hit_test(float mx, float my, const HudUiState& hud) {
 bool hud_in_panel(float mx, float my, const HudUiState& hud) {
     if (!hud.show_hud) return false;
     return mx >= sim_abi::HUD_PANEL_X && mx <= sim_abi::HUD_PANEL_X + sim_abi::HUD_PANEL_W &&
-           my >= sim_abi::HUD_PANEL_Y && my <= sim_abi::HUD_PANEL_Y + sim_abi::HUD_PANEL_H;
+           my >= sim_abi::HUD_PANEL_Y && my <= sim_abi::HUD_PANEL_Y + sim_abi::hud_panel_h(hud.ui_tool);
 }
 
 float hud_slider_norm_from_x(float mx) {

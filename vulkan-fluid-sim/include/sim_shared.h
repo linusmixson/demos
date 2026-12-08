@@ -205,8 +205,41 @@ constexpr float HUD_INVERT_Y0     = 172.0f;
 constexpr float HUD_INVERT_Y1     = 198.0f;
 constexpr float HUD_MEDIUM_Y0     = 206.0f;
 constexpr float HUD_MEDIUM_Y1     = 232.0f;
-constexpr float HUD_PARTICLES_Y0  = 256.0f;
-constexpr float HUD_PARTICLES_Y1  = 278.0f; // track center y = 267
+constexpr float HUD_PARTICLES_Y0      = 256.0f;
+constexpr float HUD_PARTICLES_Y1      = 278.0f; // track center y = 267
+constexpr float HUD_PARTICLES_LABEL_Y = 242.0f;
+constexpr float HUD_TOGGLE_ROW_STEP   = 34.0f;
+
+// Context-sensitive HUD layout helpers (1:1 with shaders/common/sim_shared.glsl & web-fluid-sim)
+// STIR omits INVERT + MEDIUM (panel_h=210); VORTEX/BLAST omit MEDIUM (panel_h=244); HOSE shows all (panel_h=278)
+inline constexpr bool hud_has_invert(uint32_t ui_tool) {
+    return ui_tool != UI_TOOL_STIR;
+}
+
+inline constexpr bool hud_has_medium(uint32_t ui_tool) {
+    return ui_tool == UI_TOOL_HOSE;
+}
+
+inline constexpr float hud_row_shift(uint32_t ui_tool) {
+    return (hud_has_invert(ui_tool) ? 0.0f : HUD_TOGGLE_ROW_STEP)
+         + (hud_has_medium(ui_tool) ? 0.0f : HUD_TOGGLE_ROW_STEP);
+}
+
+inline constexpr float hud_panel_h(uint32_t ui_tool) {
+    return HUD_PANEL_H - hud_row_shift(ui_tool);
+}
+
+inline constexpr float hud_particles_y0(uint32_t ui_tool) {
+    return HUD_PARTICLES_Y0 - hud_row_shift(ui_tool);
+}
+
+inline constexpr float hud_particles_y1(uint32_t ui_tool) {
+    return HUD_PARTICLES_Y1 - hud_row_shift(ui_tool);
+}
+
+inline constexpr float hud_particles_label_y(uint32_t ui_tool) {
+    return HUD_PARTICLES_LABEL_Y - hud_row_shift(ui_tool);
+}
 
 // SimUBO.flags bitmask
 constexpr uint32_t SIM_FLAG_STATS        = 1u << 0; // Reset stats & accumulate pass-0 particle stats in g2p_advect

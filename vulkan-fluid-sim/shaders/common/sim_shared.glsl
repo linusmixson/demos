@@ -181,6 +181,39 @@ const float HUD_MEDIUM_Y0    = 206.0;
 const float HUD_MEDIUM_Y1    = 232.0;
 const float HUD_PARTICLES_Y0 = 256.0;
 const float HUD_PARTICLES_Y1 = 278.0; // track center y = 267
+const float HUD_PARTICLES_LABEL_Y = 242.0;
+const float HUD_TOGGLE_ROW_STEP   = 34.0;
+
+// Context-sensitive HUD layout helpers (shared 1:1 with include/sim_shared.h & web-fluid-sim)
+// STIR omits INVERT + MEDIUM (panel_h=210); VORTEX/BLAST omit MEDIUM (panel_h=244); HOSE shows all (panel_h=278)
+bool hudHasInvert(uint ui_tool) {
+    return ui_tool != UI_TOOL_STIR;
+}
+
+bool hudHasMedium(uint ui_tool) {
+    return ui_tool == UI_TOOL_HOSE;
+}
+
+float hudRowShift(uint ui_tool) {
+    return (hudHasInvert(ui_tool) ? 0.0 : HUD_TOGGLE_ROW_STEP)
+         + (hudHasMedium(ui_tool) ? 0.0 : HUD_TOGGLE_ROW_STEP);
+}
+
+float hudPanelH(uint ui_tool) {
+    return HUD_PANEL_H - hudRowShift(ui_tool);
+}
+
+float hudParticlesY0(uint ui_tool) {
+    return HUD_PARTICLES_Y0 - hudRowShift(ui_tool);
+}
+
+float hudParticlesY1(uint ui_tool) {
+    return HUD_PARTICLES_Y1 - hudRowShift(ui_tool);
+}
+
+float hudParticlesLabelY(uint ui_tool) {
+    return HUD_PARTICLES_LABEL_Y - hudRowShift(ui_tool);
+}
 
 // SimUBO.flags bitmask
 const uint SIM_FLAG_STATS        = 1u << 0u; // Reset stats & run fused pass-0 particle stats in g2p_advect

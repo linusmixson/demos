@@ -1286,9 +1286,19 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
     float dpi = max(float(ren.hud_state.w) * 0.01, 0.5);
     vec2 p = frag_xy / dpi;
 
+    uint ui_tool       = min(ren.hud_state.z, UI_TOOL_COUNT - 1u);
+    bool has_invert    = (ui_tool != UI_TOOL_STIR);
+    bool has_medium    = (ui_tool == UI_TOOL_HOSE);
+    float y_shift      = has_invert ? (has_medium ? 0.0 : 34.0) : 68.0;
+    float panel_h      = HUD_PANEL_H - y_shift;
+    float part_sep_y   = 237.5 - y_shift;
+    float part_lbl_y   = 242.0 - y_shift;
+    float part_y0      = HUD_PARTICLES_Y0 - y_shift;
+    float part_y1      = HUD_PARTICLES_Y1 - y_shift;
+
     // Fast bounding-box early-out (>95% of pixels exit in 1 branch!)
     vec2 pmin = vec2(HUD_PANEL_X, HUD_PANEL_Y);
-    vec2 pmax = vec2(HUD_PANEL_X + HUD_PANEL_W, HUD_PANEL_Y + HUD_PANEL_H);
+    vec2 pmax = vec2(HUD_PANEL_X + HUD_PANEL_W, HUD_PANEL_Y + panel_h);
     if (p.x < pmin.x - 10.0 || p.x > pmax.x + 10.0 ||
         p.y < pmin.y - 10.0 || p.y > pmax.y + 12.0) {
         return srgb_col;
@@ -1301,7 +1311,6 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
     bool drag_part     = (flags & HUD_FLAG_DRAG_PARTICLES) != 0u;
     bool hose_air      = (flags & HUD_FLAG_HOSE_AIR) != 0u;
     uint hover_id      = ren.hud_state.y;
-    uint ui_tool       = min(ren.hud_state.z, UI_TOOL_COUNT - 1u);
     uint internal_tool = uiToolToInternal(ui_tool, hose_air);
     vec3 accent        = toolAccentColor(internal_tool, invert_on);
 
@@ -1317,7 +1326,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
 
     float panel_cov = smoothstep(1.0, -0.5, d_panel);
     float panel_bdr = smoothstep(1.25, 0.0, abs(d_panel));
-    float top_grad  = clamp((p.y - pmin.y) / HUD_PANEL_H, 0.0, 1.0);
+    float top_grad  = clamp((p.y - pmin.y) / panel_h, 0.0, 1.0);
     vec3 panel_bg   = mix(vec3(0.068, 0.095, 0.148), vec3(0.042, 0.058, 0.094), top_grad);
     res = mix(res, panel_bg, panel_cov * 0.84);
     res = mix(res, vec3(0.32, 0.50, 0.72), panel_bdr * 0.62);
@@ -1482,7 +1491,8 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
         }
     }
 
-    // --- Toggle 1: Direction / Invert Pill (x = 30..250, y = 172..198, center y = 185) ---
+    // --- Toggle 1: Direction / Invert Pill (VORTEX, BLAST, HOSE only; x = 30..250, y = 172..198) ---
+    if (has_invert) {
     float d_inv = sdRoundBox(p, vec2(HUD_INNER_X0, HUD_INVERT_Y0), vec2(HUD_INNER_X1, HUD_INVERT_Y1), 6.0);
     if (d_inv <= 1.0) {
         bool inv_hot = (hover_id == HUD_HOVER_INVERT);
@@ -1544,8 +1554,10 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
             res = mix(res, vec3(0.96, 0.99, 1.00), smoothstep(0.8, -0.4, d_kn));
         }
     }
+    }
 
-    // --- Toggle 2: Hose Medium Pill ("MEDIUM: WATER" <-> "MEDIUM: AIR", y = 206..232, center y = 219) ---
+    // --- Toggle 2: Hose Medium Pill (HOSE only; "MEDIUM: WATER" <-> "MEDIUM: AIR", y = 206..232) ---
+    if (has_medium) {
     float d_med = sdRoundBox(p, vec2(HUD_INNER_X0, HUD_MEDIUM_Y0), vec2(HUD_INNER_X1, HUD_MEDIUM_Y1), 6.0);
     if (d_med <= 1.0) {
         bool med_hot = (hover_id == HUD_HOVER_MEDIUM);
@@ -1603,20 +1615,21 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
             res = mix(res, vec3(0.96, 0.99, 1.00), smoothstep(0.8, -0.4, d_kn));
         }
     }
+    }
 
-    // --- Subtle separator above v10 Particle Count Resolution Slider (y = 237.5) ---
-    if (abs(p.y - 237.5) < 0.6 && p.x >= HUD_INNER_X0 && p.x <= HUD_INNER_X1) {
+    // --- Subtle separator above v10 Particle Count Resolution Slider (dynamic Y per tool) ---
+    if (abs(p.y - part_sep_y) < 0.6 && p.x >= HUD_INNER_X0 && p.x <= HUD_INNER_X1) {
         res = mix(res, vec3(0.24, 0.36, 0.54), 0.55);
     }
 
-    // --- v10 Particles label + dynamic readout ("PARTICLES" ... "8.0M" / "64.0M" / "500M") at y=242..252 ---
-    if (p.y >= 242.0 && p.y < 252.0) {
+    // --- v10 Particles label + dynamic readout ("PARTICLES" ... "8.0M" / "64.0M" / "500M") ---
+    if (p.y >= part_lbl_y && p.y < part_lbl_y + 10.0) {
         if (p.x >= HUD_INNER_X0 && p.x < 110.0) {
             int slot = int(floor((p.x - HUD_INNER_X0) / 8.0));
             float ox = p.x - HUD_INNER_X0 - float(slot) * 8.0;
             if (ox < 6.0 && slot >= 0 && slot < 9) {
                 const int lbl[9] = int[](80,65,82,84,73,67,76,69,83); // "PARTICLES"
-                if (sampleGlyph(lbl[slot], int(ox * 0.5), int((p.y - 242.0) * 0.5))) {
+                if (sampleGlyph(lbl[slot], int(ox * 0.5), int((p.y - part_lbl_y) * 0.5))) {
                     res = mix(res, vec3(0.76, 0.85, 0.94), 0.90);
                 }
             }
@@ -1650,7 +1663,7 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
                              (slot == 1) ? (48 + (v1 / 10) % 10) :
                              (slot == 2) ? (48 + (v1 % 10)) : 77; // "500M"
                     }
-                    if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - 242.0) * 0.5))) {
+                    if (ch != 0 && sampleGlyph(ch, int(ox * 0.5), int((p.y - part_lbl_y) * 0.5))) {
                         vec3 part_col = mix(vec3(0.32, 0.96, 0.80), vec3(1.00, 0.80, 0.34), clamp(ren.hud_particles.x, 0.0, 1.0));
                         res = mix(res, part_col, 0.96);
                     }
@@ -1659,9 +1672,9 @@ vec3 overlayToolHud(vec3 srgb_col, vec2 frag_xy) {
         }
     }
 
-    // --- v10 Logarithmic Particles Slider Track & Thumb (y center = 267) ---
+    // --- v10 Logarithmic Particles Slider Track & Thumb (dynamic Y per tool) ---
     {
-        float ty = 0.5 * (HUD_PARTICLES_Y0 + HUD_PARTICLES_Y1); // 267.0
+        float ty = 0.5 * (part_y0 + part_y1);
         float norm = clamp(ren.hud_particles.x, 0.0, 1.0);
         float thumb_x = mix(HUD_TRACK_X0, HUD_TRACK_X1, norm);
         bool hot = (hover_id == HUD_HOVER_PARTICLES) || drag_part;

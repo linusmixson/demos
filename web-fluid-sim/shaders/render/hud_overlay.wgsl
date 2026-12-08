@@ -62,8 +62,11 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     if (iid == 0u) {
         if ((ren.hud_state.x & HUD_FLAG_SHOW) != 0u) {
             let dpi = max(f32(ren.hud_state.w) * 0.01, 0.5);
+            let ui_tool = min(ren.hud_state.z, UI_TOOL_COUNT - 1u);
+            let y_shift = select(68.0, select(34.0, 0.0, ui_tool == UI_TOOL_HOSE), ui_tool != UI_TOOL_STIR);
+            let panel_h = HUD_PANEL_H - y_shift;
             rmin = vec2<f32>(HUD_PANEL_X - 10.0, HUD_PANEL_Y - 10.0) * dpi;
-            rmax = vec2<f32>(HUD_PANEL_X + HUD_PANEL_W + 10.0, HUD_PANEL_Y + HUD_PANEL_H + 12.0) * dpi;
+            rmax = vec2<f32>(HUD_PANEL_X + HUD_PANEL_W + 10.0, HUD_PANEL_Y + panel_h + 12.0) * dpi;
             visible = true;
         }
     } else {
@@ -272,9 +275,6 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
     let dpi = max(f32(ren.hud_state.w) * 0.01, 0.5);
     let p = frag_xy / dpi;
 
-    let pmin = vec2<f32>(HUD_PANEL_X, HUD_PANEL_Y);
-    let pmax = vec2<f32>(HUD_PANEL_X + HUD_PANEL_W, HUD_PANEL_Y + HUD_PANEL_H);
-
     let dropdown_open = (flags & HUD_FLAG_DROPDOWN) != 0u;
     let invert_on     = (flags & HUD_FLAG_INVERT) != 0u;
     let drag_str      = (flags & HUD_FLAG_DRAG_STRENGTH) != 0u;
@@ -283,8 +283,19 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
     let hose_air      = (flags & HUD_FLAG_HOSE_AIR) != 0u;
     let hover_id      = ren.hud_state.y;
     let ui_tool       = min(ren.hud_state.z, UI_TOOL_COUNT - 1u);
+    let has_invert    = (ui_tool != UI_TOOL_STIR);
+    let has_medium    = (ui_tool == UI_TOOL_HOSE);
+    let y_shift       = select(68.0, select(34.0, 0.0, has_medium), has_invert);
+    let panel_h       = HUD_PANEL_H - y_shift;
+    let part_sep_y    = 237.5 - y_shift;
+    let part_lbl_y    = 242.0 - y_shift;
+    let part_y0       = HUD_PARTICLES_Y0 - y_shift;
+    let part_y1       = HUD_PARTICLES_Y1 - y_shift;
     let internal_tool = uiToolToInternal(ui_tool, hose_air);
     let accent        = toolAccentColor(internal_tool, invert_on);
+
+    let pmin = vec2<f32>(HUD_PANEL_X, HUD_PANEL_Y);
+    let pmax = vec2<f32>(HUD_PANEL_X + HUD_PANEL_W, HUD_PANEL_Y + panel_h);
 
     // 1. Frosted obsidian-navy glass panel + soft drop shadow
     let d_panel = sdRoundBox(p, pmin, pmax, 10.0);
@@ -297,7 +308,7 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
 
     let panel_cov = smoothstep(1.0, -0.5, d_panel);
     let panel_bdr = smoothstep(1.25, 0.0, abs(d_panel));
-    let top_grad  = clamp((p.y - pmin.y) / HUD_PANEL_H, 0.0, 1.0);
+    let top_grad  = clamp((p.y - pmin.y) / panel_h, 0.0, 1.0);
     let panel_bg  = mix(vec3<f32>(0.068, 0.095, 0.148), vec3<f32>(0.042, 0.058, 0.094), top_grad);
     res = overColor(res, panel_bg, panel_cov * 0.84);
     res = overColor(res, vec3<f32>(0.32, 0.50, 0.72), panel_bdr * 0.62);
@@ -473,7 +484,8 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
         }
     }
 
-    // --- Toggle 1: Direction / Invert Pill (y = 172..198, center y = 185) ---
+    // --- Toggle 1: Direction / Invert Pill (VORTEX, BLAST, HOSE only; y = 172..198) ---
+    if (has_invert) {
     let d_inv = sdRoundBox(p, vec2<f32>(HUD_INNER_X0, HUD_INVERT_Y0), vec2<f32>(HUD_INNER_X1, HUD_INVERT_Y1), 6.0);
     if (d_inv <= 1.0) {
         let inv_hot = (hover_id == HUD_HOVER_INVERT);
@@ -542,8 +554,10 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
             res = overColor(res, vec3<f32>(0.96, 0.99, 1.00), smoothstep(0.8, -0.4, d_kn));
         }
     }
+    }
 
-    // --- Toggle 2: Hose Medium Pill ("MEDIUM: WATER" <-> "MEDIUM: AIR", y = 206..232, center y = 219) ---
+    // --- Toggle 2: Hose Medium Pill (HOSE only; "MEDIUM: WATER" <-> "MEDIUM: AIR", y = 206..232) ---
+    if (has_medium) {
     let d_med = sdRoundBox(p, vec2<f32>(HUD_INNER_X0, HUD_MEDIUM_Y0), vec2<f32>(HUD_INNER_X1, HUD_MEDIUM_Y1), 6.0);
     if (d_med <= 1.0) {
         let med_hot = (hover_id == HUD_HOVER_MEDIUM);
@@ -609,14 +623,15 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
             res = overColor(res, vec3<f32>(0.96, 0.99, 1.00), smoothstep(0.8, -0.4, d_kn));
         }
     }
+    }
 
-    // --- Separator above Particles Resolution Slider (y = 237.5) ---
-    if (abs(p.y - 237.5) < 0.6 && p.x >= HUD_INNER_X0 && p.x <= HUD_INNER_X1) {
+    // --- Separator above Particles Resolution Slider (dynamic Y per tool) ---
+    if (abs(p.y - part_sep_y) < 0.6 && p.x >= HUD_INNER_X0 && p.x <= HUD_INNER_X1) {
         res = overColor(res, vec3<f32>(0.24, 0.36, 0.54), 0.55);
     }
 
-    // --- Particles label + dynamic readout ("PARTICLES" ... "8.0M" / "64.0M") at y=242..252 ---
-    if (p.y >= 242.0 && p.y < 252.0) {
+    // --- Particles label + dynamic readout ("PARTICLES" ... "250K" / "8.0M" / "64.0M") ---
+    if (p.y >= part_lbl_y && p.y < part_lbl_y + 10.0) {
         if (p.x >= HUD_INNER_X0 && p.x < 110.0) {
             let slot = i32(floor((p.x - HUD_INNER_X0) / 8.0));
             let ox = p.x - HUD_INNER_X0 - f32(slot) * 8.0;
@@ -627,7 +642,7 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
                     case 4: { ch = 73; } case 5: { ch = 67; } case 6: { ch = 76; } case 7: { ch = 69; }
                     case 8: { ch = 83; } default: {}
                 }
-                if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - 242.0) * 0.5))) {
+                if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - part_lbl_y) * 0.5))) {
                     res = overColor(res, vec3<f32>(0.76, 0.85, 0.94), 0.90);
                 }
             }
@@ -660,7 +675,7 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
                         } else {
                             ch = 48 + v_k;
                         }
-                        if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - 242.0) * 0.5))) {
+                        if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - part_lbl_y) * 0.5))) {
                             let part_col = mix(vec3<f32>(0.32, 0.96, 0.80), vec3<f32>(1.00, 0.80, 0.34), clamp(ren.hud_particles.x, 0.0, 1.0));
                             res = overColor(res, part_col, 0.96);
                         }
@@ -696,7 +711,7 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
                             else if (slot == 2) { ch = 48 + (v1 % 10); }
                             else { ch = 77; }
                         }
-                        if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - 242.0) * 0.5))) {
+                        if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - part_lbl_y) * 0.5))) {
                             let part_col = mix(vec3<f32>(0.32, 0.96, 0.80), vec3<f32>(1.00, 0.80, 0.34), clamp(ren.hud_particles.x, 0.0, 1.0));
                             res = overColor(res, part_col, 0.96);
                         }
@@ -706,9 +721,9 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
         }
     }
 
-    // --- Logarithmic Particles Slider Track & Thumb (y center = 267) ---
+    // --- Logarithmic Particles Slider Track & Thumb (dynamic Y per tool) ---
     {
-        let ty = 0.5 * (HUD_PARTICLES_Y0 + HUD_PARTICLES_Y1);
+        let ty = 0.5 * (part_y0 + part_y1);
         let norm = clamp(ren.hud_particles.x, 0.0, 1.0);
         let thumb_x = mix(HUD_TRACK_X0, HUD_TRACK_X1, norm);
         let hot = (hover_id == HUD_HOVER_PARTICLES) || drag_part;

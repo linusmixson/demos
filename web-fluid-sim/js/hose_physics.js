@@ -110,6 +110,8 @@ export const SIM = {
     HUD_MEDIUM_Y1: 232.0,
     HUD_PARTICLES_Y0: 256.0,
     HUD_PARTICLES_Y1: 278.0,
+    HUD_PARTICLES_LABEL_Y: 242.0,
+    HUD_TOGGLE_ROW_STEP: 34.0,
 
     TOOL_STRENGTH_MIN: 0.20,
     TOOL_STRENGTH_MAX: 3.00,
@@ -164,6 +166,37 @@ export function internalToolFromUi(uiTool, hoseAir) {
         case SIM.UI_TOOL_HOSE: return hoseAir ? SIM.TOOL_AIRJET : SIM.TOOL_HOSE;
         default: return SIM.TOOL_HOSE;
     }
+}
+
+// Context-sensitive HUD layout helpers (1:1 with shaders/common.wgsl & vulkan-fluid-sim)
+// STIR omits INVERT + MEDIUM (panel_h=210); VORTEX/BLAST omit MEDIUM (panel_h=244); HOSE shows all (panel_h=278)
+export function hudHasInvert(uiTool) {
+    return uiTool !== SIM.UI_TOOL_STIR;
+}
+
+export function hudHasMedium(uiTool) {
+    return uiTool === SIM.UI_TOOL_HOSE;
+}
+
+export function hudRowShift(uiTool) {
+    return (hudHasInvert(uiTool) ? 0.0 : SIM.HUD_TOGGLE_ROW_STEP)
+         + (hudHasMedium(uiTool) ? 0.0 : SIM.HUD_TOGGLE_ROW_STEP);
+}
+
+export function hudPanelH(uiTool) {
+    return SIM.HUD_PANEL_H - hudRowShift(uiTool);
+}
+
+export function hudParticlesY0(uiTool) {
+    return SIM.HUD_PARTICLES_Y0 - hudRowShift(uiTool);
+}
+
+export function hudParticlesY1(uiTool) {
+    return SIM.HUD_PARTICLES_Y1 - hudRowShift(uiTool);
+}
+
+export function hudParticlesLabelY(uiTool) {
+    return SIM.HUD_PARTICLES_LABEL_Y - hudRowShift(uiTool);
 }
 
 export function computeThickStride(numParticles) {
