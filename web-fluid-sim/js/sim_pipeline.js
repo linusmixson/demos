@@ -566,14 +566,15 @@ export class SimPipeline {
         if (this._onCapacityChanged) this._onCapacityChanged();
     }
 
-    computeHoseEmitCount(strength, radius) {
+    computeHoseEmitCount(strength, radius, dt = 1.0 / 120.0) {
         if (strength <= 0 || this.numParticles >= this.maxParticles) return 0;
         const kMaxTankVolumeRef = 22_000_000.0;
         const ms = Math.max(1e-5, this.massScale);
         const curVol = this.numParticles * ms;
         if (curVol >= kMaxTankVolumeRef) return 0;
         const rRatio = clamp(radius, 0.15, 2.0) / 0.55;
-        const rawEmit = 28000.0 * strength * rRatio * rRatio / ms;
+        const dtScale = clamp(dt * 120.0, 0.5, 2.5);
+        const rawEmit = 28000.0 * dtScale * strength * rRatio * rRatio / ms;
         const desired = Math.round(clamp(rawEmit, 512, 250000));
         const roomN = this.maxParticles - this.numParticles;
         const roomVol = Math.floor(Math.max(0, (kMaxTankVolumeRef - curVol) / ms));

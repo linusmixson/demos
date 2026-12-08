@@ -137,7 +137,11 @@ class FluidApp {
         // Exact 1:1 Desktop FluidSim.app simulation & visual defaults
         this.scenarioId = SIM.SCENARIO_DAM_CHAMBER;
         this.vizMode = SIM.VIZ_COMBINED;
-        this.dt = 1.0 / 120.0;
+        // Real-time 1.0x pacing: adaptive smoothed wall-clock dt clamped to [1/144, 1/55]
+        // (60 Hz -> 1/60s = 1.0x real-time; 120 Hz -> 1/120s = 1.0x real-time; ?dt= pins fixed dt)
+        this.dt = 1.0 / 60.0;
+        this._emaStepDt = 1.0 / 60.0;
+        this.fixedDt = null;
         this.gravity = -9.81;
         this.airCoupling = 1.0;
         this.pressureScale = 2.0;
@@ -207,7 +211,9 @@ class FluidApp {
         // Telemetry
         this.fps = 0;
         this.frameMs = 0;
+        this.simTimePerSec = 0;
         this._fpsFrames = 0;
+        this._simTimeWindow = 0;
         this._fpsLastTs = performance.now();
         this._lastFrameTs = performance.now();
         this._frameWaiters = [];
@@ -246,6 +252,27 @@ class FluidApp {
 
         const qs = new URLSearchParams(window.location.search);
         const previewLoading = qs.get('preview-loading') === '1';
+        const dtParam = qs.get('dt');
+        if (dtParam) {
+            let parsedDt = NaN;
+            if (dtParam.includes('/')) {
+                const parts = dtParam.split('/');
+                if (parts.length === 2) {
+                    const num = Number(parts[0]);
+                    const den = Number(parts[1]);
+                    if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
+                        parsedDt = num / den;
+                    }
+                }
+            } else {
+                parsedDt = Number(dtParam);
+            }
+            if (Number.isFinite(parsedDt) && parsedDt > 0) {
+                this.fixedDt = clamp(parsedDt, 1 / 240, 1 / 30);
+                this.dt = this.fixedDt;
+                this._emaStepDt = this.fixedDt;
+            }
+        }
 
         const setStage = (pct, msg) => {
             if (loadingText) loadingText.textContent = msg;
@@ -407,6 +434,7 @@ class FluidApp {
         this._resetGen++;
         this.frameIdx = 0;
         this.simTime = 0.0;
+        this._simTimeWindow = 0.0;
         const idle = makeDefaultTool();
         const targetN = clamp(this.hud.particles, SIM.PARTICLES_MIN, this.sim.maxParticles);
         const ms = SIM.REFERENCE_PARTICLES / Math.max(targetN, 1);
@@ -415,6 +443,7 @@ class FluidApp {
             numParticles: targetN,
         });
         this.hud.particles = this.sim.numParticles;
+        this._lastFrameTs = performance.now();
         this._updateDocumentTitle();
     }
 
@@ -427,6 +456,16 @@ class FluidApp {
         const rawFrameMs = nowTs - this._lastFrameTs;
         const dtWall = clamp(rawFrameMs * 0.001, 1 / 240, 0.05);
         this._lastFrameTs = nowTs;
+
+        if (this.fixedDt !== null) {
+            this.dt = this.fixedDt;
+        } else {
+            if (!this.paused && !document.hidden && rawFrameMs > 0 && rawFrameMs <= 100) {
+                const dtTarget = clamp(rawFrameMs * 0.001, 1 / 144, 1 / 55);
+                this._emaStepDt = this._emaStepDt * 0.85 + dtTarget * 0.15;
+            }
+            this.dt = clamp(this._emaStepDt, 1 / 144, 1 / 55);
+        }
 
         const cssW = Math.max(1, this.canvas.clientWidth || window.innerWidth);
         const cssH = Math.max(1, this.canvas.clientHeight || window.innerHeight);
@@ -559,7 +598,10 @@ class FluidApp {
 
         const doStep = !this.paused || this.stepOnceFlag;
         this.stepOnceFlag = false;
-        if (doStep) this.simTime += this.dt;
+        if (doStep) {
+            this.simTime += this.dt;
+            this._simTimeWindow += this.dt;
+        }
 
         // Live zero-reset particle resolution scaling
         let doResampleInCmd = false;
@@ -584,7 +626,7 @@ class FluidApp {
         // Aperture Water Hose emission / Pump drain setup
         let hoseEmitCount = 0;
         if (doStep && !doResampleInCmd && tool.active && effTool === SIM.TOOL_HOSE) {
-            hoseEmitCount = this.sim.computeHoseEmitCount(tool.strength, tool.radius);
+            hoseEmitCount = this.sim.computeHoseEmitCount(tool.strength, tool.radius, this.dt);
             if (hoseEmitCount > 0) {
                 const needed = this.sim.numParticles + hoseEmitCount;
                 if (needed > this.sim.capacity) {
@@ -736,7 +778,9 @@ class FluidApp {
         if (elapsed >= 250) {
             this.fps = (this._fpsFrames * 1000) / elapsed;
             this.frameMs = elapsed / this._fpsFrames;
+            this.simTimePerSec = (this._simTimeWindow * 1000) / elapsed;
             this._fpsFrames = 0;
+            this._simTimeWindow = 0;
             this._fpsLastTs = nowTs;
             this._updateDocumentTitle();
             if (this.isMobileUI) this._updateMobileDock();
@@ -1166,6 +1210,9 @@ class FluidApp {
                 return {
                     fps: Number(this.fps.toFixed(2)),
                     frameMs: Number(this.frameMs.toFixed(2)),
+                    dt: Number(this.dt.toFixed(6)),
+                    fixedDt: this.fixedDt,
+                    simTimePerSec: Number(this.simTimePerSec.toFixed(3)),
                     frameIdx: this.frameIdx,
                     simTime: Number(this.simTime.toFixed(4)),
                     numParticles: this.sim.numParticles,
@@ -1268,6 +1315,18 @@ class FluidApp {
             },
             setPaused: (p) => {
                 this.paused = !!p;
+            },
+            setDt: (val) => {
+                if (val === null || val === undefined || val === false) {
+                    this.fixedDt = null;
+                } else {
+                    const n = Number(val);
+                    if (Number.isFinite(n) && n > 0) {
+                        this.fixedDt = clamp(n, 1 / 240, 1 / 30);
+                        this.dt = this.fixedDt;
+                        this._emaStepDt = this.fixedDt;
+                    }
+                }
             },
             setCamera: (yaw, pitch, dist) => {
                 if (yaw !== undefined) this.cam.yawDeg = yaw;

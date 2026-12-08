@@ -203,7 +203,8 @@ fn main(
 
         if (fl_cnt > 0.0) {
             let u_fl_nb = fl_vel_sum / fl_cnt;
-            u_center_new = mix(u_center_new, u_fl_nb, clamp(0.18 * coup, 0.0, 0.30));
+            let air_fl_blend = clamp(1.0 - exp(-23.8 * coup * sim.dt), 0.0, 0.45); // 0.180 at dt=1/120, rate-invariant at 1/60
+            u_center_new = mix(u_center_new, u_fl_nb, air_fl_blend);
         }
     }
 

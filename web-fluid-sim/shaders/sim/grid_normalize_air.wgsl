@@ -150,10 +150,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var u_air = adv.xyz * exp(-0.45 * sim.dt);
     var dp    = adv.w   * exp(-0.65 * sim.dt);
 
-    // 3. Scenario-specific physical air pressure / velocity drivers
+    // 3. Scenario-specific physical air pressure / velocity drivers (rate-invariant across dt=1/120..1/55)
     if (sim.scenario_id == SCENARIO_DAM_CHAMBER) {
         if (pos.x < DAM_BAFFLE_MIN.x - 0.10 && pos.y > DOMAIN_MAX.y - 0.18) {
-            dp *= 0.6;
+            dp *= exp(-61.3 * sim.dt); // 0.600 at dt=1/120
         }
     } else if (sim.scenario_id == SCENARIO_AIR_CANNON) {
         let rel = pos - CANNON_NOZZLE_POS;
@@ -172,12 +172,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let v_target = CANNON_NOZZLE_DIR * (28.0 * pulse) + swirl;
             let p_target = 6.8 * pulse;
 
-            u_air = mix(u_air, v_target, clamp(w * 0.85, 0.0, 1.0));
-            dp    = mix(dp,    p_target, clamp(w * 0.75, 0.0, 1.0));
+            u_air = mix(u_air, v_target, clamp(dtBlend(w * 0.85, sim.dt), 0.0, 0.96));
+            dp    = mix(dp,    p_target, clamp(dtBlend(w * 0.75, sim.dt), 0.0, 0.94));
         }
 
         if (pos.y > DOMAIN_MAX.y - 0.14 && length(pos.xz - CANNON_NOZZLE_POS.xz) > 1.75) {
-            dp *= 0.65;
+            dp *= exp(-51.7 * sim.dt); // 0.650 at dt=1/120
         }
     } else if (sim.scenario_id == SCENARIO_PRESSURE_DROP) {
         if (sim.sim_time < 0.22 && raw_phi < 0.25 && pos.y < 1.90) {
@@ -198,9 +198,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let vy_wave = -5.2 * cos(phase) * z_mod;
             let vx_wave =  3.0 * sin(phase) * z_mod;
 
-            dp      = mix(dp,      p_wave,  w_top * 0.65);
-            u_air.x = mix(u_air.x, vx_wave, w_top * 0.35);
-            u_air.y = mix(u_air.y, vy_wave, w_top * 0.45);
+            dp      = mix(dp,      p_wave,  clamp(dtBlend(w_top * 0.65, sim.dt), 0.0, 0.92));
+            u_air.x = mix(u_air.x, vx_wave, clamp(dtBlend(w_top * 0.35, sim.dt), 0.0, 0.72));
+            u_air.y = mix(u_air.y, vy_wave, clamp(dtBlend(w_top * 0.45, sim.dt), 0.0, 0.80));
         }
     }
 
@@ -219,8 +219,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let w = smoothstep(brad * 1.6, 0.0, dist);
             let radial = select(bdir, rel / dist, dist > 1.0e-4);
             let v_blast = mix(bdir, radial, 0.25) * (30.0 * bstr);
-            u_air = mix(u_air, v_blast, clamp(w * 0.85, 0.0, 1.0));
-            dp    = mix(dp,    9.0 * bstr, clamp(w * 0.80, 0.0, 1.0));
+            u_air = mix(u_air, v_blast,    clamp(dtBlend(w * 0.85, sim.dt), 0.0, 0.96));
+            dp    = mix(dp,    9.0 * bstr, clamp(dtBlend(w * 0.80, sim.dt), 0.0, 0.95));
         }
     }
 

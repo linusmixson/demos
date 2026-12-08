@@ -103,6 +103,12 @@ fn airBetaAtLevel(level: i32, dt: f32) -> f32 {
     return (dx_l * dx_l) / (K_AIR * dt_safe * dt_safe);
 }
 
+// Rate-invariant exponential blend: bit-exact at dt=1/120, physically invariant at dt=1/60..1/55
+fn dtBlend(a: f32, dt: f32) -> f32 {
+    let ac = clamp(a, 0.0, 0.999);
+    return 1.0 - pow(1.0 - ac, max(dt, 1.0e-4) * 120.0);
+}
+
 // Exact solid wall & scenario baffle collisions on particle (pos, vel)
 fn collideParticleBounds(
     pos_ptr: ptr<function, vec3<f32>>,
@@ -124,21 +130,22 @@ fn collideParticleBounds(
             let d_right = bmax.x - pos.x;
             let d_bot   = pos.y - bmin.y;
             let jit = (hash01(pid ^ 0xA511E9B3u) - 0.5) * 0.0015;
+            let b_fric = exp(-4.90 * sim.dt); // 0.960 at dt=1/120, rate-invariant at 1/60
             if (d_bot <= d_left && d_bot <= d_right) {
                 pos.y = bmin.y - abs(jit);
                 if (vel.y > 0.0) { vel.y = -0.1 * vel.y; }
-                vel.x *= 0.96;
-                vel.z *= 0.96;
+                vel.x *= b_fric;
+                vel.z *= b_fric;
             } else if (d_left <= d_right) {
                 pos.x = bmin.x - abs(jit);
                 if (vel.x > 0.0) { vel.x = -0.1 * vel.x; }
-                vel.y *= 0.96;
-                vel.z *= 0.96;
+                vel.y *= b_fric;
+                vel.z *= b_fric;
             } else {
                 pos.x = bmax.x + abs(jit);
                 if (vel.x < 0.0) { vel.x = -0.1 * vel.x; }
-                vel.y *= 0.96;
-                vel.z *= 0.96;
+                vel.y *= b_fric;
+                vel.z *= b_fric;
             }
         }
     }
@@ -151,7 +158,13 @@ fn collideParticleBounds(
         let eps = hash01(pid ^ 0x6C8E9CF5u) * 0.0012;
         if (pos.x < lo.x) { pos.x = lo.x + eps; if (vel.x < 0.0) { vel.x = -0.08 * vel.x; } }
         if (pos.x > hi.x) { pos.x = hi.x - eps; if (vel.x > 0.0) { vel.x = -0.08 * vel.x; } }
-        if (pos.y < lo.y) { pos.y = lo.y + eps; if (vel.y < 0.0) { vel.y = -0.08 * vel.y; } vel.x *= 0.985; vel.z *= 0.985; }
+        if (pos.y < lo.y) {
+            let f_fric = exp(-1.81 * sim.dt); // 0.985 at dt=1/120, rate-invariant at 1/60
+            pos.y = lo.y + eps;
+            if (vel.y < 0.0) { vel.y = -0.08 * vel.y; }
+            vel.x *= f_fric;
+            vel.z *= f_fric;
+        }
         if (pos.y > hi.y) { pos.y = hi.y - eps; if (vel.y > 0.0) { vel.y = -0.08 * vel.y; } }
         if (pos.z < lo.z) { pos.z = lo.z + eps; if (vel.z < 0.0) { vel.z = -0.08 * vel.z; } }
         if (pos.z > hi.z) { pos.z = hi.z - eps; if (vel.z > 0.0) { vel.z = -0.08 * vel.z; } }
@@ -190,7 +203,7 @@ fn computeInteractiveFluidImpulse(pos: vec3<f32>, cur_vel: vec3<f32>, dt: f32) -
         let vlen = length(tvel);
         if (vlen > 0.12) {
             let v_tgt = clampSpeed(tvel * str, 24.0);
-            let k_blend = clamp(w * mix(0.28, 0.62, str_t), 0.0, 0.68);
+            let k_blend = clamp(dtBlend(clamp(w * mix(0.28, 0.62, str_t), 0.0, 0.68), dt), 0.0, 0.86);
             return k_blend * (v_tgt - cur_vel);
         } else {
             let rad = select(vec3<f32>(0.0, 1.0, 0.0), rel / r, r > 1.0e-4);
@@ -214,7 +227,7 @@ fn computeInteractiveFluidImpulse(pos: vec3<f32>, cur_vel: vec3<f32>, dt: f32) -
             let rad = select(jdir, mrel / mr, mr > 1.0e-4);
             let push_dir = normalize(rad * 0.72 + jdir * 0.42 + vec3<f32>(0.0, 0.58, 0.0));
             let v_tgt    = clampSpeed(push_dir * (11.5 * sqrt(max(str, 0.1))), 22.0);
-            let k_blend  = clamp(w * mix(0.24, 0.52, str_t), 0.0, 0.56);
+            let k_blend  = clamp(dtBlend(clamp(w * mix(0.24, 0.52, str_t), 0.0, 0.56), dt), 0.0, 0.80);
             imp += k_blend * (v_tgt - cur_vel);
         }
 
@@ -248,7 +261,7 @@ fn computeInteractiveFluidImpulse(pos: vec3<f32>, cur_vel: vec3<f32>, dt: f32) -
             tang * (10.5 * str * rankine) - radx * (1.8 * str * rankine) + vec3<f32>(0.0, 0.9 * str, 0.0),
             24.0
         );
-        let k_blend = clamp(w * mix(0.20, 0.42, str_t), 0.0, 0.45);
+        let k_blend = clamp(dtBlend(clamp(w * mix(0.20, 0.42, str_t), 0.0, 0.45), dt), 0.0, 0.72);
         return k_blend * (v_tgt - cur_vel);
     } else if (mode == TOOL_BLAST) {
         let r_max = R * 1.75;
@@ -272,7 +285,7 @@ fn computeInteractiveFluidImpulse(pos: vec3<f32>, cur_vel: vec3<f32>, dt: f32) -
         let swirl  = select(vec3<f32>(0.0), vec3<f32>(-rel.z, 0.0, rel.x) / r_xz, r_xz > 1.0e-4);
         let pull_spd = (11.5 * str) * (0.55 + 0.45 * smoothstep(r_max, 0.30 * R, r));
         let v_tgt    = clampSpeed(inward * pull_spd + swirl * (3.6 * str), 22.0);
-        let k_blend  = clamp(w * mix(0.18, 0.44, str_t), 0.0, 0.48);
+        let k_blend  = clamp(dtBlend(clamp(w * mix(0.18, 0.44, str_t), 0.0, 0.48), dt), 0.0, 0.75);
         return k_blend * (v_tgt - cur_vel);
     }
     return vec3<f32>(0.0);
@@ -284,7 +297,6 @@ fn applyInteractiveToolAir(
     dp_ptr: ptr<function, f32>,
     dt: f32
 ) {
-    let _dt = dt;
     if (sim.tool_params.y == 0u || sim.tool_vel_strength.w <= 1.0e-4) { return; }
 
     var u_air = *u_air_ptr;
@@ -309,13 +321,13 @@ fn applyInteractiveToolAir(
         let rad = select(vec3<f32>(0.0, 1.0, 0.0), rel / r, r > 1.0e-4);
         if (vlen > 0.12) {
             let v_tgt = clampSpeed(tvel * str, 28.0);
-            u_air = mix(u_air, v_tgt, clamp(w * 0.65, 0.0, 0.78));
+            u_air = mix(u_air, v_tgt, clamp(dtBlend(clamp(w * 0.65, 0.0, 0.78), dt), 0.0, 0.94));
             let dipole = clamp(dot(rad, v_tgt) * 0.55, -10.0, 10.0);
-            dp = mix(dp, dipole, clamp(w * 0.62, 0.0, 0.74));
+            dp = mix(dp, dipole, clamp(dtBlend(clamp(w * 0.62, 0.0, 0.74), dt), 0.0, 0.92));
         } else {
             let sgn = select(1.0, -1.0, invert);
-            u_air = mix(u_air, clampSpeed(rad * (sgn * 8.0 * str), 24.0), clamp(w * 0.45, 0.0, 0.58));
-            dp = mix(dp, clamp(sgn * 3.5 * str, -12.0, 12.0), clamp(w * 0.52, 0.0, 0.64));
+            u_air = mix(u_air, clampSpeed(rad * (sgn * 8.0 * str), 24.0), clamp(dtBlend(clamp(w * 0.45, 0.0, 0.58), dt), 0.0, 0.84));
+            dp = mix(dp, clamp(sgn * 3.5 * str, -12.0, 12.0), clamp(dtBlend(clamp(w * 0.52, 0.0, 0.64), dt), 0.0, 0.88));
         }
     } else if (mode == TOOL_AIRJET) {
         let dlen = length(tvel);
@@ -337,8 +349,8 @@ fn applyInteractiveToolAir(
         let v_tgt = clampSpeed(jdir * v_jet_mag + swirl, MAX_AIR_SPEED);
         let p_tgt = clamp(7.2 * str, 0.0, 26.0);
 
-        u_air = mix(u_air, v_tgt, clamp(w * 0.85, 0.0, 0.92));
-        dp    = mix(dp,    p_tgt, clamp(w * 0.78, 0.0, 0.88));
+        u_air = mix(u_air, v_tgt, clamp(dtBlend(clamp(w * 0.85, 0.0, 0.92), dt), 0.0, 0.97));
+        dp    = mix(dp,    p_tgt, clamp(dtBlend(clamp(w * 0.78, 0.0, 0.88), dt), 0.0, 0.96));
     } else if (mode == TOOL_AIR_VAC) {
         let r_max = R * 2.40;
         if (r2 >= r_max * r_max) { return; }
@@ -351,8 +363,8 @@ fn applyInteractiveToolAir(
         let v_tgt  = clampSpeed(inward * v_vac + swirl * (4.2 * sqrt(max(str, 0.05))), MAX_AIR_SPEED);
         let p_tgt  = clamp(-7.8 * str, -24.0, 0.0);
 
-        u_air = mix(u_air, v_tgt, clamp(w * 0.80, 0.0, 0.88));
-        dp    = mix(dp,    p_tgt, clamp(w * 0.80, 0.0, 0.88));
+        u_air = mix(u_air, v_tgt, clamp(dtBlend(clamp(w * 0.80, 0.0, 0.88), dt), 0.0, 0.96));
+        dp    = mix(dp,    p_tgt, clamp(dtBlend(clamp(w * 0.80, 0.0, 0.88), dt), 0.0, 0.96));
     } else if (mode == TOOL_VORTEX) {
         let r_xz2 = rel.x * rel.x + rel.z * rel.z;
         let h_max = R * 2.10;
@@ -366,9 +378,9 @@ fn applyInteractiveToolAir(
         let tang = select(vec3<f32>(0.0), vec3<f32>(-rel.z, 0.0, rel.x) * (sgn / r_xz), r_xz > 1.0e-4);
         let rankine = r_xz / (r_xz + 0.30 * R);
         let v_tgt = clampSpeed(tang * (17.0 * str * rankine) + vec3<f32>(0.0, 2.2 * str, 0.0), MAX_AIR_SPEED);
-        u_air = mix(u_air, v_tgt, clamp(w * 0.68, 0.0, 0.78));
+        u_air = mix(u_air, v_tgt, clamp(dtBlend(clamp(w * 0.68, 0.0, 0.78), dt), 0.0, 0.94));
         let w_core = exp(-r_xz2 / (0.36 * R * R)) * w_y;
-        dp = mix(dp, clamp(-6.2 * str, -24.0, 0.0), clamp(w_core * 0.78, 0.0, 0.86));
+        dp = mix(dp, clamp(-6.2 * str, -24.0, 0.0), clamp(dtBlend(clamp(w_core * 0.78, 0.0, 0.86), dt), 0.0, 0.95));
     } else if (mode == TOOL_BLAST) {
         let r_max = R * 1.85;
         if (r2 >= r_max * r_max) { return; }
@@ -377,12 +389,12 @@ fn applyInteractiveToolAir(
         let rad = select(vec3<f32>(0.0, 1.0, 0.0), rel / r, r > 1.0e-4);
         let v_scale = pow(max(str, 0.05), 0.58);
         if (!invert) {
-            u_air = mix(u_air, clampSpeed(rad * (20.0 * v_scale), MAX_AIR_SPEED), clamp(w * 0.80, 0.0, 0.88));
-            dp    = mix(dp,    clamp(10.5 * str, 0.0, 34.0),                      clamp(w * 0.82, 0.0, 0.90));
+            u_air = mix(u_air, clampSpeed(rad * (20.0 * v_scale), MAX_AIR_SPEED), clamp(dtBlend(clamp(w * 0.80, 0.0, 0.88), dt), 0.0, 0.96));
+            dp    = mix(dp,    clamp(10.5 * str, 0.0, 34.0),                      clamp(dtBlend(clamp(w * 0.82, 0.0, 0.90), dt), 0.0, 0.96));
         } else {
             let v_in = clampSpeed(-rad * (14.5 * v_scale) + vec3<f32>(0.0, 7.5 * v_scale, 0.0), MAX_AIR_SPEED);
-            u_air = mix(u_air, v_in,                          clamp(w * 0.78, 0.0, 0.86));
-            dp    = mix(dp,    clamp(-8.5 * str, -28.0, 0.0), clamp(w * 0.82, 0.0, 0.90));
+            u_air = mix(u_air, v_in,                          clamp(dtBlend(clamp(w * 0.78, 0.0, 0.86), dt), 0.0, 0.95));
+            dp    = mix(dp,    clamp(-8.5 * str, -28.0, 0.0), clamp(dtBlend(clamp(w * 0.82, 0.0, 0.90), dt), 0.0, 0.96));
         }
     } else if (mode == TOOL_HOSE) {
         let r_max = R * 1.90;
@@ -396,8 +408,8 @@ fn applyInteractiveToolAir(
         }
         let rad   = select(pour_dir, rel / r, r > 1.0e-4);
         let v_tgt = clampSpeed(pour_dir * (10.5 * sqrt(max(str, 0.1))) + rad * (3.0 * str), MAX_AIR_SPEED);
-        u_air = mix(u_air, v_tgt,                       clamp(w * 0.58, 0.0, 0.72));
-        dp    = mix(dp,    clamp(5.2 * str, 0.0, 18.0), clamp(w * 0.68, 0.0, 0.80));
+        u_air = mix(u_air, v_tgt,                       clamp(dtBlend(clamp(w * 0.58, 0.0, 0.72), dt), 0.0, 0.90));
+        dp    = mix(dp,    clamp(5.2 * str, 0.0, 18.0), clamp(dtBlend(clamp(w * 0.68, 0.0, 0.80), dt), 0.0, 0.94));
     } else if (mode == TOOL_PUMP) {
         let r_max = R * 2.25;
         if (r2 >= r_max * r_max) { return; }
@@ -407,8 +419,8 @@ fn applyInteractiveToolAir(
         let r_xz   = length(rel.xz);
         let swirl  = select(vec3<f32>(0.0), vec3<f32>(-rel.z, 0.0, rel.x) / r_xz, r_xz > 1.0e-4);
         let v_tgt  = clampSpeed(inward * (13.5 * sqrt(max(str, 0.1))) + swirl * (4.5 * str), MAX_AIR_SPEED);
-        u_air = mix(u_air, v_tgt,                        clamp(w * 0.65, 0.0, 0.78));
-        dp    = mix(dp,    clamp(-6.8 * str, -24.0, 0.0), clamp(w * 0.76, 0.0, 0.86));
+        u_air = mix(u_air, v_tgt,                        clamp(dtBlend(clamp(w * 0.65, 0.0, 0.78), dt), 0.0, 0.94));
+        dp    = mix(dp,    clamp(-6.8 * str, -24.0, 0.0), clamp(dtBlend(clamp(w * 0.76, 0.0, 0.86), dt), 0.0, 0.95));
     }
 
     *u_air_ptr = u_air;
