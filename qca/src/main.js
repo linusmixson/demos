@@ -289,6 +289,13 @@ window.addEventListener('hashchange', () => {
   activateLab(lab, params);
 });
 
+// Standalone domain breadcrumb routing (qca.linusmixson.net has no ../ parent directory)
+const brandHome = document.getElementById('brand-home-link');
+if (brandHome && !window.location.pathname.includes('/qca')) {
+  brandHome.href = 'https://github.com/linusmixson/demos';
+  brandHome.title = 'linusmixson/demos on GitHub';
+}
+
 // Boot!
 const initial = parseHash();
 initThemeController(initial.params.theme || null);

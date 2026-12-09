@@ -1,0 +1,4 @@
+cloudflare.config.ts
+.assetsignore
+.gitignore
+.cloudflare/
