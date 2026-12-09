@@ -64,15 +64,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     vel = clamp(vel, vec3<f32>(-MAX_PARTICLE_SPEED), vec3<f32>(MAX_PARTICLE_SPEED));
 
-    let gpos        = (pos - DOMAIN_MIN) * INV_CELL_SIZE - 0.5;
-    let mass_scaled = P2G_MASS_SCALE * sim.mass_scale;
-    let mom_scaled  = vel * (P2G_MOM_SCALE * sim.mass_scale);
-    let stride_y    = GRID_X;
-    let stride_z    = GRID_X * GRID_Y;
+    let gpos            = (pos - DOMAIN_MIN) * INV_CELL_SIZE - 0.5;
+    let cell_mass_scale = sim.mass_scale / GRID_VOL_RATIO;
+    let mass_scaled     = P2G_MASS_SCALE * cell_mass_scale;
+    let mom_scaled      = vel * (P2G_MOM_SCALE * cell_mass_scale);
+    let stride_y        = GRID_X;
+    let stride_z        = GRID_X * GRID_Y;
 
-    // Low-particle mobile tier (N < 667K, e.g. 250K..500K): 3x3x3 quadratic B-spline
-    // prevents sub-cell porosity while staying ~9.5x lighter than desktop 8M trilinear.
-    if (sim.mass_scale > 12.0) {
+    // Ultra-sparse tier ONLY (cell_mass_scale > 12 -> N < 667K on 192^3, N < 83K on 96^3):
+    // 3x3x3 quadratic B-spline prevents sub-cell porosity; 150K..1.5M on 96^3 stays on fast 8-corner trilinear.
+    if (cell_mass_scale > 12.0) {
         let center = clamp(vec3<i32>(round(gpos)), vec3<i32>(1), GRID_DIM - vec3<i32>(2));
         let fx     = clamp(gpos - vec3<f32>(center), vec3<f32>(-0.5), vec3<f32>(0.5));
         let wx0 = 0.5 * (0.5 - fx.x) * (0.5 - fx.x);

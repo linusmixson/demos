@@ -14,6 +14,8 @@ export class SimPipeline {
     constructor(gpu) {
         this.gpu = gpu;
         this.device = gpu.device;
+        this.grid = gpu.grid;
+        this.minParticles = gpu.minParticles;
 
         this.maxParticles = gpu.maxParticles;
         this.numParticles = gpu.defaultParticles;
@@ -43,8 +45,8 @@ export class SimPipeline {
     }
 
     _chooseTierCapacity(needed) {
-        const clamped = clamp(needed, SIM.PARTICLES_MIN, this.maxParticles);
-        const tiers = [1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000, 32_000_000, 64_000_000];
+        const clamped = clamp(needed, this.minParticles, this.maxParticles);
+        const tiers = [500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000, 32_000_000, 64_000_000];
         for (const t of tiers) {
             if (clamped <= t) return Math.min(t, this.maxParticles);
         }
@@ -70,8 +72,8 @@ export class SimPipeline {
         this.posAuxB = this.gpu.createBuffer(pBytes, S, 'pos_aux_b');
         this.velAuxB = this.gpu.createBuffer(pBytes, S, 'vel_aux_b');
 
-        // 3D Eulerian Grid buffers (192x128x128 = 3,145,728 cells)
-        const N = SIM.GRID_CELLS;
+        // 3D Eulerian Grid buffers (192x128x128 desktop = 3.15M cells; 96x64x64 mobile = 393K cells, 8x smaller!)
+        const N = this.grid.GRID_CELLS;
         this.p2gAccum        = this.gpu.createBuffer(N * 16, S | CD, 'p2g_accum');
         this.gridFluidVel    = this.gpu.createBuffer(N * 8,  S | CD, 'grid_fluid_vel');
         this.gridAirA        = this.gpu.createBuffer(N * 8,  S | CD, 'grid_air_a');
@@ -81,13 +83,13 @@ export class SimPipeline {
         this.gridPressure    = this.gpu.createBuffer(N * 4,  S | CD, 'grid_pressure');
         this.gridPressureRhs = this.gpu.createBuffer(N * 4,  S | CD, 'grid_pressure_rhs');
 
-        // 4-Level Multigrid coarse levels (L1 + L2 + L3 = 448,512 cells)
-        this.mgPCoarse   = this.gpu.createBuffer(SIM.MG_COARSE_CELLS * 4, S | CD, 'mg_p_coarse');
-        this.mgRhsCoarse = this.gpu.createBuffer(SIM.MG_COARSE_CELLS * 4, S | CD, 'mg_rhs_coarse');
+        // 4-Level Multigrid coarse levels (L1 + L2 + L3)
+        this.mgPCoarse   = this.gpu.createBuffer(this.grid.MG_COARSE_CELLS * 4, S | CD, 'mg_p_coarse');
+        this.mgRhsCoarse = this.gpu.createBuffer(this.grid.MG_COARSE_CELLS * 4, S | CD, 'mg_rhs_coarse');
 
         // GPU Spatial Binning & Pump Compaction scratch buffers
-        this.sortCounts    = this.gpu.createBuffer(SIM.SORT_MAX_BINS * 4, S | CD | CS, 'sort_counts');
-        this.sortBlockBase = this.gpu.createBuffer(SIM.SORT_MAX_BLOCKS * 4, S | CD, 'sort_block_base');
+        this.sortCounts    = this.gpu.createBuffer(this.grid.SORT_MAX_BINS * 4, S | CD | CS, 'sort_counts');
+        this.sortBlockBase = this.gpu.createBuffer(this.grid.SORT_MAX_BLOCKS * 4, S | CD, 'sort_block_base');
         this.pumpReadback  = this.gpu.createBuffer(4, CD | GPUBufferUsage.MAP_READ, 'pump_readback');
 
         // Create explicit BindGroupLayouts matching shaders/common.wgsl contract
@@ -383,7 +385,7 @@ export class SimPipeline {
     }
 
     async reset(uboParams) {
-        const targetN = clamp(uboParams.numParticles, SIM.PARTICLES_MIN, this.maxParticles);
+        const targetN = clamp(uboParams.numParticles, this.minParticles, this.maxParticles);
         if (targetN > this.capacity) {
             await this.device.queue.onSubmittedWorkDone();
             const newCap = this._chooseTierCapacity(targetN);
@@ -421,9 +423,9 @@ export class SimPipeline {
         enc.clearBuffer(this.mgPCoarse);
         enc.clearBuffer(this.mgRhsCoarse);
 
-        const gx = SIM.GRID_X / SIM.WG_GRID_X;
-        const gy = SIM.GRID_Y / SIM.WG_GRID_Y;
-        const gz = SIM.GRID_Z / SIM.WG_GRID_Z;
+        const gx = this.grid.GRID_X / SIM.WG_GRID_X;
+        const gy = this.grid.GRID_Y / SIM.WG_GRID_Y;
+        const gz = this.grid.GRID_Z / SIM.WG_GRID_Z;
 
         const pass = enc.beginComputePass({ label: 'init_grid_and_particles' });
         pass.setPipeline(this.pipeInitGrid);
@@ -440,8 +442,9 @@ export class SimPipeline {
 
     recordSort(enc, sortShift = SIM.DEFAULT_SORT_SHIFT, profiler = null) {
         const s = sortShift === 2 ? 2 : 1;
-        const numBins = (SIM.GRID_X >> s) * (SIM.GRID_Y >> s) * (SIM.GRID_Z >> s);
-        const numBlocks = numBins / SIM.SORT_BLOCK_SIZE;
+        const numBins = (this.grid.GRID_X >> s) * (this.grid.GRID_Y >> s) * (this.grid.GRID_Z >> s);
+        const numBlocks = Math.floor(numBins / SIM.SORT_BLOCK_SIZE);
+        if (numBlocks < 1) return;
 
         enc.clearBuffer(this.sortCounts, 0, numBins * 4);
 
@@ -474,7 +477,7 @@ export class SimPipeline {
     }
 
     recordResample(enc, nNew) {
-        const targetN = clamp(nNew, SIM.PARTICLES_MIN, this.capacity);
+        const targetN = clamp(nNew, this.minParticles, this.capacity);
         if (targetN === this.numParticles) return;
 
         const nOld = this.numParticles;
@@ -495,7 +498,7 @@ export class SimPipeline {
     }
 
     async growAndResample(uboParams, nNew, preserveVerbatim = false) {
-        const targetN = clamp(nNew, SIM.PARTICLES_MIN, this.maxParticles);
+        const targetN = clamp(nNew, this.minParticles, this.maxParticles);
         if (targetN <= this.capacity) return;
 
         await this.device.queue.onSubmittedWorkDone();
@@ -628,9 +631,10 @@ export class SimPipeline {
     }
 
     recordStep(enc, { dt, sorOmega = 1.55, mgMode = 'w1', bgRaster, profiler = null }) {
-        const gx = SIM.GRID_X / SIM.WG_GRID_X; // 24
-        const gy = SIM.GRID_Y / SIM.WG_GRID_Y; // 16
-        const gz = SIM.GRID_Z / SIM.WG_GRID_Z; // 32
+        const g = this.grid;
+        const gx = g.GRID_X / SIM.WG_GRID_X; // 24 desktop, 12 mobile
+        const gy = g.GRID_Y / SIM.WG_GRID_Y; // 16 desktop, 8 mobile
+        const gz = g.GRID_Z / SIM.WG_GRID_Z; // 32 desktop, 16 mobile
         const ai = this.airIdx;
         const bk = this.particleBank;
         const prof = !!(profiler && profiler.active);
@@ -669,27 +673,32 @@ export class SimPipeline {
             pass = enc.beginComputePass({ label: 'mg_wcycle', timestampWrites: profiler.timestampWrites('mg_wcycle') });
         }
 
-        // 4. 4-Level Geometric Multigrid Variant C W-cycle (MG_SWEEPS_22CC: L0 2/2, L1 2/2, L2 3/3, L3 4+4)
+        // 4. 4-Level Geometric Multigrid Variant C W-cycle (use ceil so mobile L3=12 dispatches 2 WG along X!)
+        const wgLvl = (lvl) => [
+            Math.ceil((g.GRID_X >> lvl) / SIM.WG_GRID_X),
+            Math.ceil((g.GRID_Y >> lvl) / SIM.WG_GRID_Y),
+            Math.ceil((g.GRID_Z >> lvl) / SIM.WG_GRID_Z),
+        ];
         const smoothLvl = (lvl, sweeps) => {
-            const d = 1 << lvl;
+            const [wx, wy, wz] = wgLvl(lvl);
             const off = this._allocPush(lvl, sweeps, sorOmega, 0.0);
             pass.setPipeline(this.pipeMgSmooth);
             pass.setBindGroup(0, this.bgMg, [off]);
-            pass.dispatchWorkgroups(gx / d, gy / d, gz / d);
+            pass.dispatchWorkgroups(wx, wy, wz);
         };
         const restrictTo = (coarseLvl) => {
-            const d = 1 << coarseLvl;
+            const [wx, wy, wz] = wgLvl(coarseLvl);
             const off = this._allocPush(coarseLvl, 0, 0.0, 0.0);
             pass.setPipeline(this.pipeMgRestrict);
             pass.setBindGroup(0, this.bgMg, [off]);
-            pass.dispatchWorkgroups(gx / d, gy / d, gz / d);
+            pass.dispatchWorkgroups(wx, wy, wz);
         };
         const prolongTo = (fineLvl) => {
-            const d = 1 << fineLvl;
+            const [wx, wy, wz] = wgLvl(fineLvl);
             const off = this._allocPush(fineLvl, 0, 0.0, 0.0);
             pass.setPipeline(this.pipeMgProlong);
             pass.setBindGroup(0, this.bgMg, [off]);
-            pass.dispatchWorkgroups(gx / d, gy / d, gz / d);
+            pass.dispatchWorkgroups(wx, wy, wz);
         };
         const coarseVCycle = () => {
             smoothLvl(1, 2);

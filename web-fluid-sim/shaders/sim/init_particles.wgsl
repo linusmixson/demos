@@ -21,6 +21,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         bmax = DROP_POOL_MAX;
     }
 
+    // Keep initial water box strictly inside interior cells [1..GRID-2] on both 192^3 and 96^3
+    bmin = max(bmin, DOMAIN_MIN + vec3<f32>(WALL_PAD + 0.002));
+    bmax = min(bmax, DOMAIN_MAX - vec3<f32>(WALL_PAD + 0.002));
+
     let ext = bmax - bmin;
     let vol = ext.x * ext.y * ext.z;
     let spacing = pow(vol / f32(max(sim.num_particles, 1u)), 1.0 / 3.0);

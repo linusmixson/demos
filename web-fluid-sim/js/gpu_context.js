@@ -4,6 +4,7 @@
 // =============================================================================
 
 import { detectHardwareProfile } from './hardware_grader.js';
+import { GRID_PROFILES, buildGridProfileWgsl } from './hose_physics.js';
 
 export const PARTICLES_MIN = 250_000;
 export const DEFAULT_PARTICLES = 8_000_000;
@@ -21,6 +22,9 @@ export class GpuContext {
         this.adapterInfo = 'WebGPU';
         this.maxParticles = DEFAULT_PARTICLES;
         this.defaultParticles = DEFAULT_PARTICLES;
+        this.minParticles = PARTICLES_MIN;
+        this.grid = GRID_PROFILES.DESKTOP;
+        this.mobileFast = false;
         this.maxWorkgroupStorage = 16384;
         this.supportedFeatures = [];
         this.hasTimestampQuery = false;
@@ -94,6 +98,9 @@ export class GpuContext {
         });
         this.maxParticles = this.hardwareProfile.maxParticles;
         this.defaultParticles = this.hardwareProfile.initialParticles;
+        this.minParticles = this.hardwareProfile.minParticles;
+        this.grid = this.hardwareProfile.grid;
+        this.mobileFast = this.hardwareProfile.mobileFast;
 
         this.context = canvas.getContext('webgpu');
         if (!this.context) {
@@ -113,11 +120,18 @@ export class GpuContext {
             }
         });
 
-        // Preload shared WGSL headers once
+        // Preload shared WGSL headers once; desktop 192x128x128 uses common.wgsl verbatim!
         [this._commonWgsl, this._simPhysicsWgsl] = await Promise.all([
             this._fetchText('./shaders/common.wgsl'),
             this._fetchText('./shaders/sim/sim_physics.wgsl'),
         ]);
+        if (this.grid.GRID_X !== GRID_PROFILES.DESKTOP.GRID_X) {
+            const re = /\/\/ >>> GRID_PROFILE_BEGIN >>>[\s\S]*?\/\/ <<< GRID_PROFILE_END <<</;
+            if (!re.test(this._commonWgsl)) {
+                throw new Error('Missing GRID_PROFILE_BEGIN/END markers in common.wgsl');
+            }
+            this._commonWgsl = this._commonWgsl.replace(re, buildGridProfileWgsl(this.grid));
+        }
     }
 
     configureCanvas() {

@@ -6,6 +6,7 @@
 
 override VIZ_MODE_SPEC: u32 = 0u;
 override HAS_TOOL_SPEC: u32 = 0u;
+override MOBILE_FAST_SPEC: u32 = 0u;
 
 @group(0) @binding(0) var<uniform> ren: RenderUBO;
 @group(0) @binding(1) var lin_sampler: sampler;
@@ -40,6 +41,28 @@ const SUN_DIR: vec3<f32> = vec3<f32>(0.5168470, 0.7656993, 0.3828496); // normal
 const RIM_DIR: vec3<f32> = vec3<f32>(-0.6885921, 0.4253069, -0.5873286); // normalize(-0.68, 0.42, -0.58)
 const SUN_COL: vec3<f32> = vec3<f32>(1.22, 1.15, 1.05);
 const RIM_COL: vec3<f32> = vec3<f32>(0.30, 0.62, 1.00);
+
+// Fast integer-power helpers (pure FP32 FMA multiplies — eliminates ~20 SFU pow() stalls!)
+fn pow2(x: f32) -> f32 { return x * x; }
+fn pow4(x: f32) -> f32 { let x2 = x * x; return x2 * x2; }
+fn pow5(x: f32) -> f32 { let x2 = x * x; return x2 * x2 * x; }
+fn pow10(x: f32) -> f32 { let x5 = pow5(x); return x5 * x5; }
+fn pow18(x: f32) -> f32 { let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; return x8 * x8 * x2; }
+fn pow30(x: f32) -> f32 { let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8; return x16 * x8 * x4 * x2; }
+fn pow48(x: f32) -> f32 { let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8; return x16 * x16 * x16; }
+fn pow64(x: f32) -> f32 { let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8; let x32 = x16 * x16; return x32 * x32; }
+fn pow80(x: f32) -> f32 { let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8; let x32 = x16 * x16; return (x32 * x32) * x16; }
+fn pow96(x: f32) -> f32 { let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8; let x32 = x16 * x16; return x32 * x32 * x32; }
+fn pow220(x: f32) -> f32 {
+    let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8;
+    let x32 = x16 * x16; let x64 = x32 * x32; let x128 = x64 * x64;
+    return x128 * x64 * x16 * x8 * x4;
+}
+fn pow240(x: f32) -> f32 {
+    let x2 = x * x; let x4 = x2 * x2; let x8 = x4 * x4; let x16 = x8 * x8;
+    let x32 = x16 * x16; let x64 = x32 * x32; let x128 = x64 * x64;
+    return x128 * x64 * x32 * x16;
+}
 
 fn isFluidDepth(rel_d: f32) -> bool {
     return abs(rel_d) < 50.0;
@@ -96,10 +119,15 @@ fn boxNormal(p: vec3<f32>, bmin: vec3<f32>, bmax: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(0.0, 0.0, sign(d.z));
 }
 
-fn boxEdgeMask(p: vec3<f32>, bmin: vec3<f32>, bmax: vec3<f32>, width: f32) -> f32 {
+// Analytical pixel-footprint antialiased wireframe edge mask (zero staircasing at any distance/DPR!)
+fn boxEdgeMaskAA(p: vec3<f32>, bmin: vec3<f32>, bmax: vec3<f32>, width: f32, px_w: f32) -> f32 {
     let d = min(abs(p - bmin), abs(p - bmax));
     let e = min(min(max(d.x, d.y), max(d.y, d.z)), max(d.x, d.z));
-    return 1.0 - smoothstep(width * 0.45, width, e);
+    let half_w = max(width, px_w * 1.45);
+    let aa = max(px_w * 0.95, half_w * 0.45);
+    let cov = 1.0 - smoothstep(max(half_w - aa, 0.0), half_w + aa * 0.65, e);
+    let thin_fade = clamp(width / max(half_w, 1.0e-5), 0.42, 1.0);
+    return cov * thin_fade;
 }
 
 struct NozzleHit {
@@ -232,40 +260,58 @@ fn sampleStudioSky(rd: vec3<f32>) -> vec3<f32> {
     }
 
     let sun_amt = max(dot(rd, SUN_DIR), 0.0);
-    col += SUN_COL * (pow(sun_amt, 18.0) * 0.14 + pow(sun_amt, 220.0) * 2.5);
+    col += SUN_COL * (pow18(sun_amt) * 0.14 + pow220(sun_amt) * 2.5);
     let rim_amt = max(dot(rd, RIM_DIR), 0.0);
-    col += RIM_COL * pow(rim_amt, 10.0) * 0.20;
+    col += RIM_COL * pow10(rim_amt) * 0.20;
     return col;
 }
 
-fn shadeFloor(p: vec3<f32>, rd: vec3<f32>, viz_mode: u32) -> vec3<f32> {
+fn shadeFloor(p: vec3<f32>, rd: vec3<f32>, viz_mode: u32, is_refract: bool) -> vec3<f32> {
     let dist = length(p.xz - vec2<f32>(3.0, 2.0));
     var base = mix(vec3<f32>(0.011, 0.016, 0.026), vec3<f32>(0.005, 0.008, 0.014), smoothstep(2.5, 16.0, dist));
 
+    // Analytical grazing-aware band-limited floor grid AA (zero moire on 3x OLED phones & desktop!)
     let ray_len = length(p - ren.cam_pos.xyz);
-    let fw = clamp(ray_len * 0.0030 + 0.008, 0.008, 0.16);
+    let px_w = ray_len / max(ren.cam_pos.w, 1.0);
+    let graze = 1.0 / max(abs(rd.y), 0.14);
+    let fw_maj = px_w * clamp(graze * 0.65, 1.0, 6.0);
     let g_maj = abs(fract(p.xz - 0.5) - 0.5);
-    let maj_line = 1.0 - smoothstep(fw * 0.4, fw * 1.4, min(g_maj.x, g_maj.y));
-    let g_min = abs(fract(p.xz * 4.0 - 0.5) - 0.5);
-    let fw_min = clamp(fw * 4.0, 0.025, 0.35);
-    let min_line = (1.0 - smoothstep(fw_min * 0.35, fw_min * 1.2, min(g_min.x, g_min.y))) *
-                   (1.0 - smoothstep(0.18, 0.34, fw_min));
+    let maj_w = max(0.010, fw_maj * 1.05);
+    let maj_aa = max(0.008, fw_maj * 0.85);
+    let maj_fade = (1.0 - smoothstep(0.22, 0.48, fw_maj)) * clamp(0.014 / maj_w, 0.25, 1.0);
+    let maj_line = (1.0 - smoothstep(max(maj_w - maj_aa, 0.0), maj_w + maj_aa, min(g_maj.x, g_maj.y))) * maj_fade;
+
+    var min_line: f32 = 0.0;
+    let fw_min = fw_maj * 4.0;
+    if (fw_min < 0.46) {
+        let g_min = abs(fract(p.xz * 4.0 - 0.5) - 0.5);
+        let min_w = max(0.025, fw_min * 1.05);
+        let min_aa = max(0.020, fw_min * 0.85);
+        let min_fade = (1.0 - smoothstep(0.16, 0.44, fw_min)) * clamp(0.032 / min_w, 0.25, 1.0);
+        min_line = (1.0 - smoothstep(max(min_w - min_aa, 0.0), min_w + min_aa, min(g_min.x, g_min.y))) * min_fade;
+    }
+
     let grid_fade = exp(-dist * 0.105);
     base += vec3<f32>(0.016, 0.032, 0.056) * min_line * 0.30 * grid_fade;
     base += vec3<f32>(0.034, 0.068, 0.112) * maj_line * 0.58 * grid_fade;
 
-    if (p.x >= -1.2 && p.x <= 7.2 && p.z >= -1.2 && p.z <= 5.2) {
+    let do_vol_floor = !(MOBILE_FAST_SPEC != 0u && is_refract);
+    if (do_vol_floor && p.x >= -1.2 && p.x <= 7.2 && p.z >= -1.2 && p.z <= 5.2) {
         // Strict interior tank footprint mask (v11.7): zero outside cyan caustic/air bleed!
         let edge_d      = min(p.xz - DOMAIN_MIN.xz, DOMAIN_MAX.xz - p.xz);
         let inside_tank = smoothstep(0.005, 0.045, min(edge_d.x, edge_d.y));
+        let fast_taps   = (MOBILE_FAST_SPEC != 0u) || is_refract;
+        let n_taps: i32 = select(4, 2, fast_taps);
+        let tap_step    = select(0.52, 0.95, fast_taps);
+        let tap_occ     = select(0.36, 0.72, fast_taps);
         var fluid_occ: f32 = 0.0;
         var caust_acc: f32 = 0.0;
-        for (var i: i32 = 1; i <= 4; i = i + 1) {
-            let sp = p + SUN_DIR * (f32(i) * 0.52);
+        for (var i: i32 = 1; i <= n_taps; i = i + 1) {
+            let sp = p + SUN_DIR * (f32(i) * tap_step);
             if (all(sp >= DOMAIN_MIN) && all(sp <= DOMAIN_MAX)) {
                 let uvw = (sp - DOMAIN_MIN) / (DOMAIN_MAX - DOMAIN_MIN);
                 let phi = textureSampleLevel(tex_aux_vol, lin_sampler, uvw, 0.0).r;
-                fluid_occ += phi * 0.36;
+                fluid_occ += phi * tap_occ;
                 if (inside_tank > 0.0) {
                     let iface = phi * (1.0 - phi) * 4.0;
                     let wave = sin(sp.x * 11.0 + ren.domain_max.w * 4.0) *
@@ -277,27 +323,37 @@ fn shadeFloor(p: vec3<f32>, rd: vec3<f32>, viz_mode: u32) -> vec3<f32> {
         base *= mix(0.38, 1.0, exp(-fluid_occ * 1.1));
 
         if (inside_tank > 0.0 && viz_mode != VIZ_AIR_VOLUME && caust_acc > 0.01) {
-            let n_c = max(noise3(vec3<f32>(p.xz * 4.5, ren.domain_max.w * 1.4)), 0.0);
-            let caust = clamp(caust_acc * 0.65, 0.0, 1.0) * pow(n_c, 1.5);
-            base += vec3<f32>(0.05, 0.38, 0.56) * caust * 0.90 * inside_tank;
+            if (fast_taps) {
+                let cw = 0.5 + 0.5 * sin(p.x * 9.5 + ren.domain_max.w * 2.8) * cos(p.z * 9.5 - ren.domain_max.w * 2.2);
+                let caust = clamp(caust_acc * 1.10, 0.0, 1.0) * (0.35 + 0.65 * cw * cw);
+                base += vec3<f32>(0.05, 0.38, 0.56) * caust * 0.78 * inside_tank;
+            } else {
+                let n_c = max(noise3(vec3<f32>(p.xz * 4.5, ren.domain_max.w * 1.4)), 0.0);
+                let caust = clamp(caust_acc * 0.65, 0.0, 1.0) * (n_c * sqrt(n_c));
+                base += vec3<f32>(0.05, 0.38, 0.56) * caust * 0.90 * inside_tank;
+            }
         }
 
-        if (inside_tank > 0.0 && viz_mode != VIZ_FLUID_ONLY) {
+        if (!fast_taps && inside_tank > 0.0 && viz_mode != VIZ_FLUID_ONLY) {
             let uvw_low = clamp((vec3<f32>(p.x, 0.35, p.z) - DOMAIN_MIN) / (DOMAIN_MAX - DOMAIN_MIN), vec3<f32>(0.0), vec3<f32>(1.0));
             let dp_low = textureSampleLevel(tex_air_vol, lin_sampler, uvw_low, 0.0).r / max(ren.render_params.x, 0.25);
             base += airPressureColor(dp_low) * smoothstep(0.10, 0.85, abs(dp_low)) * 0.075 * inside_tank;
         }
     }
 
-    let R = reflect(rd, vec3<f32>(0.0, 1.0, 0.0));
-    let fres = 0.025 + 0.18 * pow(1.0 - clamp(-rd.y, 0.0, 1.0), 4.0);
-    base += sampleStudioSky(R) * fres * 0.32;
+    if (!is_refract) {
+        let R = reflect(rd, vec3<f32>(0.0, 1.0, 0.0));
+        let fres = 0.025 + 0.18 * pow4(1.0 - clamp(-rd.y, 0.0, 1.0));
+        base += sampleStudioSky(R) * fres * 0.32;
+    }
 
     let fog = 1.0 - exp(-dist * 0.048);
-    return mix(base, sampleStudioSky(vec3<f32>(rd.x, max(rd.y, 0.0), rd.z)), clamp(fog * 0.85, 0.0, 0.92));
+    // Horizon fog color directly (avoids a second full sampleStudioSky() on every floor pixel!)
+    let fog_col = vec3<f32>(0.013, 0.023, 0.043);
+    return mix(base, fog_col, clamp(fog * 0.85, 0.0, 0.92));
 }
 
-fn traceBackground(ro: vec3<f32>, rd: vec3<f32>, viz_mode: u32) -> vec4<f32> {
+fn traceBackground(ro: vec3<f32>, rd: vec3<f32>, viz_mode: u32, is_refract: bool) -> vec4<f32> {
     var col = sampleStudioSky(rd);
     var t_bg: f32 = 1.0e5;
 
@@ -305,7 +361,7 @@ fn traceBackground(ro: vec3<f32>, rd: vec3<f32>, viz_mode: u32) -> vec4<f32> {
         let tf = (-0.005 - ro.y) / rd.y;
         if (tf > 0.001 && tf < 120.0) {
             t_bg = tf;
-            col = shadeFloor(ro + rd * tf, rd, viz_mode);
+            col = shadeFloor(ro + rd * tf, rd, viz_mode, is_refract);
         }
     }
 
@@ -314,9 +370,14 @@ fn traceBackground(ro: vec3<f32>, rd: vec3<f32>, viz_mode: u32) -> vec4<f32> {
         let p_back = ro + rd * box_t.y;
         let n_back = boxNormal(p_back, DOMAIN_MIN, DOMAIN_MAX);
         let wall_uv = select(select(p_back.xy, p_back.xz, abs(n_back.y) > 0.5), p_back.zy, abs(n_back.x) > 0.5);
+        let px_w = box_t.y / max(ren.cam_pos.w, 1.0);
+        let wall_fw = (px_w * 2.0) / max(abs(dot(rd, n_back)), 0.20);
         let g = abs(fract(wall_uv * 2.0 - 0.5) - 0.5);
-        let line = 1.0 - smoothstep(0.010, 0.028, min(g.x, g.y));
-        let edge = boxEdgeMask(p_back, DOMAIN_MIN, DOMAIN_MAX, 0.026);
+        let lw = max(0.020, wall_fw * 1.10);
+        let laa = max(0.012, wall_fw * 0.85);
+        let lfade = (1.0 - smoothstep(0.18, 0.45, wall_fw)) * clamp(0.024 / lw, 0.35, 1.0);
+        let line = (1.0 - smoothstep(max(lw - laa, 0.0), lw + laa, min(g.x, g.y))) * lfade;
+        let edge = boxEdgeMaskAA(p_back, DOMAIN_MIN, DOMAIN_MAX, 0.026, px_w);
 
         col = mix(col, vec3<f32>(0.012, 0.024, 0.044), 0.24);
         col += vec3<f32>(0.045, 0.115, 0.185) * line * 0.20;
@@ -338,20 +399,31 @@ fn reconstructViewPos(uv: vec2<f32>, lin_depth: f32) -> vec3<f32> {
     );
 }
 
+struct FluidNormalInfo {
+    n_view: vec3<f32>,
+    n_fluid: i32,
+};
+
 fn computeFluidNormalView(
     pix: vec2<i32>, max_pix: vec2<i32>, uv: vec2<f32>, texel: vec2<f32>,
     center_rel_d: f32, ref_depth: f32, center_vpos: vec3<f32>, view_ray: vec3<f32>
-) -> vec3<f32> {
+) -> FluidNormalInfo {
     let d_l = textureLoad(tex_fluid_smooth, clamp(pix - vec2<i32>(1, 0), vec2<i32>(0), max_pix), 0).r;
     let d_r = textureLoad(tex_fluid_smooth, clamp(pix + vec2<i32>(1, 0), vec2<i32>(0), max_pix), 0).r;
     let d_u = textureLoad(tex_fluid_smooth, clamp(pix - vec2<i32>(0, 1), vec2<i32>(0), max_pix), 0).r;
     let d_d = textureLoad(tex_fluid_smooth, clamp(pix + vec2<i32>(0, 1), vec2<i32>(0), max_pix), 0).r;
 
+    let is_l = isFluidDepth(d_l);
+    let is_r = isFluidDepth(d_r);
+    let is_u = isFluidDepth(d_u);
+    let is_d = isFluidDepth(d_d);
+    let n_fluid = select(0, 1, is_l) + select(0, 1, is_r) + select(0, 1, is_u) + select(0, 1, is_d);
+
     let max_jump: f32 = 0.20;
-    let use_r = isFluidDepth(d_r) && abs(d_r - center_rel_d) < max_jump;
-    let use_l = isFluidDepth(d_l) && abs(d_l - center_rel_d) < max_jump;
-    let use_d = isFluidDepth(d_d) && abs(d_d - center_rel_d) < max_jump;
-    let use_u = isFluidDepth(d_u) && abs(d_u - center_rel_d) < max_jump;
+    let use_r = is_r && abs(d_r - center_rel_d) < max_jump;
+    let use_l = is_l && abs(d_l - center_rel_d) < max_jump;
+    let use_d = is_d && abs(d_d - center_rel_d) < max_jump;
+    let use_u = is_u && abs(d_u - center_rel_d) < max_jump;
 
     var dpx: vec3<f32>;
     if (use_r && use_l) {
@@ -365,7 +437,7 @@ fn computeFluidNormalView(
     } else if (use_l) {
         dpx = center_vpos - reconstructViewPos(uv - vec2<f32>(texel.x, 0.0), d_l + ref_depth);
     } else {
-        return normalize(-view_ray + vec3<f32>(0.0, 0.24, 0.0));
+        return FluidNormalInfo(normalize(-view_ray + vec3<f32>(0.0, 0.24, 0.0)), n_fluid);
     }
 
     var dpy: vec3<f32>;
@@ -380,21 +452,30 @@ fn computeFluidNormalView(
     } else if (use_u) {
         dpy = center_vpos - reconstructViewPos(uv - vec2<f32>(0.0, texel.y), d_u + ref_depth);
     } else {
-        return normalize(-view_ray + vec3<f32>(0.0, 0.24, 0.0));
+        return FluidNormalInfo(normalize(-view_ray + vec3<f32>(0.0, 0.24, 0.0)), n_fluid);
     }
 
     var n = cross(dpy, dpx);
     let nlen = length(n);
-    if (nlen < 1.0e-7) { return normalize(-view_ray); }
+    if (nlen < 1.0e-7) { return FluidNormalInfo(normalize(-view_ray), n_fluid); }
     n /= nlen;
     if (n.z < 0.0) { n = -n; }
-    return n;
+    return FluidNormalInfo(n, n_fluid);
+}
+
+fn silhouetteEdgeCov(n_fluid: i32, raw_thick: f32) -> f32 {
+    if (n_fluid >= 4) { return 1.0; }
+    let t = smoothstep(0.03, 0.24, raw_thick);
+    if (n_fluid == 3) { return mix(0.74, 0.92, t); }
+    if (n_fluid == 2) { return mix(0.50, 0.74, t); }
+    if (n_fluid == 1) { return mix(0.30, 0.54, t); }
+    return mix(0.24, 0.46, t);
 }
 
 fn shadeRealisticWater(
     world_pos: vec3<f32>, N_world: vec3<f32>, ray_dir: vec3<f32>,
     fluid_smooth: vec4<f32>, thick_sample: vec2<f32>, bg_direct: vec3<f32>,
-    viz_mode: u32
+    viz_mode: u32, n_fluid: i32
 ) -> vec3<f32> {
     let speed     = fluid_smooth.g;
     let foam_sim  = clamp(fluid_smooth.b, 0.0, 1.0);
@@ -405,9 +486,12 @@ fn shadeRealisticWater(
     let sigma_a = vec3<f32>(0.62, 0.165, 0.052);
     let transmittance = exp(-sigma_a * thickness);
 
-    var refr_dir = refract(ray_dir, N_world, 1.0 / 1.333);
-    if (length(refr_dir) < 0.01) { refr_dir = ray_dir; }
-    let bg_refr = traceBackground(world_pos + refr_dir * 0.04, normalize(refr_dir), viz_mode).rgb;
+    var bg_refr = vec3<f32>(0.010, 0.020, 0.036);
+    if (transmittance.b >= 0.06) {
+        var refr_dir = refract(ray_dir, N_world, 1.0 / 1.333);
+        if (length(refr_dir) < 0.01) { refr_dir = ray_dir; }
+        bg_refr = traceBackground(world_pos + refr_dir * 0.04, normalize(refr_dir), viz_mode, true).rgb;
+    }
 
     let deep_scatter = vec3<f32>(0.008, 0.062, 0.155);
     let thin_scatter = vec3<f32>(0.045, 0.440, 0.620);
@@ -415,22 +499,23 @@ fn shadeRealisticWater(
     let scatter_col = mix(deep_scatter, thin_scatter, thin_factor);
 
     let ndl = max(dot(N_world, SUN_DIR), 0.0);
-    let sss_back  = pow(clamp(dot(ray_dir, SUN_DIR), 0.0, 1.0), 3.0) * exp(-thickness * 0.65);
+    let back_d = clamp(dot(ray_dir, SUN_DIR), 0.0, 1.0);
+    let sss_back  = (back_d * back_d * back_d) * exp(-thickness * 0.65);
     let sss_crest = (0.32 + 0.68 * ndl) * thin_factor;
     let sss = vec3<f32>(0.06, 0.54, 0.70) * (sss_back * 0.55 + sss_crest * 0.28);
 
     let body = bg_refr * transmittance * 0.88 + scatter_col * (1.0 - transmittance * 0.82) + sss;
 
     let cos_theta = clamp(dot(N_world, -ray_dir), 0.0, 1.0);
-    let fresnel = 0.022 + 0.978 * pow(1.0 - cos_theta, 5.0);
+    let fresnel = 0.022 + 0.978 * pow5(1.0 - cos_theta);
     let R = reflect(ray_dir, N_world);
     let env_refl = sampleStudioSky(R);
 
     let H_sun = normalize(SUN_DIR - ray_dir);
-    let spec_sun = pow(max(dot(N_world, H_sun), 0.0), 240.0) * 3.6 +
-                   pow(max(dot(N_world, H_sun), 0.0), 30.0)  * 0.18;
+    let ndh_s = max(dot(N_world, H_sun), 0.0);
+    let spec_sun = pow240(ndh_s) * 3.6 + pow30(ndh_s) * 0.18;
     let H_rim = normalize(RIM_DIR - ray_dir);
-    let spec_rim = pow(max(dot(N_world, H_rim), 0.0), 48.0) * 0.58;
+    let spec_rim = pow48(max(dot(N_world, H_rim), 0.0)) * 0.58;
 
     var air_sheen = vec3<f32>(0.0);
     if (viz_mode == VIZ_COMBINED) {
@@ -460,7 +545,8 @@ fn shadeRealisticWater(
     let foam_col = vec3<f32>(0.86, 0.95, 1.00) * (0.30 + 0.72 * wrap_sun) + RIM_COL * wrap_rim * 0.24;
 
     let shaded = mix(water_col, foam_col, foam_amt);
-    let droplet_alpha = clamp(0.42 + 0.58 * smoothstep(0.015, 0.14, raw_thick) + fresnel * 0.35, 0.0, 1.0);
+    let edge_cov = silhouetteEdgeCov(n_fluid, raw_thick);
+    let droplet_alpha = clamp(0.42 + 0.58 * smoothstep(0.015, 0.14, raw_thick) + fresnel * 0.35, 0.0, 1.0) * edge_cov;
     return mix(bg_direct, shaded, droplet_alpha);
 }
 
@@ -558,9 +644,12 @@ fn shadeBaffleWall(ro: vec3<f32>, rd: vec3<f32>, t_hit: f32, bmin: vec3<f32>, bm
     var n = boxNormal(p, bmin, bmax);
     if (dot(n, rd) > 0.0) { n = -n; }
 
-    let fres = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 3.0);
-    let edge = boxEdgeMask(p, bmin, bmax, 0.035);
-    let bottom_lip = 1.0 - smoothstep(0.01, 0.045, abs(p.y - bmin.y));
+    let px_w = t_hit / max(ren.cam_pos.w, 1.0);
+    let fres_b = 1.0 - clamp(dot(n, -rd), 0.0, 1.0);
+    let fres = fres_b * fres_b * fres_b;
+    let edge = boxEdgeMaskAA(p, bmin, bmax, 0.035, px_w);
+    let lip_w = max(0.045, px_w * 1.8);
+    let bottom_lip = 1.0 - smoothstep(max(lip_w * 0.25, 0.01), lip_w, abs(p.y - bmin.y));
 
     let refl = sampleStudioSky(reflect(rd, n));
     var col = mix(vec3<f32>(0.10, 0.18, 0.28), refl * 1.15, 0.42 + 0.48 * fres);
@@ -575,7 +664,7 @@ fn shadeNozzle(p: vec3<f32>, n: vec3<f32>, rd: vec3<f32>, is_inner_ring: bool) -
     let _p = p;
     let ndl = max(dot(n, SUN_DIR), 0.0);
     let H = normalize(SUN_DIR - rd);
-    let spec = pow(max(dot(n, H), 0.0), 64.0);
+    let spec = pow64(max(dot(n, H), 0.0));
     var metal = vec3<f32>(0.12, 0.15, 0.20) * (0.45 + 0.95 * ndl) + vec3<f32>(0.55, 0.64, 0.76) * spec * 0.85;
     if (is_inner_ring) {
         metal = mix(metal, vec3<f32>(1.0, 0.44, 0.10) * 1.45, 0.78);
@@ -962,7 +1051,8 @@ fn shadeApertureDevice(base_col: vec3<f32>, ro: vec3<f32>, rd: vec3<f32>, t_flui
     var hit = false;
     var mat_id: f32 = 0.0;
 
-    for (var i: i32 = 0; i < 64; i = i + 1) {
+    let max_sdf_steps: i32 = select(64, 40, MOBILE_FAST_SPEC != 0u);
+    for (var i: i32 = 0; i < max_sdf_steps; i = i + 1) {
         if (t > t_max) { break; }
         let h = evalApertureSDF(ro + rd * t, &rig);
         if (h.x < 0.0022) {
@@ -981,12 +1071,14 @@ fn shadeApertureDevice(base_col: vec3<f32>, ro: vec3<f32>, rd: vec3<f32>, t_flui
     let R  = reflect(rd, N);
 
     var ao = clamp(0.50 + 0.50 * (evalApertureSDF(hp + N * (0.045 * rig.sc), &rig).x / (0.045 * rig.sc)), 0.35, 1.0);
-    ao *= clamp(0.60 + 0.40 * (evalApertureSDF(hp + N * (0.12 * rig.sc), &rig).x / (0.12 * rig.sc)), 0.55, 1.0);
+    if (MOBILE_FAST_SPEC == 0u) {
+        ao *= clamp(0.60 + 0.40 * (evalApertureSDF(hp + N * (0.12 * rig.sc), &rig).x / (0.12 * rig.sc)), 0.55, 1.0);
+    }
 
     let ndl  = max(dot(N, SUN_DIR), 0.0);
     let ndr  = max(dot(N, RIM_DIR), 0.0);
     let hemi = 0.5 + 0.5 * N.y;
-    let fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);
+    let fres = pow4(1.0 - clamp(dot(N, V), 0.0, 1.0));
     let H_sun = normalize(SUN_DIR + V);
     let env_r = sampleStudioSky(R);
 
@@ -1001,17 +1093,18 @@ fn shadeApertureDevice(base_col: vec3<f32>, ro: vec3<f32>, rd: vec3<f32>, t_flui
         led_c = mix(vec3<f32>(0.55, 0.40, 1.00), vec3<f32>(0.22, 0.91, 1.00), 0.38 + 0.32 * sin(rig.sim_t * 5.0 + hp.y * 4.0));
     }
 
+    let ndh = max(dot(N, H_sun), 0.0);
     var surf = vec3<f32>(0.0);
     if (mat_id < 1.5) {
         let albedo = vec3<f32>(0.84, 0.88, 0.93);
-        let spec = pow(max(dot(N, H_sun), 0.0), 96.0) * 1.45 + pow(max(dot(N, H_sun), 0.0), 18.0) * 0.22;
+        let spec = pow96(ndh) * 1.45 + pow18(ndh) * 0.22;
         surf = albedo * (0.28 + 0.32 * hemi + 0.82 * ndl) * ao
              + RIM_COL * ndr * 0.32 * ao
              + env_r * (0.08 + 0.42 * fres) * ao
              + SUN_COL * spec;
     } else if (mat_id < 2.5) {
         let albedo = vec3<f32>(0.11, 0.135, 0.175);
-        let spec = pow(max(dot(N, H_sun), 0.0), 48.0) * 1.15;
+        let spec = pow48(ndh) * 1.15;
         surf = albedo * (0.30 + 0.25 * hemi + 0.85 * ndl) * ao
              + env_r * (0.14 + 0.38 * fres) * ao
              + vec3<f32>(0.70, 0.78, 0.88) * spec;
@@ -1022,13 +1115,13 @@ fn shadeApertureDevice(base_col: vec3<f32>, ro: vec3<f32>, rd: vec3<f32>, t_flui
         surf = mix(led_c, vec3<f32>(1.0, 0.96, 0.90), 0.22 + 0.28 * (1.0 - fres)) * (1.45 * pulse);
     } else if (mat_id < 5.5) {
         let albedo = vec3<f32>(0.052, 0.062, 0.078);
-        let spec = pow(max(dot(N, H_sun), 0.0), 18.0) * 0.28;
+        let spec = pow18(ndh) * 0.28;
         surf = albedo * (0.32 + 0.30 * hemi + 0.88 * ndl) * ao
              + RIM_COL * ndr * 0.26 * ao
              + env_r * (0.04 + 0.16 * fres)
              + vec3<f32>(0.45, 0.52, 0.62) * spec;
     } else {
-        let spec = pow(max(dot(N, H_sun), 0.0), 64.0) * 1.4;
+        let spec = pow64(ndh) * 1.4;
         surf = vec3<f32>(0.28, 0.34, 0.42) * (0.35 + 0.85 * ndl) + led_c * 0.25 + vec3<f32>(0.85, 0.92, 1.0) * spec;
     }
 
@@ -1165,9 +1258,17 @@ fn acesToneMap(x: vec3<f32>) -> vec3<f32> {
 }
 
 fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
-    return mix(lo, hi, step(vec3<f32>(0.0031308), c));
+    let c0 = max(c, vec3<f32>(0.0));
+    if (MOBILE_FAST_SPEC != 0u) {
+        // Exact 3-sqrt sRGB polynomial (<0.0005 error, sub-8-bit exact, zero pow()!)
+        let s1 = sqrt(c0);
+        let s2 = sqrt(s1);
+        let s3 = sqrt(s2);
+        return clamp(0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.0225411470 * c0, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let lo = c0 * 12.92;
+    let hi = 1.055 * pow(c0, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3<f32>(0.0031308), c0));
 }
 
 // =============================================================================
@@ -1208,14 +1309,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         noz = intersectNozzle(ray_orig, ray_dir);
     }
 
-    // 1. Sample smoothed fluid buffer via exact textureLoad (strictly clipped to glass tank!)
+    // 1. Sample smoothed fluid buffer via exact textureLoad ONLY inside tank bounds!
     let max_pix = vec2<i32>(max(W - 1, 0), max(H - 1, 0));
     let pix     = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), max_pix);
-    let fluid_smooth = select(vec4<f32>(1.0e4, 0.0, 0.0, 0.0), textureLoad(tex_fluid_smooth, pix, 0), hit_box);
+    var fluid_smooth = vec4<f32>(1.0e4, 0.0, 0.0, 0.0);
+    if (hit_box) {
+        fluid_smooth = textureLoad(tex_fluid_smooth, pix, 0);
+    }
     var has_fluid = hit_box && isFluidDepth(fluid_smooth.r);
     var t_fluid: f32 = 1.0e5;
     var fluid_world_pos = vec3<f32>(0.0);
     var fluid_N_world   = vec3<f32>(0.0, 1.0, 0.0);
+    var fluid_n_count: i32 = 4;
 
     var t_floor_fast: f32 = 1.0e5;
     if (ray_dir.y < -1.0e-4) {
@@ -1237,28 +1342,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         } else {
             fluid_world_pos = ray_orig + ray_dir * t_fluid;
             if (t_fluid < t_floor_fast + 0.05 || viz_mode == VIZ_AIR_VOLUME) {
-                let N_view = computeFluidNormalView(pix, max_pix, in.v_uv, texel, fluid_smooth.r, ref_depth, vpos, view_ray);
-                fluid_N_world = normalize((ren.inv_view * vec4<f32>(N_view, 0.0)).xyz);
+                let ninfo = computeFluidNormalView(pix, max_pix, in.v_uv, texel, fluid_smooth.r, ref_depth, vpos, view_ray);
+                fluid_N_world = normalize((ren.inv_view * vec4<f32>(ninfo.n_view, 0.0)).xyz);
+                fluid_n_count = ninfo.n_fluid;
             }
         }
     }
 
-    // 2. Trace background ONLY when visible (non-fluid, viz 2, or thin translucent spray!)
+    // 2. Trace background ONLY when visible (non-fluid, viz 2, thin spray, or 1px silhouette AA edge!)
     let fluid_visible = has_fluid && (t_fluid < t_floor_fast + 0.05);
     var fluid_thick = vec2<f32>(0.0);
     var need_bg = true;
     if (fluid_visible) {
         if (viz_mode == VIZ_COMBINED || viz_mode == VIZ_FLUID_ONLY) {
             fluid_thick = textureSampleLevel(tex_fluid_thick, lin_sampler, in.v_uv, 0.0).rg;
-            need_bg = (fluid_thick.r < 0.15);
+            need_bg = (fluid_thick.r < 0.15) || (fluid_n_count < 4);
         } else if (viz_mode == VIZ_PRESSURE_PARTICLES) {
-            need_bg = false;
+            need_bg = (fluid_n_count < 4);
         }
     }
 
     var color = vec3<f32>(0.0);
     if (need_bg) {
-        color = traceBackground(ray_orig, ray_dir, viz_mode).rgb;
+        color = traceBackground(ray_orig, ray_dir, viz_mode, false).rgb;
         if (hit_baffle && baf_t.x >= t_fluid && viz_mode != VIZ_AIR_VOLUME) {
             let baf = shadeBaffleWall(ray_orig, ray_dir, baf_t.x, DAM_BAFFLE_MIN, DAM_BAFFLE_MAX);
             color = mix(color, baf.rgb, baf.a);
@@ -1270,7 +1376,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (viz_mode == VIZ_COMBINED || viz_mode == VIZ_FLUID_ONLY) {
             color = shadeRealisticWater(
                 fluid_world_pos, fluid_N_world, ray_dir,
-                fluid_smooth, fluid_thick, color, viz_mode
+                fluid_smooth, fluid_thick, color, viz_mode, fluid_n_count
             );
         } else if (viz_mode == VIZ_PRESSURE_PARTICLES) {
             let raw_u = raster_vis[u32(pix.y * W + pix.x)];
@@ -1285,12 +1391,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let micro = select(0.0, clamp((fluid_smooth.r - fluid_raw.r) * 18.0, -0.22, 0.32), has_raw);
             let ndl = max(dot(fluid_N_world, SUN_DIR), 0.0);
             let H = normalize(SUN_DIR - ray_dir);
-            let spec = pow(max(dot(fluid_N_world, H), 0.0), 80.0);
-            let fres = pow(1.0 - clamp(dot(fluid_N_world, -ray_dir), 0.0, 1.0), 4.0);
+            let spec = pow80(max(dot(fluid_N_world, H), 0.0));
+            let fres = pow4(1.0 - clamp(dot(fluid_N_world, -ray_dir), 0.0, 1.0));
 
-            color = p_albedo * (0.40 + 0.74 * ndl + micro * 0.35)
-                  + SUN_COL * spec * 0.85
-                  + vec3<f32>(0.32, 0.66, 0.98) * fres * 0.26;
+            let p_shaded = p_albedo * (0.40 + 0.74 * ndl + micro * 0.35)
+                         + SUN_COL * spec * 0.85
+                         + vec3<f32>(0.32, 0.66, 0.98) * fres * 0.26;
+            color = mix(color, p_shaded, silhouetteEdgeCov(fluid_n_count, 0.20));
         }
     }
 
@@ -1360,12 +1467,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // 6. Front glass tank Fresnel sheen & architectural wireframe edges
+    // 6. Front glass tank Fresnel sheen & pixel-footprint-AA architectural wireframe edges
     if (hit_box && box_t.x > 0.0) {
         let p_front = ray_orig + ray_dir * box_t.x;
         let n_front = boxNormal(p_front, DOMAIN_MIN, DOMAIN_MAX);
-        let fres = pow(1.0 - clamp(dot(n_front, -ray_dir), 0.0, 1.0), 4.0);
-        let edge = boxEdgeMask(p_front, DOMAIN_MIN, DOMAIN_MAX, 0.024);
+        let px_w = box_t.x / max(ren.cam_pos.w, 1.0);
+        let fres = pow4(1.0 - clamp(dot(n_front, -ray_dir), 0.0, 1.0));
+        let edge = boxEdgeMaskAA(p_front, DOMAIN_MIN, DOMAIN_MAX, 0.024, px_w);
 
         color += sampleStudioSky(reflect(ray_dir, n_front)) * fres * 0.18;
         color = mix(color, vec3<f32>(0.50, 0.78, 0.96), edge * 0.66);
@@ -1378,11 +1486,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dither = (ign(in.pos.xy + vec2<f32>(17.0, 31.0)) - 0.5) / 255.0;
     display_srgb = clamp(display_srgb + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
 
-    let final_out = select(
-        display_srgb,
-        pow(max(display_srgb, vec3<f32>(0.0)), vec3<f32>(2.2)),
-        ren.render_params.z > 0.5
-    );
+    var final_out = display_srgb;
+    if (ren.render_params.z > 0.5) {
+        final_out = pow(max(display_srgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+    }
 
     return vec4<f32>(final_out, 1.0);
 }

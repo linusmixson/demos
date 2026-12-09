@@ -81,7 +81,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let spray_taper = mix(1.0, 0.64, smoothstep(0.28, 0.88, foam));
     let mode_scale = select(1.36 * spray_taper, 1.02, viz_mode == VIZ_PRESSURE_PARTICLES);
     let radius_w = base_r * mode_scale;
-    let r_px = clamp((radius_w * ren.cam_pos.w) / view_depth, 0.55, 5.2);
+    let max_r_px = select(5.2, 7.5, sim.mass_scale > 16.0);
+    let r_px = clamp((radius_w * ren.cam_pos.w) / view_depth, 0.55, max_r_px);
 
     let x0 = max(i32(floor(fx - r_px)), 0);
     let x1 = min(i32(ceil(fx + r_px)) - 1, W - 1);

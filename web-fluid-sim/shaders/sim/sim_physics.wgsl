@@ -20,8 +20,8 @@ const C_AIR: f32        = 22.0;
 const K_AIR: f32        = 9.68; // RHO_AIR * C_AIR * C_AIR
 const MAX_PRESSURE: f32 = 55.0;
 
-// Wall safety margin (keeps all particles strictly inside interior cells [1..GRID-2])
-const WALL_PAD: f32 = 0.03325; // CELL_SIZE + 0.002
+// Wall safety margin (keeps all particles strictly inside interior cells [1..GRID-2] on both 192^3 and 96^3)
+const WALL_PAD: f32 = CELL_SIZE + 0.002;
 
 // IEEE-754 bit-exact NaN/Inf check (immune to fast-math optimizations, no isnan/isinf needed)
 fn isBadFloat(x: f32) -> bool {

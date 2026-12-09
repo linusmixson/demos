@@ -62,8 +62,12 @@ fn sampleCoarseVoxel(c_coarse: vec3<i32>) -> CoarseSample {
     let check_bound = (c_coarse.x == 0 || c_coarse.x >= i32(VOL_X) - 1 ||
                        c_coarse.y == 0 || c_coarse.y >= i32(VOL_Y) - 1 ||
                        c_coarse.z == 0 || c_coarse.z >= i32(VOL_Z) - 1);
+    let inv_coarse = 0.5 * INV_CELL_SIZE;
+    let baf_x0 = i32(floor((DAM_BAFFLE_MIN.x - DOMAIN_MIN.x) * inv_coarse)) - 1;
+    let baf_x1 = i32(ceil((DAM_BAFFLE_MAX.x - DOMAIN_MIN.x) * inv_coarse)) + 1;
+    let baf_y0 = i32(floor((DAM_BAFFLE_MIN.y - DOMAIN_MIN.y) * inv_coarse)) - 1;
     let check_solid = (sim.scenario_id == SCENARIO_DAM_CHAMBER) &&
-                      (c_coarse.x >= 57 && c_coarse.x <= 63 && c_coarse.y >= 17);
+                      (c_coarse.x >= baf_x0 && c_coarse.x <= baf_x1 && c_coarse.y >= baf_y0);
 
     var acc = TapAccum(0.0, vec3<f32>(0.0), 0.0, 0.0, 0.0);
     accumTap(base,                          check_bound, check_solid, &acc);

@@ -18,9 +18,11 @@ fn particleBin(packedPos: vec2<u32>, shift: u32) -> u32 {
     let bz_dim = GRID_Z >> shift;
 
     let qx = packedPos.x & POS_MASK.x;
+    let y7 = packedPos.y & 127u;
+    let z7 = (packedPos.y >> 19u) & 127u;
     let bx = (qx * bx_dim) >> 20u;
-    let by = (packedPos.y >> shift) & (by_dim - 1u);
-    let bz = (packedPos.y >> (19u + shift)) & (bz_dim - 1u);
+    let by = (y7 * by_dim) >> 7u;
+    let bz = (z7 * bz_dim) >> 7u;
     return bx + bx_dim * (by + by_dim * bz);
 }
 

@@ -6,25 +6,28 @@
 // - Desktop browsers stay 100% unchanged at 8.0M unless sustained < 32 FPS
 // =============================================================================
 
-import { SIM, clamp } from './hose_physics.js';
+import { SIM, GRID_PROFILES, clamp } from './hose_physics.js';
 
+// Phone tiers run on the 8x-faster 96x64x64 mobile grid (~19 MB grid VRAM, 350K = 2.8M desktop density!)
+// Keep canvas DPR crisp (>= 1.25, start 1.50 on Retina OLED) — trade particles/MG/volumetrics, NEVER crush sharpness!
 const PHONE_TIERS = [
-    { particles: 250_000,   dpr: 0.85, mgMode: 'v1', sortEvery: 128, label: 'P0 · 250K' },
-    { particles: 500_000,   dpr: 1.00, mgMode: 'v1', sortEvery: 128, label: 'P1 · 500K' },
-    { particles: 750_000,   dpr: 1.15, mgMode: 'w1', sortEvery: 96,  label: 'P2 · 750K' },
-    { particles: 1_000_000, dpr: 1.35, mgMode: 'w1', sortEvery: 96,  label: 'P3 · 1.0M' },
-    { particles: 1_500_000, dpr: 1.35, mgMode: 'w1', sortEvery: 64,  label: 'P4 · 1.5M' },
-    { particles: 2_000_000, dpr: 1.50, mgMode: 'w1', sortEvery: 64,  label: 'P5 · 2.0M' },
-    { particles: 3_000_000, dpr: 1.50, mgMode: 'w1', sortEvery: 64,  label: 'P6 · 3.0M' },
+    { particles: 150_000,   dpr: 1.25, mgMode: 'v1', sortEvery: 0,  label: 'P0 · 150K' },
+    { particles: 250_000,   dpr: 1.35, mgMode: 'v1', sortEvery: 0,  label: 'P1 · 250K' },
+    { particles: 350_000,   dpr: 1.50, mgMode: 'v1', sortEvery: 0,  label: 'P2 · 350K' },
+    { particles: 500_000,   dpr: 1.50, mgMode: 'v1', sortEvery: 0,  label: 'P3 · 500K' },
+    { particles: 750_000,   dpr: 1.75, mgMode: 'w1', sortEvery: 96, label: 'P4 · 750K' },
+    { particles: 1_000_000, dpr: 1.75, mgMode: 'w1', sortEvery: 96, label: 'P5 · 1.0M' },
+    { particles: 1_500_000, dpr: 2.00, mgMode: 'w1', sortEvery: 64, label: 'P6 · 1.5M' },
 ];
 
+// Tablet tiers run on the 96x64x64 grid (750K = 6.0M desktop density, crisp Retina DPR, Jetsam-safe across all iPads!)
 const TABLET_TIERS = [
-    { particles: 250_000,   dpr: 0.90, mgMode: 'v1', sortEvery: 128, label: 'T0 · 250K' },
-    { particles: 500_000,   dpr: 1.00, mgMode: 'v1', sortEvery: 96,  label: 'T1 · 500K' },
-    { particles: 1_000_000, dpr: 1.25, mgMode: 'w1', sortEvery: 64,  label: 'T2 · 1.0M' },
-    { particles: 2_000_000, dpr: 1.50, mgMode: 'w1', sortEvery: 64,  label: 'T3 · 2.0M' },
-    { particles: 3_000_000, dpr: 1.50, mgMode: 'w1', sortEvery: 64,  label: 'T4 · 3.0M' },
-    { particles: 4_000_000, dpr: 1.50, mgMode: 'w1', sortEvery: 64,  label: 'T5 · 4.0M' },
+    { particles: 250_000,   dpr: 1.25, mgMode: 'v1', sortEvery: 0,  label: 'T0 · 250K' },
+    { particles: 500_000,   dpr: 1.35, mgMode: 'v1', sortEvery: 0,  label: 'T1 · 500K' },
+    { particles: 750_000,   dpr: 1.50, mgMode: 'v1', sortEvery: 96, label: 'T2 · 750K' },
+    { particles: 1_000_000, dpr: 1.50, mgMode: 'w1', sortEvery: 64, label: 'T3 · 1.0M' },
+    { particles: 1_500_000, dpr: 1.75, mgMode: 'w1', sortEvery: 64, label: 'T4 · 1.5M' },
+    { particles: 2_000_000, dpr: 2.00, mgMode: 'w1', sortEvery: 64, label: 'T5 · 2.0M' },
 ];
 
 const DESKTOP_TIERS = [
@@ -91,7 +94,7 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
         }
     }
 
-    // Safe VRAM particle budget (each particle bank = 8 B/particle; 4 banks total + ~140 MB grid)
+    // Safe VRAM particle budget & grid profile selection (desktop stays 100% 192x128x128 @ 8M!)
     const limitParticles = Math.floor(maxBindingBytes / 8);
     let maxParticlesCap = 64_000_000;
     let maxPixels = 1920 * 1080;
@@ -99,29 +102,37 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
     let targetFpsHigh = 56;
     let allowUpgrade = false;
     let isMobileUI = false;
+    let mobileFast = false;
+    let grid = GRID_PROFILES.DESKTOP;
     let rawTiers = DESKTOP_TIERS;
     let startParticles = 8_000_000;
 
     if (deviceClass === 'phone') {
         isMobileUI = true;
-        maxParticlesCap = 4_000_000; // safe under iOS Jetsam / Android WebGPU limits
-        maxPixels = 1280 * 960;
-        targetFpsLow = 42;
+        mobileFast = true;
+        grid = GRID_PROFILES.MOBILE;
+        maxParticlesCap = 2_000_000; // 2M on 96x64x64 == 16M desktop density, <40 MB total VRAM!
+        maxPixels = 1920 * 1080;     // Never silently crush 1.5x-2.0x Super Retina canvas sharpness!
+        targetFpsLow = 45;
         targetFpsHigh = 56;
         allowUpgrade = true;
         rawTiers = PHONE_TIERS;
-        startParticles = (deviceMemory > 0 && deviceMemory <= 4) ? 500_000 : 1_000_000;
+        startParticles = (deviceMemory > 0 && deviceMemory <= 4) ? 250_000 : 350_000;
     } else if (deviceClass === 'tablet') {
         isMobileUI = true;
-        maxParticlesCap = 8_000_000;
-        maxPixels = 1600 * 1200;
-        targetFpsLow = 42;
+        mobileFast = false;
+        grid = GRID_PROFILES.MOBILE;
+        maxParticlesCap = 4_000_000;
+        maxPixels = 1920 * 1200;
+        targetFpsLow = 45;
         targetFpsHigh = 56;
         allowUpgrade = true;
         rawTiers = TABLET_TIERS;
-        startParticles = 2_000_000;
+        startParticles = 750_000;
     } else if (deviceClass === 'desktop-constrained') {
         isMobileUI = false;
+        mobileFast = false;
+        grid = GRID_PROFILES.DESKTOP;
         maxParticlesCap = Math.min(16_000_000, limitParticles);
         maxPixels = 1920 * 1080;
         targetFpsLow = 32;
@@ -131,17 +142,29 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
         startParticles = isSoftwareGpu ? 500_000 : (maxBindingBytes < 64 * 1024 * 1024 ? 2_000_000 : 4_000_000);
     }
 
-    let maxParticles = Math.max(SIM.PARTICLES_MIN, Math.min(maxParticlesCap, limitParticles));
+    // Explicit query overrides for QA benchmarking (?grid=96|192, ?mobileFast=0|1)
+    const gridParam = qs.get('grid');
+    if (gridParam === '96') {
+        grid = GRID_PROFILES.MOBILE;
+    } else if (gridParam === '192') {
+        grid = GRID_PROFILES.DESKTOP;
+    }
+    const fastParam = qs.get('mobileFast');
+    if (fastParam === '1' || fastParam === 'true') mobileFast = true;
+    else if (fastParam === '0' || fastParam === 'false') mobileFast = false;
+
+    const minParticles = grid.PARTICLES_MIN;
+    let maxParticles = Math.max(minParticles, Math.min(maxParticlesCap, limitParticles));
     if (maxParticles >= 1_000_000) {
         maxParticles = Math.floor(maxParticles / 1_000_000) * 1_000_000;
     }
 
     // Filter tier ladder to strictly fit adapter's safe maxParticles
     const tiers = rawTiers
-        .filter((t) => t.particles >= SIM.PARTICLES_MIN && t.particles <= maxParticles)
+        .filter((t) => t.particles >= minParticles && t.particles <= maxParticles)
         .map((t) => ({ ...t }));
     if (tiers.length === 0) {
-        tiers.push({ particles: SIM.PARTICLES_MIN, dpr: 1.0, mgMode: 'v1', sortEvery: 128, label: 'MIN · 250K' });
+        tiers.push({ particles: minParticles, dpr: 1.0, mgMode: 'v1', sortEvery: 0, label: `MIN · ${Math.round(minParticles / 1000)}K` });
     }
 
     // Choose starting tier closest to startParticles (without exceeding startParticles)
@@ -157,7 +180,7 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
     if (pParam !== null) {
         const parsed = parseInt(pParam, 10);
         if (Number.isFinite(parsed) && parsed > 0) {
-            initialParticles = clamp(parsed, SIM.PARTICLES_MIN, maxParticles);
+            initialParticles = clamp(parsed, minParticles, maxParticles);
             userLocked = true;
         }
     }
@@ -167,6 +190,9 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
     return {
         deviceClass,
         isMobileUI,
+        mobileFast,
+        grid,
+        minParticles,
         isTouch: isTouch || forceMobile || forceTablet,
         isIOS,
         deviceMemory,

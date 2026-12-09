@@ -1,7 +1,9 @@
 // =============================================================================
-// Half-Resolution (W/2 x H/2) Volumetric 3D Air Pressure Raymarch
+// Volumetric 3D Air Pressure Raymarch (Dynamic Half-Res Desktop / Quarter-Res Mobile)
 // Includes v11.5 uniform-gated Underwater Air Cavity & Rising Bubbling Plume
 // =============================================================================
+
+override MOBILE_FAST_SPEC: u32 = 0u;
 
 @group(0) @binding(0) var<uniform> ren: RenderUBO;
 @group(0) @binding(1) var lin_sampler: sampler;
@@ -76,10 +78,11 @@ fn airPressureColor(p_norm: f32) -> vec3<f32> {
 @compute @workgroup_size(16, 16, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hpix = vec2<i32>(gid.xy);
-    let W  = i32(ren.viewport_viz.x + 0.5);
-    let H  = i32(ren.viewport_viz.y + 0.5);
-    let HW = max(W >> 1u, 1);
-    let HH = max(H >> 1u, 1);
+    let W  = max(i32(ren.viewport_viz.x + 0.5), 1);
+    let H  = max(i32(ren.viewport_viz.y + 0.5), 1);
+    let out_dim = vec2<i32>(textureDimensions(img_air_ray));
+    let HW = max(out_dim.x, 1);
+    let HH = max(out_dim.y, 1);
     if (hpix.x >= HW || hpix.y >= HH) {
         return;
     }
@@ -110,14 +113,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var t_fluid: f32 = 1.0e5;
     var has_fluid: bool = false;
 
-    // In modes 0 & 3, clip above-water ray cleanly to nearest fluid surface across 2x2 quad
+    // In modes 0 & 3, clip above-water ray cleanly to nearest fluid surface across footprint
     if (viz_mode != VIZ_AIR_VOLUME) {
-        let fbase = hpix * 2;
+        let step_xy = max(vec2<i32>(W / HW, H / HH), vec2<i32>(1));
+        let fbase = hpix * step_xy;
+        let tap_step = max(step_xy / vec2<i32>(2), vec2<i32>(1));
         let ref_d = ren.depth_bounds.w;
         var min_lin_d: f32 = 1.0e5;
         for (var dy: i32 = 0; dy < 2; dy = dy + 1) {
             for (var dx: i32 = 0; dx < 2; dx = dx + 1) {
-                let q = min(fbase + vec2<i32>(dx, dy), vec2<i32>(W - 1, H - 1));
+                let q = min(fbase + vec2<i32>(dx, dy) * tap_step, vec2<i32>(W - 1, H - 1));
                 let rd_val = textureLoad(tex_fluid_smooth, q, 0).r;
                 if (isFluidDepth(rd_val)) {
                     min_lin_d = min(min_lin_d, max(rd_val + ref_d, 0.05));
@@ -141,7 +146,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let n_steps: i32 = select(select(32, 44, viz_mode == VIZ_AIR_VOLUME), 28, viz_mode == VIZ_PRESSURE_PARTICLES);
+    let n_steps_desk: i32 = select(select(32, 44, viz_mode == VIZ_AIR_VOLUME), 28, viz_mode == VIZ_PRESSURE_PARTICLES);
+    let n_steps_mob:  i32 = select(select(20, 28, viz_mode == VIZ_AIR_VOLUME), 16, viz_mode == VIZ_PRESSURE_PARTICLES);
+    let n_steps:      i32 = select(n_steps_desk, n_steps_mob, MOBILE_FAST_SPEC != 0u);
     let opacity_mult: f32 = select(select(1.0, 1.08, viz_mode == VIZ_AIR_VOLUME), 0.50, viz_mode == VIZ_PRESSURE_PARTICLES);
     let max_alpha: f32 = select(0.82, 0.62, viz_mode == VIZ_PRESSURE_PARTICLES);
 
@@ -199,8 +206,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             var wisp: f32 = 0.0;
                             if (wisp_max > 0.0) {
                                 let u_dir = air.gba / air_spd;
-                                let n1 = noise3(p_w * 3.4 - u_dir * (sim_t * 4.0));
-                                wisp = smoothstep(0.54, 0.86, n1) * wisp_max;
+                                if (MOBILE_FAST_SPEC != 0u) {
+                                    let wp = p_w * 3.2 - u_dir * (sim_t * 3.8);
+                                    let n1 = 0.5 + 0.5 * sin(wp.x + cos(wp.y * 1.3 + wp.z));
+                                    wisp = smoothstep(0.55, 0.90, n1) * wisp_max;
+                                } else {
+                                    let n1 = noise3(p_w * 3.4 - u_dir * (sim_t * 4.0));
+                                    wisp = smoothstep(0.54, 0.86, n1) * wisp_max;
+                                }
                             }
 
                             let total_sigma = (p_dens + iso_shell + wisp + vort_glow) * air_mask;
@@ -245,7 +258,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let u_len   = u_end - u_start;
 
         if (u_len > 0.02) {
-            let N_SUB: i32 = 20;
+            let N_SUB: i32 = select(20, 12, MOBILE_FAST_SPEC != 0u);
             let u_dt    = u_len / f32(N_SUB);
             let u_jit   = ign(vec2<f32>(hpix) + vec2<f32>(19.0, 7.0));
             var t_u     = u_start + u_jit * u_dt;
@@ -290,11 +303,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             var bub_dens: f32 = 0.0;
                             var sparkle: f32  = 0.0;
                             if (rise_drive > 0.02) {
-                                let n_bub  = noise3(vec3<f32>(p_u.x * 7.2,  p_u.y * 5.6  - sim_t * 10.5, p_u.z * 7.2));
-                                let n_fine = noise3(vec3<f32>(p_u.x * 15.5, p_u.y * 13.0 - sim_t * 16.0, p_u.z * 15.5));
-                                let clus   = smoothstep(0.42, 0.78, n_bub);
-                                sparkle    = smoothstep(0.68, 0.92, n_fine) * clus;
-                                bub_dens   = rise_drive * (0.30 + 0.95 * clus + 0.55 * sparkle);
+                                if (MOBILE_FAST_SPEC != 0u) {
+                                    let bp = vec3<f32>(p_u.x * 6.5, p_u.y * 5.2 - sim_t * 10.5, p_u.z * 6.5);
+                                    let clus = smoothstep(0.35, 0.85, 0.5 + 0.5 * sin(bp.x + sin(bp.y)) * cos(bp.z - bp.y * 0.7));
+                                    sparkle  = clus * clus * 0.55;
+                                    bub_dens = rise_drive * (0.32 + 0.95 * clus + 0.45 * sparkle);
+                                } else {
+                                    let n_bub  = noise3(vec3<f32>(p_u.x * 7.2,  p_u.y * 5.6  - sim_t * 10.5, p_u.z * 7.2));
+                                    let n_fine = noise3(vec3<f32>(p_u.x * 15.5, p_u.y * 13.0 - sim_t * 16.0, p_u.z * 15.5));
+                                    let clus   = smoothstep(0.42, 0.78, n_bub);
+                                    sparkle    = smoothstep(0.68, 0.92, n_fine) * clus;
+                                    bub_dens   = rise_drive * (0.30 + 0.95 * clus + 0.55 * sparkle);
+                                }
                             }
 
                             let total_u = cav_dens + bub_dens;

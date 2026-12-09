@@ -63,9 +63,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // 1. Normalize fluid velocity & raw volume fraction (mass already scaled to 8M reference!)
+    // 1. Normalize fluid velocity & raw volume fraction (mass divided by GRID_VOL_RATIO in p2g.wgsl)
     let mass      = f32(max(im, 0)) / P2G_MASS_SCALE;
-    let rest_mass = scenarioRestMass(sim.scenario_id, 8000000u);
+    let rest_mass = scenarioRestMass(sim.scenario_id, 8000000u) / GRID_VOL_RATIO;
     let raw_phi   = clamp(mass / rest_mass, 0.0, 4.0);
 
     let pos          = cellCenter(c);

@@ -193,36 +193,50 @@ async function main() {
         return info;
     });
 
-    // 2. Mobile Portrait (390x844@3x, ?mobile=1) + Dock + HUD Open + Closed-Loop Active Hardware Grader
-    console.log('\n=== [2] Mobile Portrait (390x844@3x) & Closed-Loop Hardware Auto-Grader ===');
-    summary.mobilePortrait = await withChromePage({ width: 390, height: 844, dpr: 3, mobile: true, url: `${BASE_URL}/?mobile=1` }, async (cdp) => {
+    // 2. Mobile Portrait iPhone 15 Pro Max (430x932@3x, ?mobile=1&profile=1) + 96x64x64 GPU Profile + 2-Row Dock + Closed-Loop Grader
+    console.log('\n=== [2] Mobile Portrait iPhone 15 Pro Max (430x932@3x, 96x64x64) & Auto-Grader ===');
+    summary.mobilePortrait = await withChromePage({ width: 430, height: 932, dpr: 3, mobile: true, url: `${BASE_URL}/?mobile=1&profile=1` }, async (cdp) => {
         await cdp.eval(`window.__fluidSim.setAutoGrade(false); window.__fluidSim.waitFrames(65);`);
         const initInfo = await cdp.eval(`(() => {
             const st = window.__fluidSim.getState();
             const hud = window.__fluidSim.getHudState();
             const grade = window.__fluidSim.getHardwareGrade();
+            const passTimings = window.__fluidSim.getPassTimings();
             const dock = document.getElementById('mobile-dock');
             const dockRect = dock ? dock.getBoundingClientRect() : null;
             const dockDisplay = dock ? getComputedStyle(dock).display : 'missing';
-            return { st, hud, grade, dockDisplay, dockRect, scrollW: document.documentElement.scrollWidth };
+            return { st, hud, grade, passTimings, dockDisplay, dockRect, scrollW: document.documentElement.scrollWidth };
         })()`);
-        console.log('Mobile Portrait init:', {
+        console.log('Mobile 15 Pro Max init:', {
             deviceClass: initInfo.grade.deviceClass,
-            tierIndex: initInfo.grade.tierIndex,
+            grid: initInfo.st.grid || `${initInfo.grade.gridX}x${initInfo.grade.gridY}x${initInfo.grade.gridZ}`,
             N: initInfo.st.numParticles,
             maxN: initInfo.st.maxParticles,
+            canvas: `${initInfo.st.width}x${initInfo.st.height}`,
+            dprCap: initInfo.grade.dprCap,
+            mobileFast: initInfo.grade.mobileFast,
+            mgMode: initInfo.grade.mgMode,
             showHud: initInfo.hud.showHud,
             dockDisplay: initInfo.dockDisplay,
             scrollW: initInfo.scrollW,
+            gpu350k: initInfo.passTimings ? {
+                simAvgMs: initInfo.passTimings.simAvgMs,
+                renderAvgMs: initInfo.passTimings.renderAvgMs,
+                totalAvgMs: initInfo.passTimings.totalAvgMs,
+                compositeMs: initInfo.passTimings.passes?.fluid_composite?.avgMs,
+                g2pMs: initInfo.passTimings.passes?.g2p_raster?.avgMs,
+                mgMs: initInfo.passTimings.passes?.mg_wcycle?.avgMs,
+            } : null,
         });
         if (initInfo.grade.deviceClass !== 'phone') throw new Error(`Expected phone class, got ${initInfo.grade.deviceClass}`);
-        if (initInfo.st.numParticles !== 1000000) throw new Error(`Expected 1M phone start, got ${initInfo.st.numParticles}`);
-        if (initInfo.st.maxParticles > 4000000) throw new Error(`Expected phone cap <= 4M, got ${initInfo.st.maxParticles}`);
+        if (initInfo.st.numParticles !== 350000) throw new Error(`Expected 350K phone start on 96x64x64, got ${initInfo.st.numParticles}`);
+        if (initInfo.st.maxParticles > 2000000) throw new Error(`Expected phone cap <= 2M, got ${initInfo.st.maxParticles}`);
+        if (initInfo.grade.dprCap < 1.25) throw new Error(`Expected crisp phone dprCap >= 1.25, got ${initInfo.grade.dprCap}`);
         if (initInfo.hud.showHud !== false) throw new Error('Mobile shader HUD should start collapsed');
         if (initInfo.dockDisplay === 'none') throw new Error('Mobile #mobile-dock should be visible');
-        if (initInfo.scrollW > 392) throw new Error(`Horizontal overflow on 390px viewport: scrollW=${initInfo.scrollW}`);
+        if (initInfo.scrollW > 432) throw new Error(`Horizontal overflow on 430px viewport: scrollW=${initInfo.scrollW}`);
 
-        const shotClean = await saveShot(cdp, 'webgpu_mobile_portrait_clean.png', true);
+        const shotClean = await saveShot(cdp, 'webgpu_mobile_15pm_350k_aa.png', true);
 
         // Verify 2-row mobile tool dock: STIR -> VORTEX -> BLAST -> HOSE disabled/enabled & context labels
         const toolDockTrace = await cdp.eval(`(async () => {
@@ -309,37 +323,40 @@ async function main() {
         if (dockActions.beforeMode === dockActions.afterMode) throw new Error('Touch mode toggle did not change');
         if (dockActions.scAfter !== 1) throw new Error(`Expected scenario 1 after #mb-scene tap, got ${dockActions.scAfter}`);
 
-        // Closed-loop active hardware grader test: Downgrade -> 250K -> Upgrade -> Oscillation Lock -> Manual Lock
+        // Closed-loop active hardware grader test: Downgrade -> 150K (keeping DPR >= 1.25!) -> Upgrade -> Oscillation Lock -> Manual Lock
         const graderChecks = await cdp.eval(`(async () => {
             window.__fluidSim.setAutoGrade(true);
             const startGrade = window.__fluidSim.getHardwareGrade();
-            // 1. Force slow frames (40 ms -> 25 FPS) across several simulated steps to drive downgrade down to floor (250K)
+            // 1. Force slow frames (40 ms -> 25 FPS) to drive downgrade down to floor (150K)
             const downTrace = [];
             for (let step = 0; step < 10; step++) {
                 window.__fluidSim.simulateFrameTime(40.0);
                 await window.__fluidSim.waitFrames(6);
                 const g = window.__fluidSim.getHardwareGrade();
                 const n = window.__fluidSim.getState().numParticles;
-                downTrace.push({ tier: g.tierIndex, n, dprCap: g.dprCap, mgMode: g.mgMode, locked: g.oscillationLocked });
+                downTrace.push({ tier: g.tierIdx, n, dprCap: g.dprCap, mgMode: g.mgMode, locked: g.oscillationLocked });
             }
             const atBottom = { grade: window.__fluidSim.getHardwareGrade(), n: window.__fluidSim.getState().numParticles };
             return { startGrade, downTrace, atBottom };
         })()`);
         console.log('Grader downgrade trace:', JSON.stringify(graderChecks.atBottom));
-        if (graderChecks.atBottom.n !== 250000) {
-            throw new Error(`Expected downgrade to 250,000 floor, got ${graderChecks.atBottom.n} (trace=${JSON.stringify(graderChecks.downTrace)})`);
+        if (graderChecks.atBottom.n !== 150000) {
+            throw new Error(`Expected downgrade to 150,000 floor, got ${graderChecks.atBottom.n} (trace=${JSON.stringify(graderChecks.downTrace)})`);
+        }
+        if (graderChecks.atBottom.grade.dprCap < 1.25) {
+            throw new Error(`Phone floor must keep crisp dprCap >= 1.25 on 3x OLED, got ${graderChecks.atBottom.grade.dprCap}`);
         }
 
-        // Open HUD at 250K and screenshot to confirm smooth 250K continuum + crisp "250K" shader readout!
+        // Open HUD at 150K and screenshot to confirm smooth 150K water on 96x64x64 + crisp "150K" shader readout!
         await cdp.eval(`(async () => {
             window.__fluidSim.setHudVisible(true);
             await window.__fluidSim.waitFrames(10);
         })()`);
-        const shot250k = await saveShot(cdp, 'webgpu_mobile_250k_downgraded.png', true);
+        const shot150k = await saveShot(cdp, 'webgpu_mobile_150k_downgraded.png', true);
 
         const upAndLock = await cdp.eval(`(async () => {
             window.__fluidSim.setHudVisible(false);
-            // 2. Now simulate fast frames (12 ms -> 83 FPS) to trigger upgrade
+            // 2. Simulate fast frames (12 ms -> 83 FPS) to trigger upgrade
             for (let step = 0; step < 6; step++) {
                 window.__fluidSim.simulateFrameTime(12.0);
                 await window.__fluidSim.waitFrames(6);
@@ -353,36 +370,37 @@ async function main() {
             }
             const afterOsc = { grade: window.__fluidSim.getHardwareGrade(), n: window.__fluidSim.getState().numParticles };
 
-            // 4. Manual override lock: user sets particles -> grader must lock userLocked=true and never override
-            window.__fluidSim.setParticles(2000000);
-            await window.__fluidSim.waitFrames(10);
+            // 4. Manual override lock: user sets particles to 1.0M -> grader must lock userLocked=true and never override
+            window.__fluidSim.setParticles(1000000);
+            await window.__fluidSim.waitFrames(45);
+            const gpu1M = window.__fluidSim.getPassTimings();
             for (let step = 0; step < 4; step++) {
                 window.__fluidSim.simulateFrameTime(45.0);
                 await window.__fluidSim.waitFrames(6);
             }
-            const afterManual = { grade: window.__fluidSim.getHardwareGrade(), n: window.__fluidSim.getState().numParticles };
+            const afterManual = { grade: window.__fluidSim.getHardwareGrade(), n: window.__fluidSim.getState().numParticles, gpu1M };
             return { afterUp, afterOsc, afterManual };
         })()`);
         console.log('Grader upgrade/osc/manual:', {
             upN: upAndLock.afterUp.n,
-            upTier: upAndLock.afterUp.grade.tierIndex,
+            upTier: upAndLock.afterUp.grade.tierIdx,
             oscLocked: upAndLock.afterOsc.grade.oscillationLocked,
             oscReversals: upAndLock.afterOsc.grade.reversals,
             manualUserLocked: upAndLock.afterManual.grade.userLocked,
             manualN: upAndLock.afterManual.n,
         });
-        if (upAndLock.afterUp.n <= 250000) throw new Error(`Expected upgrade above 250K, got ${upAndLock.afterUp.n}`);
+        if (upAndLock.afterUp.n <= 150000) throw new Error(`Expected upgrade above 150K, got ${upAndLock.afterUp.n}`);
         if (!upAndLock.afterOsc.grade.oscillationLocked) throw new Error(`Expected oscillationLocked=true after reversals, got ${JSON.stringify(upAndLock.afterOsc.grade)}`);
-        if (!upAndLock.afterManual.grade.userLocked || upAndLock.afterManual.n !== 2000000) {
-            throw new Error(`Expected userLocked=true and N=2000000, got ${JSON.stringify(upAndLock.afterManual)}`);
+        if (!upAndLock.afterManual.grade.userLocked || upAndLock.afterManual.n !== 1000000) {
+            throw new Error(`Expected userLocked=true and N=1000000, got ${JSON.stringify(upAndLock.afterManual)}`);
         }
 
-        return { shotClean, shotHud, shot250k, dockActions, graderChecks: graderChecks.atBottom, upAndLock };
+        return { shotClean, shotHud, shot150k, dockActions, graderChecks: graderChecks.atBottom, upAndLock };
     });
 
-    // 3. Mobile Landscape (844x390@3x, ?mobile=1)
-    console.log('\n=== [3] Mobile Landscape (844x390@3x) ===');
-    summary.mobileLandscape = await withChromePage({ width: 844, height: 390, dpr: 3, mobile: true, url: `${BASE_URL}/?mobile=1` }, async (cdp) => {
+    // 3. Mobile Landscape (932x430@3x, ?mobile=1)
+    console.log('\n=== [3] Mobile Landscape iPhone 15 Pro Max (932x430@3x) ===');
+    summary.mobileLandscape = await withChromePage({ width: 932, height: 430, dpr: 3, mobile: true, url: `${BASE_URL}/?mobile=1` }, async (cdp) => {
         await cdp.eval(`window.__fluidSim.waitFrames(65)`);
         const shotLand = await saveShot(cdp, 'webgpu_mobile_landscape.png', true);
         const st = await cdp.eval(`window.__fluidSim.getState()`);

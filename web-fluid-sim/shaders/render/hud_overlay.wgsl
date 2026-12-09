@@ -44,7 +44,7 @@ fn legendLayout(vp: vec2<f32>) -> LegendRect {
     let s = min(clamp(min(0.84 * dpi, min(s_w, s_h)), 0.56 * dpi, 1.25 * dpi), s_max_fit);
     let box_w = 244.0 * s;
     let box_h = 56.0  * s;
-    let bmin  = vec2<f32>(max(pad_x, vp.x - pad_x - box_w), max(pad_x, vp.y - pad_y - box_h));
+    let bmin  = floor(vec2<f32>(max(pad_x, vp.x - pad_x - box_w), max(pad_x, vp.y - pad_y - box_h)));
     return LegendRect(bmin, box_w, box_h, s);
 }
 

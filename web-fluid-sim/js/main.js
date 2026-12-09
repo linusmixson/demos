@@ -233,7 +233,7 @@ class FluidApp {
             tool: this._toolScratch, massScale: 1.0,
         };
         this._renParamsScratch = {
-            vizMode: 0, scenarioId: 0, numParticles: 0, maxParticles: 0,
+            vizMode: 0, scenarioId: 0, numParticles: 0, maxParticles: 0, minParticles: SIM.PARTICLES_MIN,
             massScale: 1.0, simTime: 0, pressureScale: 2.0, airOpacity: 1.55,
             sliceZ: 0.5, blastPosStrength: this._blastPosStrength,
             tool: this._renderToolScratch, hud: this._hudRenderScratch,
@@ -391,7 +391,7 @@ class FluidApp {
         this.mgMode = tier.mgMode;
         this.sortEvery = tier.sortEvery;
         if (!this.grader.userLocked) {
-            this.hud.particles = clamp(tier.particles, SIM.PARTICLES_MIN, this.sim.maxParticles);
+            this.hud.particles = clamp(tier.particles, this.sim.minParticles, this.sim.maxParticles);
         }
         this._resizeCanvasToDisplay();
         this._updateMobileDock();
@@ -436,7 +436,7 @@ class FluidApp {
         this.simTime = 0.0;
         this._simTimeWindow = 0.0;
         const idle = makeDefaultTool();
-        const targetN = clamp(this.hud.particles, SIM.PARTICLES_MIN, this.sim.maxParticles);
+        const targetN = clamp(this.hud.particles, this.sim.minParticles, this.sim.maxParticles);
         const ms = SIM.REFERENCE_PARTICLES / Math.max(targetN, 1);
         await this.sim.reset({
             ...this._makeSimUboParams(idle, ms, 0),
@@ -606,7 +606,7 @@ class FluidApp {
         // Live zero-reset particle resolution scaling
         let doResampleInCmd = false;
         let resampleTarget = this.sim.numParticles;
-        const desiredClamped = clamp(this.hud.particles, SIM.PARTICLES_MIN, this.sim.maxParticles);
+        const desiredClamped = clamp(this.hud.particles, this.sim.minParticles, this.sim.maxParticles);
         if (desiredClamped !== this.sim.numParticles) {
             if (desiredClamped <= this.sim.capacity) {
                 resampleTarget = desiredClamped;
@@ -677,6 +677,7 @@ class FluidApp {
         rp.scenarioId = this.scenarioId;
         rp.numParticles = postEmitN;
         rp.maxParticles = this.sim.maxParticles;
+        rp.minParticles = this.sim.minParticles;
         rp.massScale = effectiveMs;
         rp.simTime = this.simTime;
         rp.pressureScale = this.pressureScale;
@@ -1009,7 +1010,7 @@ class FluidApp {
             if (hit === SIM.HUD_HOVER_PARTICLES) {
                 this.hud.draggingParticles = true;
                 const t = hudSliderNormFromX(hx);
-                this.hud.particles = particleCountFromNorm(t, this.sim.maxParticles);
+                this.hud.particles = particleCountFromNorm(t, this.sim.maxParticles, this.sim.minParticles);
                 this.lastParticleDragMs = performance.now();
                 if (this.grader) this.grader.lockByUser();
                 this._updateMobileDock();
@@ -1116,9 +1117,10 @@ class FluidApp {
                 this.hud.radius = SIM.TOOL_RADIUS_MIN + t * (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN);
             } else if (this.hud.draggingParticles) {
                 const t = hudSliderNormFromX(hx);
-                this.hud.particles = particleCountFromNorm(t, this.sim.maxParticles);
+                this.hud.particles = particleCountFromNorm(t, this.sim.maxParticles, this.sim.minParticles);
                 this.lastParticleDragMs = performance.now();
                 if (this.grader) this.grader.lockByUser();
+                this._updateMobileDock();
             } else if (this.orbitDrag) {
                 const dx = e.clientX - this.prevOrbitX;
                 const dy = e.clientY - this.prevOrbitY;
@@ -1294,7 +1296,11 @@ class FluidApp {
                     simTime: Number(this.simTime.toFixed(4)),
                     numParticles: this.sim.numParticles,
                     capacity: this.sim.capacity,
+                    minParticles: this.sim.minParticles,
                     maxParticles: this.sim.maxParticles,
+                    grid: this.gpu.grid.label,
+                    gridDim: [this.gpu.grid.GRID_X, this.gpu.grid.GRID_Y, this.gpu.grid.GRID_Z],
+                    mobileFast: this.gpu.mobileFast,
                     scenarioId: this.scenarioId,
                     vizMode: this.vizMode,
                     uiTool: this.hud.uiTool,
@@ -1388,7 +1394,7 @@ class FluidApp {
                 this._updateMobileDock();
             },
             setParticles: (n) => {
-                this.hud.particles = clamp(n | 0, SIM.PARTICLES_MIN, this.sim.maxParticles);
+                this.hud.particles = clamp(n | 0, this.sim.minParticles, this.sim.maxParticles);
                 this.hud.draggingParticles = false;
                 if (this.grader) this.grader.lockByUser();
                 this._updateMobileDock();

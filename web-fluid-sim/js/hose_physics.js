@@ -3,6 +3,91 @@
 // 1:1 port of vulkan-fluid-sim/include/sim_shared.h & src/main.cpp
 // =============================================================================
 
+export const GRID_PROFILES = {
+    DESKTOP: {
+        key: 'desktop',
+        label: '192x128x128',
+        GRID_X: 192,
+        GRID_Y: 128,
+        GRID_Z: 128,
+        GRID_CELLS: 192 * 128 * 128,
+        VOL_X: 96,
+        VOL_Y: 64,
+        VOL_Z: 64,
+        MG_L1_CELLS: 96 * 64 * 64,
+        MG_L2_CELLS: 48 * 32 * 32,
+        MG_L3_CELLS: 24 * 16 * 16,
+        MG_OFF_L1: 0,
+        MG_OFF_L2: 96 * 64 * 64,
+        MG_OFF_L3: 96 * 64 * 64 + 48 * 32 * 32,
+        MG_COARSE_CELLS: 96 * 64 * 64 + 48 * 32 * 32 + 24 * 16 * 16,
+        CELL_SIZE: 0.03125,
+        INV_CELL_SIZE: 32.0,
+        GRID_VOL_RATIO: 1.0,
+        SORT_MAX_BINS: 393216,
+        SORT_MAX_BLOCKS: 384,
+        PARTICLES_MIN: 250_000,
+    },
+    MOBILE: {
+        key: 'mobile',
+        label: '96x64x64',
+        GRID_X: 96,
+        GRID_Y: 64,
+        GRID_Z: 64,
+        GRID_CELLS: 96 * 64 * 64,
+        VOL_X: 48,
+        VOL_Y: 32,
+        VOL_Z: 32,
+        MG_L1_CELLS: 48 * 32 * 32,
+        MG_L2_CELLS: 24 * 16 * 16,
+        MG_L3_CELLS: 12 * 8 * 8,
+        MG_OFF_L1: 0,
+        MG_OFF_L2: 48 * 32 * 32,
+        MG_OFF_L3: 48 * 32 * 32 + 24 * 16 * 16,
+        MG_COARSE_CELLS: 48 * 32 * 32 + 24 * 16 * 16 + 12 * 8 * 8,
+        CELL_SIZE: 0.0625,
+        INV_CELL_SIZE: 16.0,
+        GRID_VOL_RATIO: 8.0,
+        SORT_MAX_BINS: 49152,
+        SORT_MAX_BLOCKS: 48,
+        PARTICLES_MIN: 150_000,
+    },
+};
+
+export function buildGridProfileWgsl(g) {
+    const lx1 = g.GRID_X >> 1, ly1 = g.GRID_Y >> 1, lz1 = g.GRID_Z >> 1;
+    const lx2 = g.GRID_X >> 2, ly2 = g.GRID_Y >> 2, lz2 = g.GRID_Z >> 2;
+    const lx3 = g.GRID_X >> 3, ly3 = g.GRID_Y >> 3, lz3 = g.GRID_Z >> 3;
+    return [
+        '// >>> GRID_PROFILE_BEGIN >>>',
+        `const GRID_X: u32 = ${g.GRID_X}u;`,
+        `const GRID_Y: u32 = ${g.GRID_Y}u;`,
+        `const GRID_Z: u32 = ${g.GRID_Z}u;`,
+        `const GRID_CELLS: u32 = ${g.GRID_CELLS}u;`,
+        `const VOL_X: u32 = ${g.VOL_X}u;`,
+        `const VOL_Y: u32 = ${g.VOL_Y}u;`,
+        `const VOL_Z: u32 = ${g.VOL_Z}u;`,
+        `const VOL_DIM: vec3<i32> = vec3<i32>(${g.VOL_X}, ${g.VOL_Y}, ${g.VOL_Z});`,
+        `const MG_DIM_L0: vec3<i32> = vec3<i32>(${g.GRID_X}, ${g.GRID_Y}, ${g.GRID_Z});`,
+        `const MG_DIM_L1: vec3<i32> = vec3<i32>(${lx1}, ${ly1}, ${lz1});`,
+        `const MG_DIM_L2: vec3<i32> = vec3<i32>(${lx2}, ${ly2}, ${lz2});`,
+        `const MG_DIM_L3: vec3<i32> = vec3<i32>(${lx3}, ${ly3}, ${lz3});`,
+        `const MG_OFF_L1: u32 = ${g.MG_OFF_L1}u;`,
+        `const MG_OFF_L2: u32 = ${g.MG_OFF_L2}u;`,
+        `const MG_OFF_L3: u32 = ${g.MG_OFF_L3}u;`,
+        `const MG_COARSE_CELLS: u32 = ${g.MG_COARSE_CELLS}u;`,
+        `const GRID_DIM: vec3<i32> = vec3<i32>(${g.GRID_X}, ${g.GRID_Y}, ${g.GRID_Z});`,
+        'const DOMAIN_MIN: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);',
+        'const DOMAIN_MAX: vec3<f32> = vec3<f32>(6.0, 4.0, 4.0);',
+        `const CELL_SIZE: f32 = ${g.CELL_SIZE};`,
+        `const INV_CELL_SIZE: f32 = ${g.INV_CELL_SIZE.toFixed(1)};`,
+        `const GRID_VOL_RATIO: f32 = ${g.GRID_VOL_RATIO.toFixed(1)};`,
+        `const SORT_MAX_BINS: u32   = ${g.SORT_MAX_BINS}u;`,
+        `const SORT_MAX_BLOCKS: u32 = ${g.SORT_MAX_BLOCKS}u;`,
+        '// <<< GRID_PROFILE_END <<<',
+    ].join('\n');
+}
+
 export const SIM = {
     GRID_X: 192,
     GRID_Y: 128,
@@ -207,15 +292,15 @@ export function computeThickStride(numParticles) {
     return p2;
 }
 
-export function particleNormFromCount(n, nMax) {
-    const lo = SIM.PARTICLES_MIN;
+export function particleNormFromCount(n, nMax, nMin = SIM.PARTICLES_MIN) {
+    const lo = nMin;
     const hi = Math.max(lo * 2, nMax);
     const cur = clamp(n, lo, hi);
     return clamp(Math.log(cur / lo) / Math.log(hi / lo), 0, 1);
 }
 
-export function particleCountFromNorm(t, nMax) {
-    const lo = SIM.PARTICLES_MIN;
+export function particleCountFromNorm(t, nMax, nMin = SIM.PARTICLES_MIN) {
+    const lo = nMin;
     const hi = Math.max(lo * 2, nMax);
     const raw = lo * Math.pow(hi / lo, clamp(t, 0, 1));
     let step = 50_000;
@@ -661,7 +746,7 @@ export class OrbitCamera {
     }
 
     packRenderUBO(f32, u32, {
-        width, height, vizMode, scenarioId, numParticles, maxParticles,
+        width, height, vizMode, scenarioId, numParticles, maxParticles, minParticles = SIM.PARTICLES_MIN,
         massScale, simTime, pressureScale, airOpacity, outputIsSrgb, sliceZ,
         blastPosStrength, tool, hud,
     }) {
@@ -711,7 +796,9 @@ export class OrbitCamera {
 
         const focalYPx = 0.5 * height * fy;
         const pScale = Math.cbrt(Math.max(1e-5, massScale));
-        const particleRadius = 0.0165 * clamp(pScale, 0.38, 2.60);
+        // Scale world splat radius smoothly down to 150K particles (pScale=3.76) for watertight glossy mobile water;
+        // Desktop 8M (pScale=1.0) is bit-exact unchanged!
+        const particleRadius = 0.0165 * clamp(pScale, 0.38, 4.20);
 
         // cam_pos (64..67), domain_min (68..71), domain_max (72..75)
         f32.set([eye[0], eye[1], eye[2], focalYPx], 64);
@@ -775,7 +862,7 @@ export class OrbitCamera {
         const tStride = computeThickStride(safeN);
         const tWeight = tStride * massScale;
         const dispN = hud.particles > 0 ? hud.particles : safeN;
-        f32.set([particleNormFromCount(dispN, safeMax), dispN, safeMax, tWeight], 112);
+        f32.set([particleNormFromCount(dispN, safeMax, minParticles), dispN, safeMax, tWeight], 112);
         u32.set([safeN >>> 0, safeMax >>> 0, (tStride - 1) >>> 0, dispN >>> 0], 116);
 
         // hose_anchor (120..123), hose_ctrl (124..127), hose_ctrl_vel (128..131), hose_ctrl2 (132..135)

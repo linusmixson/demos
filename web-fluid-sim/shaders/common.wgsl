@@ -154,7 +154,8 @@
 //                b9: storage<read> grid_fluid_vel: array<vec2<u32>>
 // =============================================================================
 
-// 3D Eulerian Grid & World Domain (exact cubic voxels: dx = dy = dz = 0.03125)
+// >>> GRID_PROFILE_BEGIN >>>
+// 3D Eulerian Grid & World Domain (exact cubic voxels: dx = dy = dz = 0.03125 on desktop 192; 0.0625 on mobile 96)
 const GRID_X: u32 = 192u;
 const GRID_Y: u32 = 128u;
 const GRID_Z: u32 = 128u;
@@ -182,6 +183,12 @@ const DOMAIN_MIN: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);
 const DOMAIN_MAX: vec3<f32> = vec3<f32>(6.0, 4.0, 4.0);
 const CELL_SIZE: f32 = 0.03125;
 const INV_CELL_SIZE: f32 = 32.0;
+const GRID_VOL_RATIO: f32 = 1.0; // (CELL_SIZE / 0.03125)^3 -> 1.0 on 192^3, 8.0 on 96^3
+
+// Periodic GPU Spatial Binning bounds (2-pass hierarchical scan)
+const SORT_MAX_BINS: u32   = 393216u;
+const SORT_MAX_BLOCKS: u32 = 384u;
+// <<< GRID_PROFILE_END <<<
 
 // Workgroup sizes & 2D particle dispatch stride
 const WG_PARTICLE_X: u32 = 256u;
@@ -202,10 +209,7 @@ fn particleWorkgroupId(wid: vec3<u32>) -> u32 {
     return wid.x + wid.y * PARTICLE_DISPATCH_X_STRIDE;
 }
 
-// Periodic GPU Spatial Binning (2-pass hierarchical scan; S=2 -> 4^3 49,152 bins)
 const SORT_BLOCK_SIZE: u32 = 1024u;
-const SORT_MAX_BINS: u32   = 393216u;
-const SORT_MAX_BLOCKS: u32 = 384u;
 
 // Scenario IDs
 const SCENARIO_DAM_CHAMBER: u32   = 0u;

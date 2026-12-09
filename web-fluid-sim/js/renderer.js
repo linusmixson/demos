@@ -25,6 +25,8 @@ export class Renderer {
     constructor(gpu) {
         this.gpu = gpu;
         this.device = gpu.device;
+        this.grid = gpu.grid;
+        this.mobileFast = !!gpu.mobileFast;
         this.width = 1280;
         this.height = 720;
 
@@ -32,16 +34,17 @@ export class Renderer {
         this._renF32 = new Float32Array(this._renUboCpu);
         this._renU32 = new Uint32Array(this._renUboCpu);
 
+        const smoothR = this.mobileFast ? 4 : 6;
         this._smoothPushCpu = new Int32Array(128); // 2 slots x 256B = 512B (128 int32)
-        // Slot 0: H pass (dir_x=1, dir_y=0, filter_radius=6, pass_idx=0)
+        // Slot 0: H pass (dir_x=1, dir_y=0, filter_radius=6 desktop / 4 mobileFast, pass_idx=0)
         this._smoothPushCpu[0] = 1;
         this._smoothPushCpu[1] = 0;
-        this._smoothPushCpu[2] = 6;
+        this._smoothPushCpu[2] = smoothR;
         this._smoothPushCpu[3] = 0;
-        // Slot 1 (word offset 64 = byte offset 256): V pass (dir_x=0, dir_y=1, filter_radius=6, pass_idx=1)
+        // Slot 1 (word offset 64 = byte offset 256): V pass (dir_x=0, dir_y=1, filter_radius=6/4, pass_idx=1)
         this._smoothPushCpu[64] = 0;
         this._smoothPushCpu[65] = 1;
-        this._smoothPushCpu[66] = 6;
+        this._smoothPushCpu[66] = smoothR;
         this._smoothPushCpu[67] = 1;
     }
 
@@ -145,18 +148,18 @@ export class Renderer {
             addressModeW: 'clamp-to-edge',
         });
 
-        // 3D downsampled volumes (96x64x64 rgba16float — core storage + linear filterable!)
+        // 3D downsampled volumes (96x64x64 desktop / 48x32x32 mobile rgba16float)
         const volUsage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
         this.airVolTex = dev.createTexture({
             label: 'air_vol_3d',
-            size: [SIM.VOL_X, SIM.VOL_Y, SIM.VOL_Z],
+            size: [this.grid.VOL_X, this.grid.VOL_Y, this.grid.VOL_Z],
             dimension: '3d',
             format: 'rgba16float',
             usage: volUsage,
         });
         this.auxVolTex = dev.createTexture({
             label: 'aux_vol_3d',
-            size: [SIM.VOL_X, SIM.VOL_Y, SIM.VOL_Z],
+            size: [this.grid.VOL_X, this.grid.VOL_Y, this.grid.VOL_Z],
             dimension: '3d',
             format: 'rgba16float',
             usage: volUsage,
@@ -177,23 +180,24 @@ export class Renderer {
             load('hud_overlay.wgsl'),
         ]);
 
-        const mkC = (label, layouts, module) =>
+        const mkC = (label, layouts, module, constants) =>
             dev.createComputePipelineAsync({
                 label,
                 layout: dev.createPipelineLayout({ bindGroupLayouts: layouts }),
-                compute: { module, entryPoint: 'main' },
+                compute: constants ? { module, entryPoint: 'main', constants } : { module, entryPoint: 'main' },
             });
 
+        const mobileFastVal = this.mobileFast ? 1 : 0;
         const compLayout = dev.createPipelineLayout({ bindGroupLayouts: [this.bglComposite] });
         const mkComp = (viz, hasTool) =>
             dev.createRenderPipelineAsync({
-                label: `fluid_composite_v${viz}_t${hasTool}`,
+                label: `fluid_composite_v${viz}_t${hasTool}_m${mobileFastVal}`,
                 layout: compLayout,
                 vertex: { module: mComp, entryPoint: 'vs_main' },
                 fragment: {
                     module: mComp,
                     entryPoint: 'fs_main',
-                    constants: { VIZ_MODE_SPEC: viz, HAS_TOOL_SPEC: hasTool },
+                    constants: { VIZ_MODE_SPEC: viz, HAS_TOOL_SPEC: hasTool, MOBILE_FAST_SPEC: mobileFastVal },
                     targets: [{ format: this.gpu.format }],
                 },
                 primitive: { topology: 'triangle-list' },
@@ -239,7 +243,7 @@ export class Renderer {
             mkC('particle_raster',[this.bglPartRasterG0, this.bglRaster], mRaster),
             mkC('thick_blur',     [this.bglThickBlur],                 mThick),
             mkC('depth_smooth',   [this.bglDepthSmooth],               mSmooth),
-            mkC('air_raymarch',   [this.bglAirRay],                    mAirRay),
+            mkC('air_raymarch',   [this.bglAirRay],                    mAirRay, { MOBILE_FAST_SPEC: mobileFastVal }),
             mkComp(0, 0), mkComp(1, 0), mkComp(2, 0), mkComp(3, 0),
             mkComp(0, 1), mkComp(1, 1), mkComp(2, 1), mkComp(3, 1),
             hudPipePromise,
@@ -304,6 +308,10 @@ export class Renderer {
         const H = this.height;
         const HW = Math.max(1, W >> 1);
         const HH = Math.max(1, H >> 1);
+        const AW = this.mobileFast ? Math.max(1, W >> 2) : HW;
+        const AH = this.mobileFast ? Math.max(1, H >> 2) : HH;
+        this.airWidth = AW;
+        this.airHeight = AH;
 
         if (this.rasterVisBuf) this.rasterVisBuf.destroy();
         if (this.rasterThickBuf) this.rasterThickBuf.destroy();
@@ -326,7 +334,7 @@ export class Renderer {
         this.fluidTmpTex    = mkTex('fluid_tmp', W, H);
         this.fluidSmoothTex = mkTex('fluid_smooth', W, H);
         this.fluidThickTex  = mkTex('fluid_thick', HW, HH);
-        this.airRayTex      = mkTex('air_ray', HW, HH);
+        this.airRayTex      = mkTex('air_ray', AW, AH);
 
         this.fluidTmpView    = this.fluidTmpTex.createView();
         this.fluidSmoothView = this.fluidSmoothTex.createView();
@@ -447,10 +455,16 @@ export class Renderer {
         const H = this.height;
         const HW = Math.max(1, W >> 1);
         const HH = Math.max(1, H >> 1);
+        const AW = this.mobileFast ? Math.max(1, W >> 2) : HW;
+        const AH = this.mobileFast ? Math.max(1, H >> 2) : HH;
+        this.airWidth = AW;
+        this.airHeight = AH;
         const dx = Math.ceil(W / SIM.WG_IMAGE_X);
         const dy = Math.ceil(H / SIM.WG_IMAGE_Y);
         const tx = Math.ceil(HW / SIM.WG_IMAGE_X);
         const ty = Math.ceil(HH / SIM.WG_IMAGE_Y);
+        const ax = Math.ceil((this.airWidth || HW) / SIM.WG_IMAGE_X);
+        const ay = Math.ceil((this.airHeight || HH) / SIM.WG_IMAGE_Y);
         const ai = this.sim.airIdx;
         const bk = this.sim.particleBank;
         const prof = !!(profiler && profiler.active);
@@ -463,13 +477,13 @@ export class Renderer {
             ? enc.beginComputePass({ label: 'pack_volume', timestampWrites: profiler.timestampWrites('pack_volume') })
             : enc.beginComputePass({ label: 'render_compute' });
 
-        // 1. Pack downsampled 96x64x64 3D air & aux volumes
+        // 1. Pack downsampled 3D air & aux volumes (96x64x64 desktop / 48x32x32 mobile)
         cpass.setPipeline(this.pipePackVol);
         cpass.setBindGroup(0, this.bgPackVol[ai]);
         cpass.dispatchWorkgroups(
-            SIM.VOL_X / SIM.WG_GRID_X,
-            SIM.VOL_Y / SIM.WG_GRID_Y,
-            SIM.VOL_Z / SIM.WG_GRID_Z
+            this.grid.VOL_X / SIM.WG_GRID_X,
+            this.grid.VOL_Y / SIM.WG_GRID_Y,
+            this.grid.VOL_Z / SIM.WG_GRID_Z
         );
 
         // 2. Fallback standalone particle rasterizer (when paused / orbiting without stepping)
@@ -512,7 +526,7 @@ export class Renderer {
             }
             cpass.setPipeline(this.pipeAirRay);
             cpass.setBindGroup(0, this.bgAirRay);
-            cpass.dispatchWorkgroups(tx, ty, 1);
+            cpass.dispatchWorkgroups(ax, ay, 1);
         }
 
         cpass.end();
