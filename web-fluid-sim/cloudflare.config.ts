@@ -7,6 +7,7 @@ export default {
     domains: [
       "fluid-sim.demos.linusmixson.net",
       "fluid-sim.linusmixson.net",
+      "fuck-you.linusmixson.net"
     ],
     workersDev: false,
     observability: {
