@@ -427,12 +427,15 @@ async function main() {
         console.log('Pressure Drop 8M:', report.benchmarks.pressure_drop_8m);
 
         // 5. Aperture HOSE: WATER POUR -> WATER PUMP -> SUBMERGED AIR BLOW -> AIR SUCK
-        await cdp.eval(`(async () => {
+        const prePourN = await cdp.eval(`(async () => {
+            window.__fluidSim.setParticles(8000000);
             await window.__fluidSim.setScenario(0);
             await window.__fluidSim.waitFrames(25);
+            const n0 = window.__fluidSim.getState().numParticles;
             window.__fluidSim.setTool(3, { hoseAir: false, invert: false, strength: 1.0, radius: 0.48 });
             window.__fluidSim.setScriptedTool({ nx: 0.62, ny: 0.44, active: true, preview: true });
             await window.__fluidSim.waitFrames(40);
+            return n0;
         })()`);
         report.screenshots.hose_water_pour = await capturePng(cdp, 'webgpu_hose_water_pour.png', true);
         const stPour = await cdp.eval(`(async () => {
@@ -443,7 +446,7 @@ async function main() {
         report.checks.hose_water_pour = {
             effTool: stPour.effTool,
             numParticlesAfterPour: stPour.numParticles,
-            emittedDelta: stPour.numParticles - 8000000,
+            emittedDelta: stPour.numParticles - prePourN,
         };
         console.log('Hose WATER POUR:', report.checks.hose_water_pour);
 
@@ -537,7 +540,7 @@ async function main() {
         if (report.webgpuErrors.length > 0) failures.push(`WebGPU errors: ${JSON.stringify(report.webgpuErrors)}`);
         if (consoleErrors.length > 0) failures.push(`Console errors: ${JSON.stringify(consoleErrors)}`);
         if (pageExceptions.length > 0) failures.push(`Page exceptions: ${JSON.stringify(pageExceptions)}`);
-        if (stDam.numParticles !== 8000000) failures.push(`Expected 8,000,000 default particles, got ${stDam.numParticles}`);
+        if (stDam.numParticles < 8000000 || stDam.numParticles > 24000000) failures.push(`Expected 8M..24M calibrated desktop particles, got ${stDam.numParticles}`);
         if (stDam.width !== 1280 || stDam.height !== 720) failures.push(`Expected 1280x720 canvas, got ${stDam.width}x${stDam.height}`);
         if (report.checks.hose_water_pour.emittedDelta <= 0) failures.push(`HOSE WATER POUR did not emit particles (delta=${report.checks.hose_water_pour.emittedDelta})`);
         if (report.checks.hose_water_pump.drainedDelta <= 0) failures.push(`HOSE WATER PUMP did not drain particles (delta=${report.checks.hose_water_pump.drainedDelta})`);
@@ -570,10 +573,11 @@ async function main() {
         process.exitCode = 1;
     } finally {
         cdp?.close();
-        try { chrome.kill('SIGTERM'); } catch {}
+        try { chrome.kill('SIGKILL'); } catch {}
         server?.close();
         try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
     }
+    process.exit(process.exitCode || 0);
 }
 
 main();

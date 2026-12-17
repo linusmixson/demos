@@ -530,36 +530,57 @@ class FluidApp {
                 msLo = await measureBatchMs(3, probeMg);
             }
 
-            // Step 4: Probe B at N_hi via instant GPU resample (<1 ms)
-            let msHi = null;
-            if (nHi > nLo && msLo < bench.targetBudgetMs * 1.15) {
-                setStage(82, `CALIBRATING GPU · ${formatDesktopParticles(nHi)}…`);
-                if (nHi > this.sim.capacity) {
-                    await this.sim.growAndResample(this._makeSimUboParams(idleTool, this.sim.massScale, 0), nHi, false);
+            const resampleForProbe = async (targetN) => {
+                if (targetN > this.sim.capacity) {
+                    const nextMs = this.sim.massScale * (this.sim.numParticles / targetN);
+                    const uboGrow = this._makeSimUboParams(idleTool, nextMs, 0);
+                    uboGrow.dt = calDt;
+                    await this.sim.growAndResample(uboGrow, targetN, false);
                 } else {
-                    const nextMs = this.sim.massScale * (this.sim.numParticles / nHi);
+                    const nextMs = this.sim.massScale * (this.sim.numParticles / targetN);
                     const uboRes = this._makeSimUboParams(idleTool, nextMs, 0);
                     uboRes.dt = calDt;
-                    uboRes.numParticles = nHi;
+                    uboRes.numParticles = targetN;
                     this.sim.writeSimUbo(uboRes);
                     this.sim.resetPushRing();
                     const enc = dev.createCommandEncoder({ label: 'cal_resample' });
-                    this.sim.recordResample(enc, nHi);
+                    this.sim.recordResample(enc, targetN);
                     this.sim.flushPushRing();
                     dev.queue.submit([enc.finish()]);
                 }
+            };
+
+            // Step 4: Probe B at N_hi via instant GPU resample (<1 ms)
+            let msHi = null;
+            if (nHi > nLo && msLo < bench.targetBudgetMs * 1.15) {
+                setStage(79, `CALIBRATING GPU · ${formatDesktopParticles(nHi)}…`);
+                await resampleForProbe(nHi);
                 // 1 warmup frame + K = 4 timed frames
                 submitOffscreenFrame(true, probeMg);
                 await dev.queue.onSubmittedWorkDone();
                 msHi = await measureBatchMs(4, probeMg);
             }
 
-            // Step 5: Exact affine anti-overshoot solve & lock (no upward runtime stepping!)
+            // Step 4b: Adaptive Probe C for fast GPUs (captures true post-SLC memory bandwidth curve!)
+            let nProbeC = this.grader.chooseProbeC({ nLo, msLo, nHi, msHi });
+            let msProbeC = null;
+            if (nProbeC !== null) {
+                setStage(86, `VERIFYING PEAK · ${formatDesktopParticles(nProbeC)}…`);
+                await resampleForProbe(nProbeC);
+                // 1 warmup frame + K = 4 timed frames
+                submitOffscreenFrame(true, probeMg);
+                await dev.queue.onSubmittedWorkDone();
+                msProbeC = await measureBatchMs(4, probeMg);
+            }
+
+            // Step 5: Exact piecewise-linear anti-overshoot solve & lock (no upward runtime stepping!)
             const cal = this.grader.solveAndApplyCalibration({
                 nLo,
                 msLo,
                 nHi,
                 msHi,
+                nProbeC,
+                msProbeC,
                 chosenDpr: this.dprCap,
                 elapsedMs: performance.now() - tCalStart,
             });

@@ -47,7 +47,7 @@ export class SimPipeline {
 
     _chooseTierCapacity(needed) {
         const clamped = clamp(needed, this.minParticles, this.maxParticles);
-        const tiers = [500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000, 32_000_000, 64_000_000];
+        const tiers = [500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000, 24_000_000, 32_000_000, 64_000_000];
         for (const t of tiers) {
             if (clamped <= t) return Math.min(t, this.maxParticles);
         }

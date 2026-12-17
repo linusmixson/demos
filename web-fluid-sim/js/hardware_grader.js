@@ -12,7 +12,8 @@ import { SIM, GRID_PROFILES, clamp } from './hose_physics.js';
 export function snapCalibratedParticles(rawN, minN, maxN) {
     const c = clamp(rawN, minN, maxN);
     let step = 50_000;
-    if (c > 4_000_000) step = 500_000;
+    if (c > 12_000_000) step = 1_000_000;
+    else if (c > 4_000_000) step = 500_000;
     else if (c >= 1_000_000) step = 250_000;
     // Strictly floor to grid step (with tiny FP epsilon) so calibrated count NEVER overshoots budget!
     const snapped = Math.floor((c + 1e-3) / step) * step;
@@ -207,14 +208,14 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
     const benchEnabled = !(benchParam === '0' || benchParam === 'false');
     const shouldCalibrate = autoGradeEnabled && !userLocked && benchEnabled;
 
-    // Pre-activation 2-point affine GPU calibration parameters per device class
+    // Pre-activation 2-point (+ adaptive 3rd post-SLC verification probe) GPU calibration per device class
     let bench;
     if (deviceClass === 'phone') {
         bench = {
             nLo: clamp(150_000, minParticles, maxParticles),
             nHi: clamp(750_000, minParticles, maxParticles),
-            maxCalibratedParticles: clamp(1_500_000, minParticles, maxParticles),
-            targetBudgetMs: 11.2,
+            maxCalibratedParticles: clamp(2_000_000, minParticles, maxParticles),
+            targetBudgetMs: 12.6,
             minCalDpr: 1.25,
             initialCapacityFloor: clamp(1_000_000, minParticles, maxParticles),
         };
@@ -222,8 +223,8 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
         bench = {
             nLo: clamp(250_000, minParticles, maxParticles),
             nHi: clamp(1_250_000, minParticles, maxParticles),
-            maxCalibratedParticles: clamp(2_500_000, minParticles, maxParticles),
-            targetBudgetMs: 12.2,
+            maxCalibratedParticles: clamp(3_000_000, minParticles, maxParticles),
+            targetBudgetMs: 13.0,
             minCalDpr: 1.25,
             initialCapacityFloor: clamp(2_000_000, minParticles, maxParticles),
         };
@@ -231,8 +232,8 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
         bench = {
             nLo: clamp(2_000_000, minParticles, maxParticles),
             nHi: clamp(8_000_000, minParticles, maxParticles),
-            maxCalibratedParticles: clamp(8_000_000, minParticles, maxParticles),
-            targetBudgetMs: 14.5,
+            maxCalibratedParticles: clamp(24_000_000, minParticles, maxParticles),
+            targetBudgetMs: 13.8,
             minCalDpr: 1.00,
             initialCapacityFloor: clamp(8_000_000, minParticles, maxParticles),
         };
@@ -290,6 +291,8 @@ export class HardwareGrader {
             msLo: null,
             nHi: profile.bench.nHi,
             msHi: null,
+            nProbeC: null,
+            msProbeC: null,
             tFixedMs: null,
             msPerMillion: null,
             targetBudgetMs: profile.bench.targetBudgetMs,
@@ -327,7 +330,27 @@ export class HardwareGrader {
         this.calibration.skippedReason = reason || 'disabled';
     }
 
-    solveAndApplyCalibration({ nLo, msLo, nHi, msHi, chosenDpr, elapsedMs = 0 }) {
+    // Choose adaptive 3rd verification probe count for fast GPUs to capture true post-SLC bandwidth
+    chooseProbeC({ nLo, msLo, nHi, msHi }) {
+        const bench = this.profile.bench;
+        if (msHi === null || !Number.isFinite(msHi) || nHi <= nLo) return null;
+        if (bench.maxCalibratedParticles <= nHi) return null;
+        if (msHi >= bench.targetBudgetMs * 0.90) return null;
+
+        const dnM = (nHi - nLo) * 1e-6;
+        const slope = Math.max((msHi - msLo) / dnM, 0.15);
+        const estN = nLo + ((bench.targetBudgetMs - msLo) / slope) * 1_000_000;
+        if (estN <= nHi * 1.15) return null;
+
+        const nProbeC = snapCalibratedParticles(
+            Math.min(estN, bench.maxCalibratedParticles),
+            nHi,
+            bench.maxCalibratedParticles
+        );
+        return nProbeC > nHi ? nProbeC : null;
+    }
+
+    solveAndApplyCalibration({ nLo, msLo, nHi, msHi, nProbeC = null, msProbeC = null, chosenDpr, elapsedMs = 0 }) {
         const bench = this.profile.bench;
         const minN = this.profile.minParticles;
         const maxCalN = bench.maxCalibratedParticles;
@@ -336,13 +359,32 @@ export class HardwareGrader {
 
         let msPerMillion = null;
         let tFixedMs = null;
+        let anchorN = nLo;
+        let anchorMs = msLo;
         let rawN = minN;
+        const hasProbeC = nProbeC !== null && msProbeC !== null && Number.isFinite(msProbeC) && nProbeC > nHi;
 
-        if (msHi !== null && Number.isFinite(msHi) && nHi > nLo) {
+        if (hasProbeC && msHi !== null && Number.isFinite(msHi)) {
+            // Re-solve directly on the true post-SLC upper segment (nHi, msHi) -> (nProbeC, msProbeC)
+            const dnUpperM = (nProbeC - nHi) * 1e-6;
+            msPerMillion = Math.max((msProbeC - msHi) / dnUpperM, 0.15);
+            const kLo = Math.max((msHi - msLo) / Math.max((nHi - nLo) * 1e-6, 1e-3), 0.15);
+            tFixedMs = Math.max(msLo - kLo * (nLo * 1e-6), 0.0);
+            anchorN = nHi;
+            anchorMs = msHi;
+            rawN = nHi + ((targetBudgetMs - msHi) / msPerMillion) * 1_000_000;
+            if (msProbeC <= targetBudgetMs) {
+                rawN = Math.max(rawN, nProbeC);
+            } else {
+                rawN = clamp(rawN, nHi, nProbeC);
+            }
+        } else if (msHi !== null && Number.isFinite(msHi) && nHi > nLo) {
             const dnM = (nHi - nLo) * 1e-6;
             msPerMillion = Math.max((msHi - msLo) / dnM, 0.15);
             tFixedMs = Math.max(msLo - msPerMillion * (nLo * 1e-6), 0.0);
-            rawN = ((targetBudgetMs - tFixedMs) / msPerMillion) * 1_000_000;
+            anchorN = nLo;
+            anchorMs = msLo;
+            rawN = nLo + ((targetBudgetMs - msLo) / msPerMillion) * 1_000_000;
             // If Probe B already met budget directly, never under-select below nHi
             if (msHi <= targetBudgetMs) {
                 rawN = Math.max(rawN, nHi);
@@ -355,8 +397,8 @@ export class HardwareGrader {
         }
 
         const chosenParticles = snapCalibratedParticles(rawN, minN, maxCalN);
-        const projectedMs = (msPerMillion !== null && tFixedMs !== null)
-            ? (tFixedMs + msPerMillion * (chosenParticles * 1e-6))
+        const projectedMs = (msPerMillion !== null && msPerMillion > 0)
+            ? Math.max(anchorMs + msPerMillion * ((chosenParticles - anchorN) * 1e-6), 0.0)
             : msLo;
         const budgetHeadroomMs = targetBudgetMs - projectedMs;
 
@@ -408,6 +450,8 @@ export class HardwareGrader {
             msLo: Number(msLo.toFixed(2)),
             nHi: msHi !== null ? nHi : null,
             msHi: msHi !== null ? Number(msHi.toFixed(2)) : null,
+            nProbeC: hasProbeC ? nProbeC : null,
+            msProbeC: hasProbeC ? Number(msProbeC.toFixed(2)) : null,
             tFixedMs: tFixedMs !== null ? Number(tFixedMs.toFixed(2)) : null,
             msPerMillion: msPerMillion !== null ? Number(msPerMillion.toFixed(3)) : null,
             targetBudgetMs,

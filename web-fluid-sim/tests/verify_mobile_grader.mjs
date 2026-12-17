@@ -178,70 +178,96 @@ async function saveShot(cdp, name, copyArtifact = false) {
 }
 
 function runAffineCalibrationMathUnitTests() {
-    console.log('=== [0] Affine Pre-Activation Calibration Math Unit Tests ===');
+    console.log('=== [0] Affine + Adaptive Probe C Calibration Math Unit Tests ===');
     const phoneLimits = { maxStorageBufferBindingSize: 128 << 20, maxBufferSize: 256 << 20 };
-    const desktopLimits = { maxStorageBufferBindingSize: 256 << 20, maxBufferSize: 1024 << 20 };
+    const desktopLimits = { maxStorageBufferBindingSize: 512 << 20, maxBufferSize: 1024 << 20 };
 
-    // A. Realistic iPhone 15 Pro Max (A17 Pro): msLo(150K)=5.2ms, msHi(750K)=13.6ms -> k=14ms/M, T_fixed=3.1ms
-    //    rawN = (11.2 - 3.1)/14 * 1M = 578.6K -> floor-snapped to 550K, projectedMs=10.80ms <= 11.2ms, v1 MG
+    // A. Realistic iPhone 15 Pro Max (A17 Pro, budget 12.6ms): msLo(150K)=5.2ms, msHi(750K)=13.6ms -> k=14ms/M, T_fixed=3.1ms
+    //    rawN = (12.6 - 3.1)/14 * 1M = 678.6K -> floor-snapped to 650K, projectedMs=12.20ms <= 12.6ms, v1 MG
     const pPhone = detectHardwareProfile({ limits: phoneLimits, searchParams: new URLSearchParams('?mobile=1') });
     const gPhone = new HardwareGrader(pPhone);
     const calA17 = gPhone.solveAndApplyCalibration({ nLo: 150_000, msLo: 5.2, nHi: 750_000, msHi: 13.6, chosenDpr: 1.5, elapsedMs: 310 });
-    if (calA17.chosenParticles !== 550_000) throw new Error(`A17 Pro expected 550K, got ${calA17.chosenParticles}`);
-    if (calA17.projectedMs > 11.2) throw new Error(`A17 Pro overshot targetBudgetMs: ${calA17.projectedMs}`);
+    if (calA17.chosenParticles !== 650_000) throw new Error(`A17 Pro expected 650K, got ${calA17.chosenParticles}`);
+    if (calA17.projectedMs > 12.6) throw new Error(`A17 Pro overshot targetBudgetMs: ${calA17.projectedMs}`);
     if (calA17.chosenMgMode !== 'v1') throw new Error(`A17 Pro expected v1 MG, got ${calA17.chosenMgMode}`);
     if (gPhone.allowUpgrade !== false) throw new Error('Post-calibration allowUpgrade must be false');
 
-    // A2. Tight iPhone hitting 750K right at v1 budget (11.1ms): MUST stay on 'v1' (budgetHeadroomMs=0.1 < 3.0)!
+    // A2. Tight iPhone hitting 750K right at v1 budget (12.5ms): MUST stay on 'v1' (budgetHeadroomMs=0.1 < 3.0)!
     const gTight750 = new HardwareGrader(pPhone);
-    const calTight750 = gTight750.solveAndApplyCalibration({ nLo: 150_000, msLo: 4.5, nHi: 750_000, msHi: 11.1, chosenDpr: 1.5, elapsedMs: 280 });
+    const calTight750 = gTight750.solveAndApplyCalibration({ nLo: 150_000, msLo: 4.5, nHi: 750_000, msHi: 12.5, chosenDpr: 1.5, elapsedMs: 280 });
     if (calTight750.chosenParticles !== 750_000 || calTight750.chosenMgMode !== 'v1') {
         throw new Error(`Tight 750K phone must stay on v1 (zero unmeasured w1 promotion!), got ${JSON.stringify(calTight750)}`);
     }
 
-    // A3. Fast mobile GPU hitting 1.5M with >= 3.0ms headroom under 11.2ms budget -> promotes to 'w1'
+    // A3. Fast mobile GPU with Probe C post-SLC knee (150K=2.0, 750K=4.4 -> Probe C=2.0M=16.9ms -> interpolates 1.5M v1)
+    const gPhoneKnee = new HardwareGrader(pPhone);
+    const probeCPhone = gPhoneKnee.chooseProbeC({ nLo: 150_000, msLo: 2.0, nHi: 750_000, msHi: 4.4 });
+    if (probeCPhone !== 2_000_000) throw new Error(`Fast phone Probe C expected 2.0M, got ${probeCPhone}`);
+    const calPhoneKnee = gPhoneKnee.solveAndApplyCalibration({ nLo: 150_000, msLo: 2.0, nHi: 750_000, msHi: 4.4, nProbeC: probeCPhone, msProbeC: 16.9, chosenDpr: 1.5, elapsedMs: 180 });
+    if (calPhoneKnee.chosenParticles !== 1_500_000 || calPhoneKnee.chosenMgMode !== 'v1' || calPhoneKnee.projectedMs > 12.6) {
+        throw new Error(`Fast phone post-SLC knee expected 1.5M v1 <= 12.6ms, got ${JSON.stringify(calPhoneKnee)}`);
+    }
+
+    // A4. Ultra mobile GPU hitting 2.0M with >= 3.0ms spare under 12.6ms budget -> promotes to 'w1'
     const gFastPhone = new HardwareGrader(pPhone);
-    const calFastPhone = gFastPhone.solveAndApplyCalibration({ nLo: 150_000, msLo: 2.0, nHi: 750_000, msHi: 3.8, chosenDpr: 1.5, elapsedMs: 120 });
-    if (calFastPhone.chosenParticles !== 1_500_000 || calFastPhone.chosenMgMode !== 'w1') {
-        throw new Error(`Fast mobile GPU expected 1.5M + w1, got ${JSON.stringify(calFastPhone)}`);
+    const calFastPhone = gFastPhone.solveAndApplyCalibration({ nLo: 150_000, msLo: 1.8, nHi: 750_000, msHi: 2.4, nProbeC: 2_000_000, msProbeC: 4.2, chosenDpr: 1.5, elapsedMs: 90 });
+    if (calFastPhone.chosenParticles !== 2_000_000 || calFastPhone.chosenMgMode !== 'w1') {
+        throw new Error(`Ultra mobile GPU expected 2.0M + w1, got ${JSON.stringify(calFastPhone)}`);
     }
 
     // B. Tight/older phone where even Probe A exceeds 1.15 * targetBudgetMs -> Probe B skipped -> floor 150K
     const gSlow = new HardwareGrader(pPhone);
-    const calSlow = gSlow.solveAndApplyCalibration({ nLo: 150_000, msLo: 13.5, nHi: 750_000, msHi: null, chosenDpr: 1.25, elapsedMs: 260 });
+    const calSlow = gSlow.solveAndApplyCalibration({ nLo: 150_000, msLo: 15.0, nHi: 750_000, msHi: null, chosenDpr: 1.25, elapsedMs: 260 });
     if (calSlow.chosenParticles !== 150_000 || calSlow.chosenDpr !== 1.25) {
         throw new Error(`Slow phone expected 150K@1.25x, got ${JSON.stringify(calSlow)}`);
     }
 
-    // C. Integrated-GPU laptop: 2M=7.5ms, 8M=22.5ms -> k=2.5ms/M, T_fixed=2.5ms -> rawN=(14.5-2.5)/2.5=4.8M -> floor 4.5M
+    // C. Integrated-GPU laptop (budget 13.8ms): 2M=7.5ms, 8M=22.5ms -> skips Probe C, rawN=4.52M -> floor 4.5M
     const pDesk = detectHardwareProfile({ limits: desktopLimits, searchParams: new URLSearchParams('') });
     const gLaptop = new HardwareGrader(pDesk);
+    if (gLaptop.chooseProbeC({ nLo: 2_000_000, msLo: 7.5, nHi: 8_000_000, msHi: 22.5 }) !== null) {
+        throw new Error('Slow laptop should skip Probe C');
+    }
     const calLaptop = gLaptop.solveAndApplyCalibration({ nLo: 2_000_000, msLo: 7.5, nHi: 8_000_000, msHi: 22.5, chosenDpr: 2.0, elapsedMs: 380 });
     if (calLaptop.chosenParticles !== 4_500_000) throw new Error(`Slow laptop expected 4.5M, got ${calLaptop.chosenParticles}`);
-    if (calLaptop.projectedMs > 14.5) throw new Error(`Slow laptop overshot 14.5ms: ${calLaptop.projectedMs}`);
+    if (calLaptop.projectedMs > 13.8) throw new Error(`Slow laptop overshot 13.8ms: ${calLaptop.projectedMs}`);
 
-    // D. Fast desktop (M5 Pro / RTX): 2M=4.0ms, 8M=9.5ms -> hits exact 8.0M cap cleanly, never exceeds 8.0M
-    const gFast = new HardwareGrader(pDesk);
-    const calFast = gFast.solveAndApplyCalibration({ nLo: 2_000_000, msLo: 4.0, nHi: 8_000_000, msHi: 9.5, chosenDpr: 2.0, elapsedMs: 240 });
-    if (calFast.chosenParticles !== 8_000_000) throw new Error(`Fast desktop expected 8M, got ${calFast.chosenParticles}`);
+    // D. M5 Pro / RTX post-SLC knee: 2M=4.88ms, 8M=6.7ms -> Probe C=24M=16.5ms -> interpolates 19M <= 13.8ms!
+    const gM5 = new HardwareGrader(pDesk);
+    const probeCM5 = gM5.chooseProbeC({ nLo: 2_000_000, msLo: 4.88, nHi: 8_000_000, msHi: 6.7 });
+    if (probeCM5 !== 24_000_000) throw new Error(`M5 Pro Probe C expected 24M, got ${probeCM5}`);
+    const calM5 = gM5.solveAndApplyCalibration({ nLo: 2_000_000, msLo: 4.88, nHi: 8_000_000, msHi: 6.7, nProbeC: probeCM5, msProbeC: 16.5, chosenDpr: 2.0, elapsedMs: 200 });
+    if (calM5.chosenParticles !== 19_000_000 || calM5.projectedMs > 13.8) {
+        throw new Error(`M5 Pro post-SLC knee expected 19M <= 13.8ms, got ${JSON.stringify(calM5)}`);
+    }
+
+    // D2. Ultra desktop where Probe C (24M) <= 13.8ms -> lands cleanly at 24M cap
+    const gUltra = new HardwareGrader(pDesk);
+    const calUltra = gUltra.solveAndApplyCalibration({ nLo: 2_000_000, msLo: 3.5, nHi: 8_000_000, msHi: 5.5, nProbeC: 24_000_000, msProbeC: 12.0, chosenDpr: 2.0, elapsedMs: 160 });
+    if (calUltra.chosenParticles !== 24_000_000) throw new Error(`Ultra desktop expected 24M, got ${calUltra.chosenParticles}`);
 
     // E. Floor-snap invariant: never rounds up past rawN
-    if (snapCalibratedParticles(599_000, 150_000, 1_500_000) !== 550_000) throw new Error('snapCalibratedParticles rounded up (<1M)');
-    if (snapCalibratedParticles(1_240_000, 150_000, 1_500_000) !== 1_000_000) throw new Error('snapCalibratedParticles rounded up (1M..4M)');
-    if (snapCalibratedParticles(4_900_000, 500_000, 8_000_000) !== 4_500_000) throw new Error('snapCalibratedParticles rounded up (>4M)');
+    if (snapCalibratedParticles(599_000, 150_000, 2_000_000) !== 550_000) throw new Error('snapCalibratedParticles rounded up (<1M)');
+    if (snapCalibratedParticles(1_240_000, 150_000, 2_000_000) !== 1_000_000) throw new Error('snapCalibratedParticles rounded up (1M..4M)');
+    if (snapCalibratedParticles(4_900_000, 500_000, 24_000_000) !== 4_500_000) throw new Error('snapCalibratedParticles rounded up (4M..12M)');
+    if (snapCalibratedParticles(19_900_000, 500_000, 24_000_000) !== 19_000_000) throw new Error('snapCalibratedParticles rounded up (>12M)');
 
-    console.log('Unit tests OK:', { a17: calA17.chosenParticles, slowPhone: calSlow.chosenParticles, laptop: calLaptop.chosenParticles, fastDesktop: calFast.chosenParticles });
-    return { calA17, calSlow, calLaptop, calFast };
+    console.log('Unit tests OK:', { a17: calA17.chosenParticles, phoneKnee: calPhoneKnee.chosenParticles, slowPhone: calSlow.chosenParticles, laptop: calLaptop.chosenParticles, m5Knee: calM5.chosenParticles, ultraDesktop: calUltra.chosenParticles });
+    return { calA17, calPhoneKnee, calSlow, calLaptop, calM5, calUltra };
 }
 
 async function main() {
     const summary = {};
     summary.unitTests = runAffineCalibrationMathUnitTests();
 
-    // 1. Desktop Pre-Activation Calibration & 8M Parity Check (1280x720@1x)
-    console.log('\n=== [1] Desktop Pre-Activation Calibration & 8M Parity (1280x720@1x) ===');
+    // 1. Desktop Pre-Activation Calibration & Probe C Verification (1280x720@1x)
+    console.log('\n=== [1] Desktop Pre-Activation Calibration & Probe C (1280x720@1x) ===');
     summary.desktop = await withChromePage({ width: 1280, height: 720, dpr: 1, mobile: false, url: `${BASE_URL}/` }, async (cdp) => {
         await cdp.eval(`window.__fluidSim.waitFrames(45)`);
+        const tWall = performance.now();
+        await cdp.eval(`window.__fluidSim.waitFrames(60)`);
+        const wallMs = (performance.now() - tWall) / 60;
+        const wallFps = 1000 / wallMs;
         const info = await cdp.eval(`(() => {
             const st = window.__fluidSim.getState();
             const hud = window.__fluidSim.getHudState();
@@ -254,6 +280,8 @@ async function main() {
         console.log('Desktop calibrated:', {
             deviceClass: info.grade.deviceClass,
             N: info.st.numParticles,
+            wallFps: Number(wallFps.toFixed(2)),
+            wallMs: Number(wallMs.toFixed(2)),
             calibrated: info.grade.calibrated,
             allowRuntimeUpgrade: info.grade.allowRuntimeUpgrade,
             calibration: cal,
@@ -264,11 +292,16 @@ async function main() {
         if (info.grade.deviceClass !== 'desktop') throw new Error(`Expected desktop class, got ${info.grade.deviceClass}`);
         if (!info.grade.calibrated || !cal?.ran) throw new Error(`Expected desktop pre-activation calibration to run, got ${JSON.stringify(cal)}`);
         if (cal.nLo !== 2000000 || cal.nHi !== 8000000) throw new Error(`Expected desktop probes 2M->8M, got ${cal.nLo}->${cal.nHi}`);
-        if (info.st.numParticles !== 8000000) throw new Error(`Expected 8M desktop parity on fast desktop, got ${info.st.numParticles}`);
+        if (!cal.nProbeC || !cal.msProbeC) throw new Error(`Expected fast desktop to execute adaptive Probe C, got ${JSON.stringify(cal)}`);
+        if (info.st.numParticles < 16000000 || info.st.numParticles > 24000000) {
+            throw new Error(`Expected fast desktop Probe C to land in [16M..24M] (no 8M undershoot!), got ${info.st.numParticles}`);
+        }
+        if (wallFps < 57.0) throw new Error(`Calibrated desktop ${info.st.numParticles} overshot 60 FPS: wallFps=${wallFps.toFixed(2)}`);
         if (info.grade.allowRuntimeUpgrade !== false) throw new Error('Desktop post-calibration allowRuntimeUpgrade must be false');
         if (info.dockDisplay !== 'none') throw new Error(`Desktop #mobile-dock must be display:none, got ${info.dockDisplay}`);
         if (!info.hud.showHud) throw new Error('Desktop shader HUD should be visible by default');
-        return info;
+        const shotDesk = await saveShot(cdp, 'webgpu_desktop_cal_probe_c.png', true);
+        return { ...info, wallFps, wallMs, shotDesk };
     });
 
     // 2. Mobile Portrait iPhone 15 Pro Max (430x932@3x, ?mobile=1&profile=1)
@@ -312,7 +345,7 @@ async function main() {
         if (initInfo.st.grid !== '96x64x64') throw new Error(`Expected 96x64x64 mobile grid, got ${initInfo.st.grid}`);
         if (!initInfo.grade.calibrated || !cal?.ran) throw new Error(`Expected mobile pre-activation calibration to run, got ${JSON.stringify(cal)}`);
         if (cal.nLo !== 150000) throw new Error(`Expected phone Probe A = 150K, got ${cal.nLo}`);
-        if (cal.chosenParticles < 150000 || cal.chosenParticles > 1500000) throw new Error(`Calibrated N out of [150K..1.5M]: ${cal.chosenParticles}`);
+        if (cal.chosenParticles < 150000 || cal.chosenParticles > 2000000) throw new Error(`Calibrated N out of [150K..2.0M]: ${cal.chosenParticles}`);
         if (initInfo.st.numParticles !== cal.chosenParticles) {
             throw new Error(`Particle count drifted after calibration! chosen=${cal.chosenParticles}, live=${initInfo.st.numParticles}`);
         }
