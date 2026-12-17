@@ -547,10 +547,10 @@ export class Renderer {
         rpass.setPipeline(compPipe);
         rpass.setBindGroup(0, this.bgComposite[ai]);
         rpass.draw(3, 1, 0, 0);
-        // 7. Ultra-lightweight 2-quad pure-shader HUD + Legend overlay (~4% of pixels, zero register spill in fluid_composite!)
+        // 7. Ultra-lightweight 3-quad pure-shader HUD + Legend + Top-Right Controls Hint overlay (~4% of pixels)
         rpass.setPipeline(this.pipeHudOverlay);
         rpass.setBindGroup(0, this.bgHudOverlay);
-        rpass.draw(6, 2, 0, 0);
+        rpass.draw(6, 3, 0, 0);
         rpass.end();
     }
 }

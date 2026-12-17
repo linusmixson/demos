@@ -324,6 +324,66 @@ async function main() {
         };
         console.log('Shader HUD clicks:', report.checks.shaderHudClicks, '; title:', pageTitle);
 
+        // 1c. Swapped Mouse Triggers Check (Left-Drag = 3D Tool, Right-Drag & Shift+Left-Drag = Rotate/Orbit)
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 700, y: 380, button: 'none', buttons: 0 });
+        await cdp.eval(`window.__fluidSim.waitFrames(2)`);
+        const beforeDrag = await cdp.eval(`(() => ({ st: window.__fluidSim.getState(), cursor: document.getElementById('gpu-canvas').style.cursor }))()`);
+
+        // Left-Drag on open canvas (no Shift) -> MUST engage toolDrag, NOT orbitDrag, camera yaw stays fixed
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 700, y: 380, button: 'left', buttons: 1, clickCount: 1 });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 780, y: 360, button: 'left', buttons: 1 });
+        await cdp.eval(`window.__fluidSim.waitFrames(3)`);
+        const duringLeft = await cdp.eval(`(() => ({ st: window.__fluidSim.getState(), cursor: document.getElementById('gpu-canvas').style.cursor }))()`);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 780, y: 360, button: 'left', buttons: 0, clickCount: 1 });
+
+        // Right-Drag on open canvas -> MUST engage orbitDrag, NOT toolDrag, cursor=grabbing, camera yaw/pitch change
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 700, y: 380, button: 'right', buttons: 2, clickCount: 1 });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 820, y: 340, button: 'right', buttons: 2 });
+        await cdp.eval(`window.__fluidSim.waitFrames(3)`);
+        const duringRight = await cdp.eval(`(() => ({ st: window.__fluidSim.getState(), cursor: document.getElementById('gpu-canvas').style.cursor }))()`);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 820, y: 340, button: 'right', buttons: 0, clickCount: 1 });
+
+        // Shift+Left-Drag on open canvas -> MUST also engage orbitDrag (modifiers: 8 = Shift)
+        const yawBeforeShift = duringRight.st.camYaw;
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 700, y: 380, button: 'left', buttons: 1, modifiers: 8, clickCount: 1 });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 610, y: 405, button: 'left', buttons: 1, modifiers: 8 });
+        await cdp.eval(`window.__fluidSim.waitFrames(3)`);
+        const duringShift = await cdp.eval(`(() => ({ st: window.__fluidSim.getState(), cursor: document.getElementById('gpu-canvas').style.cursor }))()`);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 610, y: 405, button: 'left', buttons: 0, modifiers: 0, clickCount: 1 });
+
+        // Reset camera/sim cleanly before Viz captures
+        await cdp.eval(`(async () => { await window.__fluidSim.setScenario(0); await window.__fluidSim.waitFrames(10); })()`);
+
+        const leftMovedYaw = Math.abs(duringLeft.st.camYaw - beforeDrag.st.camYaw);
+        const rightMovedYaw = Math.abs(duringRight.st.camYaw - beforeDrag.st.camYaw);
+        const shiftMovedYaw = Math.abs(duringShift.st.camYaw - yawBeforeShift);
+        report.checks.mouseActionSwap = {
+            idleCursor: beforeDrag.cursor,
+            leftToolDrag: duringLeft.st.toolDrag,
+            leftOrbitDrag: duringLeft.st.orbitDrag,
+            leftYawDelta: Number(leftMovedYaw.toFixed(4)),
+            rightOrbitDrag: duringRight.st.orbitDrag,
+            rightToolDrag: duringRight.st.toolDrag,
+            rightCursor: duringRight.cursor,
+            rightYawDelta: Number(rightMovedYaw.toFixed(4)),
+            shiftOrbitDrag: duringShift.st.orbitDrag,
+            shiftToolDrag: duringShift.st.toolDrag,
+            shiftYawDelta: Number(shiftMovedYaw.toFixed(4)),
+        };
+        console.log('Swapped mouse triggers:', report.checks.mouseActionSwap);
+        if (!duringLeft.st.toolDrag || duringLeft.st.orbitDrag || leftMovedYaw > 1e-4) {
+            throw new Error(`Left-Drag must trigger 3D tool (not orbit): ${JSON.stringify(report.checks.mouseActionSwap)}`);
+        }
+        if (!duringRight.st.orbitDrag || duringRight.st.toolDrag || rightMovedYaw < 0.05 || duringRight.cursor !== 'grabbing') {
+            throw new Error(`Right-Drag must orbit camera: ${JSON.stringify(report.checks.mouseActionSwap)}`);
+        }
+        if (!duringShift.st.orbitDrag || duringShift.st.toolDrag || shiftMovedYaw < 0.05) {
+            throw new Error(`Shift+Left-Drag must orbit camera: ${JSON.stringify(report.checks.mouseActionSwap)}`);
+        }
+        if (beforeDrag.cursor !== 'crosshair') {
+            throw new Error(`Expected crosshair cursor on idle canvas, got "${beforeDrag.cursor}"`);
+        }
+
         // 2. Viz 1, Viz 2, Viz 3
         for (const [viz, fname] of [
             [1, 'webgpu_dam_viz1.png'],

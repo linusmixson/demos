@@ -306,6 +306,7 @@ const HUD_FLAG_DRAG_STRENGTH: u32  = 1u << 3u;
 const HUD_FLAG_DRAG_RADIUS: u32    = 1u << 4u;
 const HUD_FLAG_DRAG_PARTICLES: u32 = 1u << 5u;
 const HUD_FLAG_HOSE_AIR: u32       = 1u << 6u;
+const HUD_FLAG_MOBILE: u32         = 1u << 7u;
 
 const HUD_HOVER_NONE: u32      = 0u;
 const HUD_HOVER_DROPDOWN: u32  = 1u;

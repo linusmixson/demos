@@ -66,9 +66,9 @@ Enable live pass profiling anytime by appending `?profile=1` to the URL and call
 
 | Input | Action |
 | :--- | :--- |
-| **Left Drag** | Orbit camera |
+| **Left Drag** | Apply active 3D interactive tool |
+| **Right Drag** or **Shift + Left Drag** | Rotate (orbit) camera |
 | **Mouse Wheel** | Zoom in / out |
-| **Right Drag** or **Shift + Left Drag** | Apply active 3D interactive tool |
 | **`T`** | Cycle 3D tool (`Stir Paddle` / `Vortex` / `Blast` / `Aperture Hose`) |
 | **`M`** | Toggle Aperture Hose medium (`WATER` ↔ `AIR`) |
 | **`Alt` / `X`** | Momentarily invert tool direction (`POUR ↔ PUMP`, `BLOW ↔ SUCK`, `PUSH ↔ PULL`) |

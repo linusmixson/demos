@@ -1,12 +1,17 @@
 // =============================================================================
-// Dedicated 2-Quad Pure-Shader 3x5 Bitmap-Font + SDF HUD & Air Pressure Legend
-// Drawn in the SAME RenderPass after fluid_composite via draw(6, 2, 0, 0)
+// Dedicated 3-Quad Pure-Shader 3x5 Bitmap-Font + SDF HUD, Legend & Controls Hint
+// Drawn in the SAME RenderPass after fluid_composite via draw(6, 3, 0, 0)
+//   iid == 0: Top-left interactive tool HUD
+//   iid == 1: Bottom-right air pressure / particle speed legend
+//   iid == 2: Top-right discrete mouse controls hint ("LEFT: TOOL / RIGHT: ROTATE")
 // Premultiplied alpha (srcFactor: 'one', dstFactor: 'one-minus-src-alpha') ->
-// 100% pixel-for-pixel identical to desktop FluidSim.app at ~4% pixel coverage!
 // Zero local var arrays (pure register switch lookups -> < 0.03 ms!).
 // =============================================================================
 
 @group(0) @binding(0) var<uniform> ren: RenderUBO;
+
+const HINT_PANEL_W: f32 = 132.0;
+const HINT_PANEL_H: f32 = 42.0;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -69,11 +74,23 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
             rmax = vec2<f32>(HUD_PANEL_X + HUD_PANEL_W + 10.0, HUD_PANEL_Y + panel_h + 12.0) * dpi;
             visible = true;
         }
-    } else {
+    } else if (iid == 1u) {
         if (viz_mode != VIZ_FLUID_ONLY) {
             let lr = legendLayout(vp);
             rmin = lr.bmin - vec2<f32>(2.0);
             rmax = lr.bmin + vec2<f32>(lr.box_w + 2.0, lr.box_h + 2.0);
+            visible = true;
+        }
+    } else {
+        let dpi = max(f32(ren.hud_state.w) * 0.01, 0.5);
+        let vp_log = vp / dpi;
+        if ((ren.hud_state.x & HUD_FLAG_SHOW) != 0u &&
+            (ren.hud_state.x & HUD_FLAG_MOBILE) == 0u &&
+            vp_log.x >= 680.0) {
+            let hmin = vec2<f32>(floor(vp_log.x - HUD_PANEL_X - HINT_PANEL_W), HUD_PANEL_Y);
+            let hmax = hmin + vec2<f32>(HINT_PANEL_W, HINT_PANEL_H);
+            rmin = (hmin - vec2<f32>(8.0, 8.0)) * dpi;
+            rmax = (hmax + vec2<f32>(8.0, 10.0)) * dpi;
             visible = true;
         }
     }
@@ -915,6 +932,98 @@ fn evalLegend(frag_xy: vec2<f32>, vp: vec2<f32>, viz_mode: u32) -> Premul {
     return res;
 }
 
+// Discrete upper-right pure-shader controls hint pill (desktop only, mirrors HUD SDF DNA)
+fn evalControlsHint(frag_xy: vec2<f32>, vp: vec2<f32>) -> Premul {
+    var res = Premul(vec3<f32>(0.0), 0.0);
+    if ((ren.hud_state.x & HUD_FLAG_SHOW) == 0u || (ren.hud_state.x & HUD_FLAG_MOBILE) != 0u) { return res; }
+
+    let dpi = max(f32(ren.hud_state.w) * 0.01, 0.5);
+    let vp_log = vp / dpi;
+    if (vp_log.x < 680.0) { return res; }
+
+    let p = frag_xy / dpi;
+    let hmin = vec2<f32>(floor(vp_log.x - HUD_PANEL_X - HINT_PANEL_W), HUD_PANEL_Y);
+    let hmax = hmin + vec2<f32>(HINT_PANEL_W, HINT_PANEL_H);
+
+    let d_panel = sdRoundBox(p, hmin, hmax, 7.0);
+    let d_shad  = sdRoundBox(p - vec2<f32>(0.0, 2.5), hmin, hmax, 7.0);
+    if (d_panel > 0.0 && d_shad < 8.0) {
+        let shad = exp(-max(d_shad, 0.0) * 0.48) * 0.34;
+        res = overColor(res, vec3<f32>(0.0), shad);
+    }
+    if (d_panel > 1.0) { return res; }
+
+    let loc = p - hmin;
+    let panel_cov = smoothstep(1.0, -0.5, d_panel);
+    let panel_bdr = smoothstep(1.2, 0.0, abs(d_panel));
+    let top_grad  = clamp(loc.y / HINT_PANEL_H, 0.0, 1.0);
+    let panel_bg  = mix(vec3<f32>(0.058, 0.084, 0.132), vec3<f32>(0.038, 0.054, 0.088), top_grad);
+    res = overColor(res, panel_bg, panel_cov * 0.72);
+    res = overColor(res, vec3<f32>(0.32, 0.50, 0.72), panel_bdr * 0.44);
+
+    // Line 1 (ly = 8..18):  "LEFT:  TOOL"   (11 chars, value aligned to slot 7)
+    // Line 2 (ly = 24..34): "RIGHT: ROTATE" (13 chars, value aligned to slot 7)
+    var ch: i32 = 0;
+    var cx: i32 = -1;
+    var cy: i32 = -1;
+    var col = vec3<f32>(0.60, 0.74, 0.88);
+    var alpha: f32 = 0.80;
+
+    if (loc.x >= 15.0 && loc.x < 119.0) {
+        let slot = i32(floor((loc.x - 15.0) / 8.0));
+        let ox = loc.x - 15.0 - f32(slot) * 8.0;
+        if (ox < 6.0 && slot >= 0) {
+            if (loc.y >= 8.0 && loc.y < 18.0 && slot < 11) {
+                cx = i32(ox * 0.5);
+                cy = i32((loc.y - 8.0) * 0.5);
+                switch (slot) {
+                    case 0:  { ch = 76; } // L
+                    case 1:  { ch = 69; } // E
+                    case 2:  { ch = 70; } // F
+                    case 3:  { ch = 84; } // T
+                    case 4:  { ch = 58; } // :
+                    case 7:  { ch = 84; } // T
+                    case 8:  { ch = 79; } // O
+                    case 9:  { ch = 79; } // O
+                    case 10: { ch = 76; } // L
+                    default: {}
+                }
+                if (slot >= 7) {
+                    col = vec3<f32>(0.88, 0.94, 1.00);
+                    alpha = 0.86;
+                }
+            } else if (loc.y >= 24.0 && loc.y < 34.0 && slot < 13) {
+                cx = i32(ox * 0.5);
+                cy = i32((loc.y - 24.0) * 0.5);
+                switch (slot) {
+                    case 0:  { ch = 82; } // R
+                    case 1:  { ch = 73; } // I
+                    case 2:  { ch = 71; } // G
+                    case 3:  { ch = 72; } // H
+                    case 4:  { ch = 84; } // T
+                    case 5:  { ch = 58; } // :
+                    case 7:  { ch = 82; } // R
+                    case 8:  { ch = 79; } // O
+                    case 9:  { ch = 84; } // T
+                    case 10: { ch = 65; } // A
+                    case 11: { ch = 84; } // T
+                    case 12: { ch = 69; } // E
+                    default: {}
+                }
+                if (slot >= 7) {
+                    col = vec3<f32>(0.46, 0.88, 0.98);
+                    alpha = 0.90;
+                }
+            }
+        }
+    }
+
+    if (ch != 0 && sampleGlyph(ch, cx, cy)) {
+        res = overColor(res, col, alpha);
+    }
+    return res;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let vp = ren.viewport_viz.xy;
@@ -922,8 +1031,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var pm: Premul;
     if (in.kind == 0u) {
         pm = evalToolHud(in.pos.xy);
-    } else {
+    } else if (in.kind == 1u) {
         pm = evalLegend(in.pos.xy, vp, viz_mode);
+    } else {
+        pm = evalControlsHint(in.pos.xy, vp);
     }
     if (pm.a <= 0.001 && all(pm.rgb == vec3<f32>(0.0))) {
         discard;

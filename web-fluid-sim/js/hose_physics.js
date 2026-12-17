@@ -160,6 +160,7 @@ export const SIM = {
     HUD_FLAG_DRAG_RADIUS: 1 << 4,
     HUD_FLAG_DRAG_PARTICLES: 1 << 5,
     HUD_FLAG_HOSE_AIR: 1 << 6,
+    HUD_FLAG_MOBILE: 1 << 7,
 
     HUD_HOVER_NONE: 0,
     HUD_HOVER_DROPDOWN: 1,
@@ -854,6 +855,7 @@ export class OrbitCamera {
         if (hud.draggingRadius)    hflags |= SIM.HUD_FLAG_DRAG_RADIUS;
         if (hud.draggingParticles) hflags |= SIM.HUD_FLAG_DRAG_PARTICLES;
         if (hud.hoseAir)           hflags |= SIM.HUD_FLAG_HOSE_AIR;
+        if (hud.isMobileUI)        hflags |= SIM.HUD_FLAG_MOBILE;
         u32.set([hflags >>> 0, hud.hoverId >>> 0, hud.uiTool >>> 0, hud.dpiScaleX100 >>> 0], 108);
 
         // hud_particles (112..115), hud_particles_u (116..119)

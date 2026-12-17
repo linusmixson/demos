@@ -504,6 +504,20 @@ async function main() {
         return { shotLand, N: st.numParticles, grade };
     });
 
+    // 5. Wide Landscape Tablet (1024x768@2x, ?mobile=tablet) — verifies HUD_FLAG_MOBILE hides desktop mouse hint pill!
+    console.log('\n=== [5] Wide Landscape Tablet (1024x768@2x, ?mobile=tablet) ===');
+    summary.tabletLandscape = await withChromePage({ width: 1024, height: 768, dpr: 2, mobile: true, url: `${BASE_URL}/?mobile=tablet` }, async (cdp) => {
+        await cdp.eval(`window.__fluidSim.setHudVisible(true); window.__fluidSim.waitFrames(40);`);
+        const shotTab = await saveShot(cdp, 'webgpu_tablet_landscape_no_mouse_pill.png', true);
+        const st = await cdp.eval(`window.__fluidSim.getState()`);
+        const grade = await cdp.eval(`window.__fluidSim.getHardwareGrade()`);
+        console.log('Wide Tablet OK:', { deviceClass: grade.deviceClass, isMobileUI: grade.isMobileUI, N: st.numParticles, canvas: `${st.width}x${st.height}` });
+        if (grade.deviceClass !== 'tablet' || !grade.isMobileUI) {
+            throw new Error(`Expected tablet isMobileUI=true, got ${JSON.stringify(grade)}`);
+        }
+        return { shotTab, N: st.numParticles, grade };
+    });
+
     fs.writeFileSync(path.join(OUT_DIR, 'mobile_verify_report.json'), JSON.stringify(summary, null, 2));
     console.log('\n=== ALL PRE-ACTIVATION CALIBRATION, ANTI-OVERSHOOT & MOBILE CHECKS PASSED ===');
 }

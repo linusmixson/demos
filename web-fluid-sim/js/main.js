@@ -165,6 +165,7 @@ class FluidApp {
         // Exact 1:1 Desktop HudUiState (rendered directly in fluid_composite.wgsl)
         this.hud = {
             showHud: true,
+            isMobileUI: false,
             dropdownOpen: false,
             invertLatched: false,
             hoseAir: false,
@@ -293,6 +294,7 @@ class FluidApp {
             this.grader = new HardwareGrader(profile);
             const initTier = this.grader.currentTier();
             this.isMobileUI = profile.isMobileUI;
+            this.hud.isMobileUI = profile.isMobileUI;
             this.dprCap = initTier.dpr;
             this.maxPixels = profile.maxPixels;
             this.mgMode = initTier.mgMode;
@@ -757,7 +759,7 @@ class FluidApp {
             this.smoothToolVel[2] *= decay;
             tool.active = 0;
             tool.strength = 0.0;
-            tool.preview = ((this.shiftHeld && overTank) || previewForce) ? 1 : 0;
+            tool.preview = previewForce ? 1 : 0;
             if (isAperture) {
                 const swayX = clamp(this.smoothToolVel[0] * 0.14, -0.75, 0.75);
                 const swayZ = clamp(this.smoothToolVel[2] * 0.14, -0.75, 0.75);
@@ -860,6 +862,7 @@ class FluidApp {
         // Pass effective invert state to pure-shader HUD pill display (zero per-frame allocs!)
         const hudRender = this._hudRenderScratch;
         hudRender.showHud = this.hud.showHud;
+        hudRender.isMobileUI = this.isMobileUI;
         hudRender.dropdownOpen = this.hud.dropdownOpen;
         hudRender.invertLatched = invertFlag !== 0;
         hudRender.hoseAir = this.hud.hoseAir;
@@ -1004,8 +1007,10 @@ class FluidApp {
         const h = this.hud.hoverId;
         if (this.hud.draggingStrength || this.hud.draggingRadius || this.hud.draggingParticles) {
             this.canvas.style.cursor = 'ew-resize';
-        } else if (this.orbitDrag || this.toolDrag) {
+        } else if (this.orbitDrag) {
             this.canvas.style.cursor = 'grabbing';
+        } else if (this.toolDrag) {
+            this.canvas.style.cursor = 'crosshair';
         } else if (h === SIM.HUD_HOVER_STRENGTH || h === SIM.HUD_HOVER_RADIUS || h === SIM.HUD_HOVER_PARTICLES) {
             this.canvas.style.cursor = 'ew-resize';
         } else if (h !== SIM.HUD_HOVER_NONE) {
@@ -1013,7 +1018,7 @@ class FluidApp {
         } else if (hudInPanel(this.mouseX / Math.max(this._hudCssScale, 0.25), this.mouseY / Math.max(this._hudCssScale, 0.25), this.hud)) {
             this.canvas.style.cursor = 'default';
         } else {
-            this.canvas.style.cursor = 'grab';
+            this.canvas.style.cursor = this.shiftHeld ? 'grab' : 'crosshair';
         }
     }
 
@@ -1270,18 +1275,18 @@ class FluidApp {
                 return;
             }
 
-            // Desktop mouse pointer (100% unchanged!)
+            // Desktop mouse pointer: Left-Drag = 3D Tool (outside HUD); Right-Drag / Shift+Left-Drag = Orbit camera
             const [hx, hy] = hudCoords(this.mouseX, this.mouseY);
             if (e.button === 0 && !e.shiftKey) {
                 if (!handleHudDown(hx, hy)) {
-                    this.orbitDrag = true;
-                    this.prevOrbitX = e.clientX;
-                    this.prevOrbitY = e.clientY;
+                    this.toolDrag = true;
+                    this.toolJustStarted = true;
                 }
             } else if (e.button === 2 || (e.button === 0 && e.shiftKey)) {
                 this.hud.dropdownOpen = false;
-                this.toolDrag = true;
-                this.toolJustStarted = true;
+                this.orbitDrag = true;
+                this.prevOrbitX = e.clientX;
+                this.prevOrbitY = e.clientY;
             }
             this.hud.hoverId = hudHitTest(hx, hy, this.hud);
             this._updateCursorStyle();
@@ -1536,6 +1541,11 @@ class FluidApp {
                     deviceClass: this.grader ? this.grader.profile.deviceClass : 'desktop',
                     isMobileUI: this.isMobileUI,
                     touchMode: this.touchMode,
+                    camYaw: Number(this.cam.yawDeg.toFixed(2)),
+                    camPitch: Number(this.cam.pitchDeg.toFixed(2)),
+                    camDist: Number(this.cam.distance.toFixed(2)),
+                    orbitDrag: this.orbitDrag,
+                    toolDrag: this.toolDrag,
                     adapterInfo: this.gpu.adapterInfo,
                     gpuFeatures: {
                         timestampQuery: this.gpu.hasTimestampQuery,
