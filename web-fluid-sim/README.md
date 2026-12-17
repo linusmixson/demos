@@ -8,7 +8,7 @@ Runs **8,000,000 coupled fluid particles** by default (live-scalable from `0.5M`
 
 ## Quick Start (Zero Build)
 
-- **Open Live:** <https://fluid-sim.demos.linusmixson.net> (Chrome, Edge, or Safari with WebGPU enabled)
+- **Open Live:** <https://fluid-sim.linusmixson.net> (also <https://fluid-sim.demos.linusmixson.net>; Chrome, Edge, or Safari with WebGPU enabled)
 - **Run Locally:** No `npm`, no bundler, no WebAssembly, no build step — serve directly over HTTP with any static server:
 
 ```bash
@@ -51,10 +51,10 @@ Enable live pass profiling anytime by appending `?profile=1` to the URL and call
   - 2D particle dispatch (`particleGlobalId`) avoids the `65,535` single-dimension workgroup cap for live scaling up to `64M` particles.
   - Workgroup-shared 256-lane Blelloch stream compaction (`portal_compact.wgsl`) for smooth `WATER: PUMP` draining without subgroup intrinsics.
   - Overflow-free pure-`u32` 64-bit `mulDivU32` resampling (`resample_particles.wgsl`) with isotropic 3D Fibonacci-ball jitter for seamless live particle-count scaling.
-- **Mobile Dual-Grid (`96×64×64`), Full Analytical AA & Active Closed-Loop Hardware Auto-Grader (`js/hardware_grader.js`)**:
-  - **Dual-Grid Startup Architecture**: Desktop keeps the exact `192×128×128` (`8.0M` default, `250K..64M`) grid verbatim; phones & tablets run an **8×-lighter `96×64×64` grid** (`393,216` cells, `48×32×32` volume, `~19 MB` grid VRAM) over the exact same `[0..6]×[0..4]×[0..4]` world domain (`?grid=96` / `?grid=192`), plus `MOBILE_FAST_SPEC` quarter-res `air_raymarch` and lightweight shading (`8.6–10.6 ms` total GPU on `644×1398` `1.5×` Retina).
+- **Mobile Dual-Grid (`96×64×64`), Full Analytical AA & Pre-Activation GPU Calibration (`js/hardware_grader.js`)**:
+  - **Dual-Grid Startup Architecture**: Desktop keeps the exact `192×128×128` (`8.0M` default, `250K..64M`) grid verbatim; phones & tablets run an **8×-lighter `96×64×64` grid** (`393,216` cells, `48×32×32` volume, `~19 MB` grid VRAM) over the exact same `[0..6]×[0..4]×[0..4]` world domain (`?grid=96` / `?grid=192`), plus `MOBILE_FAST_SPEC` quarter-res `air_raymarch` and lightweight shading.
   - **Full Screen-Space Analytical Antialiasing**: Pixel-footprint glass & baffle edge AA (`boxEdgeMaskAA`), grazing-aware band-limited floor & wall grid AA, 1px water silhouette AA, and pixel-snapped 3×5 `hud_overlay.wgsl` glyphs — crisp Retina DPR (`1.25×..2.0×`, never crushed below `1.25×` on 3× OLED phones).
-  - **Static Startup Tiering + Runtime Closed-Loop Grading**: Phones start at `350K` (`DPR 1.50`, `v1` MG, `sortEvery = 0`; ladder `150K..1.5M`), tablets at `750K` (`250K..2.0M`), and desktop at `8.0M` unchanged. An EMA frame-time controller with hysteresis, `4s` cooldown, and 2-reversal oscillation lock adapts particles/DPR/MG live without overriding manual slider changes.
+  - **Pre-Activation 2-Point Affine GPU Calibration (Zero Upward Overshoot)**: Before Frame 0 is revealed, `#loading-overlay` runs a quick (`~30–400 ms`) un-VSynced offscreen GPU benchmark (`overrideTargetView` + `onSubmittedWorkDone()`, works identically on iOS Safari WebGPU without `timestamp-query`) measuring `T(N) = T_fixed + k·N` across two particle counts (`150K → 750K` phone, `250K → 1.25M` tablet, `2M → 8M` desktop) and strictly floor-snapping `N_opt` to a conservative target budget (`11.2 ms` phone / `12.2 ms` tablet / `14.5 ms` desktop; bypassable via `?particles=N`, `?bench=0`, or `?autoGrade=0`). Post-calibration upward runtime stepping is disabled (`allowRuntimeUpgrade = false`), keeping only a gentle downward thermal safety valve (`< 42 FPS` sustained `>= 4 s`, `8 s` cooldown, ~25% step down, never steps back up; dock badge shows `CAL` / `THRM` / `USER`).
   - **Portrait Auto-Framing, Multi-Touch & 2-Row Mobile Dock**: Portrait viewports (`aspect < 1`) pull camera distance smoothly; 1-finger toggles `TOUCH: TOOL` ↔ `TOUCH: ORBIT` while 2-finger pinch + drag always zooms/orbits; compact 2-row `#mobile-dock` (strictly `display: none` on desktop) provides `TOOL`, context-disabled `INVERT` & `MEDIUM`, `HUD`, `TOUCH`, `SCENE`, and `RESET` cleanly below the elevated `AIR PRESSURE` legend (`?mobile=1` previews mobile UI on desktop).
 - **Full v11.7 Physics & Rendering Parity**:
   - **4-Level Geometric Multigrid W-Cycle** (`mg_smooth`, `mg_restrict`, `mg_prolong`) solving coupled incompressible water + compressible barometric air pressure on `192×128×128`.
@@ -90,11 +90,11 @@ Enable live pass profiling anytime by appending `?profile=1` to the URL and call
 python3 tests/audit_webgpu_static.py
 
 # 2. Live Chrome WebGPU end-to-end verification & 8M/16M benchmark (Node 24+, zero npm deps)
-node tests/verify_webgpu.mjs --url https://fluid-sim.demos.linusmixson.net
+node tests/verify_webgpu.mjs --url https://fluid-sim.linusmixson.net
 
 # 3. Per-pass WebGPU timestamp-query GPU profiler (1x & 2x Retina)
 node tests/profile_webgpu.mjs
 
-# 4. Mobile portrait/landscape framing & closed-loop hardware auto-grader verification
-node tests/verify_mobile_grader.mjs --url https://fluid-sim.demos.linusmixson.net
+# 4. Pre-activation GPU calibration, anti-overshoot thermal valve & mobile portrait/landscape suite
+node tests/verify_mobile_grader.mjs --url https://fluid-sim.linusmixson.net
 ```

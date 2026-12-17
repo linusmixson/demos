@@ -1,12 +1,29 @@
 // =============================================================================
-// Active Closed-Loop Hardware Auto-Grader & Mobile/Desktop Device Profiler
+// Pre-Activation Empirical GPU Calibration + Thermal Safety Valve Auto-Grader
 // - Static startup tiering BEFORE VRAM allocation (prevents iOS Jetsam OOM!)
-// - Runtime closed-loop EMA frame-time grading with hysteresis, cooldown &
-//   oscillation lock (live zero-reset GPU particle resampling + DPR + MG)
-// - Desktop browsers stay 100% unchanged at 8.0M unless sustained < 32 FPS
+// - 2-point affine offscreen GPU benchmark T(N) = T_fixed + k * N inside the
+//   loading screen (~250-450 ms, un-VSynced) to pick exact smooth N_opt from Frame 0
+// - Post-calibration: disables upward runtime stepping (ZERO overshoot!) and keeps
+//   only a gentle emergency downward thermal-throttle safety valve (<42 FPS >= 4s)
 // =============================================================================
 
 import { SIM, GRID_PROFILES, clamp } from './hose_physics.js';
+
+export function snapCalibratedParticles(rawN, minN, maxN) {
+    const c = clamp(rawN, minN, maxN);
+    let step = 50_000;
+    if (c > 4_000_000) step = 500_000;
+    else if (c >= 1_000_000) step = 250_000;
+    // Strictly floor to grid step (with tiny FP epsilon) so calibrated count NEVER overshoots budget!
+    const snapped = Math.floor((c + 1e-3) / step) * step;
+    return Math.round(clamp(snapped, minN, maxN));
+}
+
+function formatTierCount(n) {
+    if (n < 995_000) return `${Math.max(1, Math.round(n / 1000))}K`;
+    const m = n * 1e-6;
+    return m >= 10 ? `${Math.round(m)}M` : `${m.toFixed(1)}M`;
+}
 
 // Phone tiers run on the 8x-faster 96x64x64 mobile grid (~19 MB grid VRAM, 350K = 2.8M desktop density!)
 // Keep canvas DPR crisp (>= 1.25, start 1.50 on Retina OLED) — trade particles/MG/volumetrics, NEVER crush sharpness!
@@ -173,7 +190,7 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
         if (tiers[i].particles <= startParticles) startTierIdx = i;
     }
 
-    // Honor explicit URL query overrides (?particles=N, ?autoGrade=0)
+    // Honor explicit URL query overrides (?particles=N, ?autoGrade=0, ?bench=0)
     const pParam = qs.get('particles');
     let userLocked = false;
     let initialParticles = tiers[startTierIdx].particles;
@@ -186,6 +203,41 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
     }
     const autoParam = qs.get('autoGrade');
     const autoGradeEnabled = !(autoParam === '0' || autoParam === 'false');
+    const benchParam = qs.get('bench');
+    const benchEnabled = !(benchParam === '0' || benchParam === 'false');
+    const shouldCalibrate = autoGradeEnabled && !userLocked && benchEnabled;
+
+    // Pre-activation 2-point affine GPU calibration parameters per device class
+    let bench;
+    if (deviceClass === 'phone') {
+        bench = {
+            nLo: clamp(150_000, minParticles, maxParticles),
+            nHi: clamp(750_000, minParticles, maxParticles),
+            maxCalibratedParticles: clamp(1_500_000, minParticles, maxParticles),
+            targetBudgetMs: 11.2,
+            minCalDpr: 1.25,
+            initialCapacityFloor: clamp(1_000_000, minParticles, maxParticles),
+        };
+    } else if (deviceClass === 'tablet') {
+        bench = {
+            nLo: clamp(250_000, minParticles, maxParticles),
+            nHi: clamp(1_250_000, minParticles, maxParticles),
+            maxCalibratedParticles: clamp(2_500_000, minParticles, maxParticles),
+            targetBudgetMs: 12.2,
+            minCalDpr: 1.25,
+            initialCapacityFloor: clamp(2_000_000, minParticles, maxParticles),
+        };
+    } else {
+        bench = {
+            nLo: clamp(2_000_000, minParticles, maxParticles),
+            nHi: clamp(8_000_000, minParticles, maxParticles),
+            maxCalibratedParticles: clamp(8_000_000, minParticles, maxParticles),
+            targetBudgetMs: 14.5,
+            minCalDpr: 1.00,
+            initialCapacityFloor: clamp(8_000_000, minParticles, maxParticles),
+        };
+    }
+    if (bench.nHi < bench.nLo) bench.nHi = bench.nLo;
 
     return {
         deviceClass,
@@ -206,6 +258,9 @@ export function detectHardwareProfile({ limits, adapterInfo = '', searchParams =
         targetFpsHigh,
         allowUpgrade,
         autoGradeEnabled,
+        benchEnabled,
+        shouldCalibrate,
+        bench,
         userLocked,
         adapterInfo,
     };
@@ -216,13 +271,35 @@ export class HardwareGrader {
         this.profile = profile;
         this.tiers = profile.tiers;
         this.tierIdx = profile.startTierIdx;
+        this._activeTier = { ...this.tiers[clamp(this.tierIdx, 0, this.tiers.length - 1)] };
         this.enabled = profile.autoGradeEnabled;
         this.userLocked = profile.userLocked;
         this.oscillationLocked = false;
+        this.calibrated = false;
+        this.thermalThrottled = false;
 
         this.targetFpsLow = profile.targetFpsLow;
         this.targetFpsHigh = profile.targetFpsHigh;
         this.allowUpgrade = profile.allowUpgrade;
+
+        // Pre-activation calibration telemetry (exposed via window.__fluidSim.getHardwareGrade().calibration)
+        this.calibration = {
+            ran: false,
+            skippedReason: null,
+            nLo: profile.bench.nLo,
+            msLo: null,
+            nHi: profile.bench.nHi,
+            msHi: null,
+            tFixedMs: null,
+            msPerMillion: null,
+            targetBudgetMs: profile.bench.targetBudgetMs,
+            projectedMs: null,
+            chosenParticles: profile.initialParticles,
+            chosenDpr: this._activeTier.dpr,
+            chosenMgMode: this._activeTier.mgMode,
+            chosenSortEvery: this._activeTier.sortEvery,
+            elapsedMs: 0,
+        };
 
         // Closed-loop EMA & hysteresis parameters
         this.emaFrameMs = 16.67;
@@ -242,7 +319,107 @@ export class HardwareGrader {
     }
 
     currentTier() {
-        return this.tiers[clamp(this.tierIdx, 0, this.tiers.length - 1)];
+        return this._activeTier;
+    }
+
+    markCalibrationSkipped(reason) {
+        this.calibration.ran = false;
+        this.calibration.skippedReason = reason || 'disabled';
+    }
+
+    solveAndApplyCalibration({ nLo, msLo, nHi, msHi, chosenDpr, elapsedMs = 0 }) {
+        const bench = this.profile.bench;
+        const minN = this.profile.minParticles;
+        const maxCalN = bench.maxCalibratedParticles;
+        const targetBudgetMs = bench.targetBudgetMs;
+        const isDesktop = this.profile.deviceClass === 'desktop' || this.profile.deviceClass === 'desktop-constrained';
+
+        let msPerMillion = null;
+        let tFixedMs = null;
+        let rawN = minN;
+
+        if (msHi !== null && Number.isFinite(msHi) && nHi > nLo) {
+            const dnM = (nHi - nLo) * 1e-6;
+            msPerMillion = Math.max((msHi - msLo) / dnM, 0.15);
+            tFixedMs = Math.max(msLo - msPerMillion * (nLo * 1e-6), 0.0);
+            rawN = ((targetBudgetMs - tFixedMs) / msPerMillion) * 1_000_000;
+            // If Probe B already met budget directly, never under-select below nHi
+            if (msHi <= targetBudgetMs) {
+                rawN = Math.max(rawN, nHi);
+            }
+        } else {
+            // Probe B skipped because even nLo exceeded targetBudgetMs * 1.15 -> pick conservative floor
+            tFixedMs = msLo;
+            msPerMillion = 0.0;
+            rawN = minN;
+        }
+
+        const chosenParticles = snapCalibratedParticles(rawN, minN, maxCalN);
+        const projectedMs = (msPerMillion !== null && tFixedMs !== null)
+            ? (tFixedMs + msPerMillion * (chosenParticles * 1e-6))
+            : msLo;
+        const budgetHeadroomMs = targetBudgetMs - projectedMs;
+
+        let chosenMgMode = 'v1';
+        let chosenSortEvery = 0;
+        if (isDesktop) {
+            chosenMgMode = chosenParticles >= 1_000_000 ? 'w1' : 'v1';
+            chosenSortEvery = chosenParticles >= 1_000_000 ? 64 : 96;
+        } else {
+            // Promote mobile/tablet to W-cycle ONLY if calibrated >= 750K AND >= 3.0 ms spare under targetBudgetMs
+            chosenMgMode = (chosenParticles >= 750_000 && budgetHeadroomMs >= 3.0) ? 'w1' : 'v1';
+            chosenSortEvery = chosenParticles <= 500_000 ? 0 : (chosenParticles >= 1_000_000 ? 64 : 96);
+        }
+
+        const label = `CAL · ${formatTierCount(chosenParticles)}`;
+        this._activeTier = {
+            particles: chosenParticles,
+            dpr: chosenDpr,
+            mgMode: chosenMgMode,
+            sortEvery: chosenSortEvery,
+            label,
+        };
+
+        // Align closest static tier index for telemetry compatibility
+        let bestIdx = 0;
+        for (let i = 0; i < this.tiers.length; i++) {
+            if (this.tiers[i].particles <= chosenParticles) bestIdx = i;
+        }
+        this.tierIdx = bestIdx;
+
+        // Post-calibration: disable upward runtime stepping (ZERO overshoot!)
+        // Keep ONLY a gentle conservative thermal-throttle downward safety valve (<42 FPS for >=4s, 8s cooldown)
+        this.calibrated = true;
+        this.thermalThrottled = false;
+        this.allowUpgrade = false;
+        this.targetFpsLow = isDesktop ? 32 : 42;
+        this._windowMinMs = 4000.0;
+        this._windowMinFrames = 36;
+        this._cooldownMs = 8000.0;
+        this.emaFrameMs = clamp(projectedMs, 4.0, 20.0);
+        this._windowMs = 0.0;
+        this._windowFrames = 0;
+        this._lastChangeTs = 0.0;
+
+        this.calibration = {
+            ran: true,
+            skippedReason: null,
+            nLo,
+            msLo: Number(msLo.toFixed(2)),
+            nHi: msHi !== null ? nHi : null,
+            msHi: msHi !== null ? Number(msHi.toFixed(2)) : null,
+            tFixedMs: tFixedMs !== null ? Number(tFixedMs.toFixed(2)) : null,
+            msPerMillion: msPerMillion !== null ? Number(msPerMillion.toFixed(3)) : null,
+            targetBudgetMs,
+            projectedMs: Number(projectedMs.toFixed(2)),
+            chosenParticles,
+            chosenDpr,
+            chosenMgMode,
+            chosenSortEvery,
+            elapsedMs: Number(elapsedMs.toFixed(1)),
+        };
+
+        return this.calibration;
     }
 
     setEnabled(on) {
@@ -319,6 +496,50 @@ export class HardwareGrader {
 
     _evaluateTransition(nowMs, reason) {
         const emaFps = 1000.0 / Math.max(this.emaFrameMs, 0.5);
+
+        // Post-calibration mode: NEVER step upward! Only gentle downward thermal safety valve (~25% step)
+        if (this.calibrated) {
+            this._windowMs = 0;
+            this._windowFrames = 0;
+            const cur = this._activeTier;
+            const minN = this.profile.minParticles;
+            if (emaFps >= this.targetFpsLow || cur.particles <= minN) {
+                return null;
+            }
+            const rawNext = cur.particles * 0.75;
+            let nextParticles = snapCalibratedParticles(rawNext, minN, cur.particles);
+            if (nextParticles >= cur.particles) {
+                nextParticles = Math.max(minN, cur.particles - 50_000);
+            }
+            const nextMg = 'v1';
+            const nextSort = nextParticles <= 500_000 ? 0 : cur.sortEvery;
+            const nextDpr = cur.dpr; // Keep Retina DPR crisp!
+            this._activeTier = {
+                particles: nextParticles,
+                dpr: nextDpr,
+                mgMode: nextMg,
+                sortEvery: nextSort,
+                label: `THRM · ${formatTierCount(nextParticles)}`,
+            };
+            let bestIdx = 0;
+            for (let i = 0; i < this.tiers.length; i++) {
+                if (this.tiers[i].particles <= nextParticles) bestIdx = i;
+            }
+            this.tierIdx = bestIdx;
+            this.thermalThrottled = true;
+            this._lastChangeTs = nowMs;
+            this._transitions.push({
+                dir: -1,
+                tierIdx: this.tierIdx,
+                label: this._activeTier.label,
+                particles: nextParticles,
+                emaFps: Number(emaFps.toFixed(1)),
+                reason: `${reason}:thermal`,
+            });
+            if (this._transitions.length > 16) this._transitions.shift();
+            return this._activeTier;
+        }
+
         let dir = 0;
 
         if (emaFps < this.targetFpsLow && this.tierIdx > 0) {
@@ -343,6 +564,7 @@ export class HardwareGrader {
                 // Lock on the lower safe tier
                 if (dir === -1 && this.tierIdx > 0) {
                     this.tierIdx -= 1;
+                    this._activeTier = { ...this.tiers[this.tierIdx] };
                     this._lastChangeTs = nowMs;
                     this._transitions.push({ dir, tierIdx: this.tierIdx, emaFps: Number(emaFps.toFixed(1)), reason: `${reason}:lock` });
                 }
@@ -353,6 +575,7 @@ export class HardwareGrader {
 
         this._lastDir = dir;
         this.tierIdx = clamp(this.tierIdx + dir, 0, this.tiers.length - 1);
+        this._activeTier = { ...this.tiers[this.tierIdx] };
         this._lastChangeTs = nowMs;
         const nextTier = this.currentTier();
         this._transitions.push({
@@ -374,6 +597,8 @@ export class HardwareGrader {
             isMobileUI: this.profile.isMobileUI,
             isTouch: this.profile.isTouch,
             enabled: this.enabled,
+            calibrated: this.calibrated,
+            thermalThrottled: this.thermalThrottled,
             userLocked: this.userLocked,
             oscillationLocked: this.oscillationLocked,
             reversals: this._reversals,
@@ -389,8 +614,10 @@ export class HardwareGrader {
             targetFpsLow: this.targetFpsLow,
             targetFpsHigh: this.targetFpsHigh,
             allowUpgrade: this.allowUpgrade,
+            allowRuntimeUpgrade: this.allowUpgrade,
             maxParticles: this.profile.maxParticles,
             maxPixels: this.profile.maxPixels,
+            calibration: { ...this.calibration },
             transitions: this._transitions.slice(-6),
         };
     }

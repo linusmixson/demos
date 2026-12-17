@@ -19,7 +19,8 @@ export class SimPipeline {
 
         this.maxParticles = gpu.maxParticles;
         this.numParticles = gpu.defaultParticles;
-        this.capacity = this._chooseTierCapacity(this.numParticles);
+        const calCapFloor = gpu.hardwareProfile?.shouldCalibrate ? (gpu.hardwareProfile.bench?.initialCapacityFloor || 0) : 0;
+        this.capacity = this._chooseTierCapacity(Math.max(this.numParticles, calCapFloor));
         this.massScale = SIM.REFERENCE_PARTICLES / Math.max(this.numParticles, 1);
 
         this.airIdx = 0;       // 0: prev=A, curr=B; 1: prev=B, curr=A

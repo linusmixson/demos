@@ -450,7 +450,7 @@ export class Renderer {
         pass.end();
     }
 
-    recordRender(enc, { vizMode, alreadyRasterized, hasTool = false, swapTextureView, profiler = null }) {
+    recordRender(enc, { vizMode, alreadyRasterized, hasTool = false, swapTextureView, overrideTargetView = null, profiler = null }) {
         const W = this.width;
         const H = this.height;
         const HW = Math.max(1, W >> 1);
@@ -535,7 +535,7 @@ export class Renderer {
         const rdesc = {
             label: 'fluid_composite',
             colorAttachments: [{
-                view: swapTextureView,
+                view: overrideTargetView || swapTextureView,
                 loadOp: 'clear',
                 storeOp: 'store',
                 clearValue: { r: 0.03, g: 0.04, b: 0.06, a: 1.0 },

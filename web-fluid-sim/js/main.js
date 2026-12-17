@@ -302,15 +302,20 @@ class FluidApp {
                 document.body.classList.add('is-mobile');
                 this.hud.showHud = false; // Keep 3D tank unobstructed on phones; tap HUD to open
             }
-            if (loadingBadge && profile.initialParticles !== SIM.REFERENCE_PARTICLES) {
-                loadingBadge.textContent = formatDesktopParticles(profile.initialParticles);
-                loadingBadge.classList.add('loading-count-text');
+            if (loadingBadge) {
+                if (profile.shouldCalibrate && profile.isMobileUI) {
+                    loadingBadge.textContent = 'CAL…';
+                    loadingBadge.classList.add('loading-count-text');
+                } else if (profile.initialParticles !== SIM.REFERENCE_PARTICLES) {
+                    loadingBadge.textContent = formatDesktopParticles(profile.initialParticles);
+                    loadingBadge.classList.add('loading-count-text');
+                }
             }
 
             this._resizeCanvasToDisplay();
 
             // Create bind group layouts synchronously so Renderer & SimPipeline compile all 26 shaders in parallel!
-            setStage(52, 'COMPILING 26 WGSL SHADERS…');
+            setStage(48, 'COMPILING 26 WGSL SHADERS…');
             this.renderer = new Renderer(this.gpu);
             this.renderer.createLayouts();
             this.sim = new SimPipeline(this.gpu);
@@ -324,13 +329,25 @@ class FluidApp {
             this.hud.particles = this.sim.numParticles;
             this.hud.maxParticles = this.sim.maxParticles;
 
-            setStage(84, `SEEDING ${formatDesktopParticles(this.sim.numParticles)} PARTICLES ON GPU…`);
+            // Empirical 2-point affine offscreen GPU calibration (~250-450 ms, un-VSynced)
+            const tCalStart = performance.now();
+            if (profile.shouldCalibrate) {
+                await this._runPreActivationCalibration(setStage, loadingBadge);
+            } else {
+                const reason = profile.userLocked ? 'url_particles' : (!profile.benchEnabled ? 'url_bench_off' : 'url_autograde_off');
+                this.grader.markCalibrationSkipped(reason);
+            }
+            const tCalEnd = performance.now();
+
+            setStage(92, `SEEDING ${formatDesktopParticles(this.hud.particles)} PARTICLES ON GPU…`);
             await this.resetSimulation();
+            await this.gpu.device.queue.onSubmittedWorkDone();
             const tEnd = performance.now();
             this.startupTimings = {
                 gpuInitMs: Number((tGpu - tStart).toFixed(1)),
                 pipelinesParallelMs: Number((tPipes - tGpu).toFixed(1)),
-                resetMs: Number((tEnd - tPipes).toFixed(1)),
+                calibrationMs: Number((tCalEnd - tCalStart).toFixed(1)),
+                resetMs: Number((tEnd - tCalEnd).toFixed(1)),
                 totalStartupMs: Number((tEnd - tStart).toFixed(1)),
             };
 
@@ -383,6 +400,191 @@ class FluidApp {
         this._hudCssScale = this.isMobileUI ? clamp((cssW - 24) / 280.0, 0.72, 1.0) : 1.0;
         const scale = (this.canvas.width / Math.max(cssW, 1)) * this._hudCssScale;
         this.hud.dpiScaleX100 = clamp(Math.round(scale * 100), 50, 400);
+    }
+
+    async _runPreActivationCalibration(setStage, loadingBadge) {
+        const profile = this.gpu.hardwareProfile;
+        const bench = profile.bench;
+        const dev = this.gpu.device;
+        const profiler = this.gpu.profiler;
+        const wasProfilerEnabled = !!(profiler && profiler.enabled);
+        // Disable pass-splitting profiler during calibration so we measure exact unsplit production cost
+        if (profiler && wasProfilerEnabled) profiler.setEnabled(false);
+
+        const tCalStart = performance.now();
+        const calDt = 1.0 / 60.0;
+        const savedDt = this.dt;
+        const savedScenario = this.scenarioId;
+        const savedViz = this.vizMode;
+        const savedHudParticles = this.hud.particles;
+        const idleTool = makeDefaultTool();
+
+        const makeBenchTex = () => dev.createTexture({
+            label: 'calibration_offscreen_target',
+            size: [this.canvas.width, this.canvas.height, 1],
+            format: this.gpu.format,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+
+        let benchTex = makeBenchTex();
+        let benchView = benchTex.createView();
+
+        const submitOffscreenFrame = (doRender, mgMode) => {
+            this.simTime += calDt;
+            const aspect = this.canvas.width / Math.max(this.canvas.height, 1);
+            const flipZ = this.cam.position(aspect)[2] >= 0.5 * (SIM.DOMAIN_MIN_Z + SIM.DOMAIN_MAX_Z);
+            const simFlags = (doRender ? SIM.SIM_FLAG_FUSED_RASTER : 0) | (flipZ ? SIM.SIM_FLAG_FLIP_Z_ORDER : 0);
+
+            const uboParams = this._makeSimUboParams(idleTool, this.sim.massScale, simFlags);
+            uboParams.dt = calDt;
+            uboParams.numParticles = this.sim.numParticles;
+            this.sim.writeSimUbo(uboParams);
+
+            const rp = this._renParamsScratch;
+            rp.vizMode = SIM.VIZ_COMBINED;
+            rp.scenarioId = SIM.SCENARIO_DAM_CHAMBER;
+            rp.numParticles = this.sim.numParticles;
+            rp.maxParticles = this.sim.maxParticles;
+            rp.minParticles = this.sim.minParticles;
+            rp.massScale = this.sim.massScale;
+            rp.simTime = this.simTime;
+            rp.pressureScale = this.pressureScale;
+            rp.airOpacity = this.airOpacity;
+            rp.sliceZ = this.sliceZ;
+            rp.blastPosStrength = uboParams.blastPosStrength;
+            rp.tool = idleTool;
+            rp.hud = this.hud;
+            this.renderer.uploadRenderUbo(this.cam, rp);
+
+            this.sim.resetPushRing();
+            const enc = dev.createCommandEncoder({ label: 'cal_frame' });
+            if (doRender) {
+                this.renderer.recordClearRasterBuffers(enc, null);
+            }
+            this._stepParamsScratch.dt = calDt;
+            this._stepParamsScratch.sorOmega = this.sorOmega;
+            this._stepParamsScratch.mgMode = mgMode;
+            this._stepParamsScratch.bgRaster = this.renderer.bgRaster;
+            this._stepParamsScratch.profiler = null;
+            this.sim.recordStep(enc, this._stepParamsScratch);
+
+            if (doRender) {
+                this.renderer.recordRender(enc, {
+                    vizMode: SIM.VIZ_COMBINED,
+                    alreadyRasterized: true,
+                    hasTool: false,
+                    swapTextureView: benchView,
+                    overrideTargetView: benchView,
+                    profiler: null,
+                });
+            }
+            this.sim.flushPushRing();
+            dev.queue.submit([enc.finish()]);
+            this.sim.advancePingPong();
+            this.frameIdx++;
+        };
+
+        const measureBatchMs = async (frames, mgMode) => {
+            const t0 = performance.now();
+            for (let i = 0; i < frames; i++) {
+                submitOffscreenFrame(true, mgMode);
+            }
+            await dev.queue.onSubmittedWorkDone();
+            return (performance.now() - t0) / frames;
+        };
+
+        try {
+            this.scenarioId = SIM.SCENARIO_DAM_CHAMBER;
+            this.vizMode = SIM.VIZ_COMBINED;
+            this.dt = calDt;
+
+            const nLo = bench.nLo;
+            const nHi = bench.nHi;
+            const probeMg = (profile.deviceClass === 'phone' || profile.deviceClass === 'tablet') ? 'v1' : 'w1';
+
+            // Step 1: Warmup + Mid-Splash state at N_lo (4 sim steps + 2 full offscreen renders to warm Metal/DVFS)
+            setStage(66, 'CALIBRATING GPU…');
+            this.hud.particles = nLo;
+            await this.resetSimulation();
+            for (let i = 0; i < 4; i++) submitOffscreenFrame(false, probeMg);
+            submitOffscreenFrame(true, probeMg);
+            submitOffscreenFrame(true, probeMg);
+            await dev.queue.onSubmittedWorkDone();
+
+            // Step 2: Probe A at N_lo (K = 4 consecutive full sim+render frames, un-VSynced)
+            setStage(72, `CALIBRATING GPU · ${formatDesktopParticles(nLo)}…`);
+            let msLo = await measureBatchMs(4, probeMg);
+
+            // Step 3: Optional Phone DPR step-down (1.50 -> 1.25) if fixed pixel cost is already tight
+            if (profile.deviceClass === 'phone' && this.dprCap > bench.minCalDpr && msLo > bench.targetBudgetMs * 0.92) {
+                this.dprCap = bench.minCalDpr;
+                this._resizeCanvasToDisplay();
+                benchTex.destroy();
+                benchTex = makeBenchTex();
+                benchView = benchTex.createView();
+                // 1 warmup frame at new size + 3 timed frames
+                submitOffscreenFrame(true, probeMg);
+                await dev.queue.onSubmittedWorkDone();
+                msLo = await measureBatchMs(3, probeMg);
+            }
+
+            // Step 4: Probe B at N_hi via instant GPU resample (<1 ms)
+            let msHi = null;
+            if (nHi > nLo && msLo < bench.targetBudgetMs * 1.15) {
+                setStage(82, `CALIBRATING GPU · ${formatDesktopParticles(nHi)}…`);
+                if (nHi > this.sim.capacity) {
+                    await this.sim.growAndResample(this._makeSimUboParams(idleTool, this.sim.massScale, 0), nHi, false);
+                } else {
+                    const nextMs = this.sim.massScale * (this.sim.numParticles / nHi);
+                    const uboRes = this._makeSimUboParams(idleTool, nextMs, 0);
+                    uboRes.dt = calDt;
+                    uboRes.numParticles = nHi;
+                    this.sim.writeSimUbo(uboRes);
+                    this.sim.resetPushRing();
+                    const enc = dev.createCommandEncoder({ label: 'cal_resample' });
+                    this.sim.recordResample(enc, nHi);
+                    this.sim.flushPushRing();
+                    dev.queue.submit([enc.finish()]);
+                }
+                // 1 warmup frame + K = 4 timed frames
+                submitOffscreenFrame(true, probeMg);
+                await dev.queue.onSubmittedWorkDone();
+                msHi = await measureBatchMs(4, probeMg);
+            }
+
+            // Step 5: Exact affine anti-overshoot solve & lock (no upward runtime stepping!)
+            const cal = this.grader.solveAndApplyCalibration({
+                nLo,
+                msLo,
+                nHi,
+                msHi,
+                chosenDpr: this.dprCap,
+                elapsedMs: performance.now() - tCalStart,
+            });
+            this.dprCap = cal.chosenDpr;
+            this.mgMode = cal.chosenMgMode;
+            this.sortEvery = cal.chosenSortEvery;
+            this.hud.particles = cal.chosenParticles;
+            this._resizeCanvasToDisplay();
+
+            if (loadingBadge && cal.chosenParticles !== SIM.REFERENCE_PARTICLES) {
+                loadingBadge.textContent = formatDesktopParticles(cal.chosenParticles);
+                loadingBadge.classList.add('loading-count-text');
+            }
+        } catch (err) {
+            console.warn('[Calibration] Fallback to static tier:', err);
+            this.hud.particles = savedHudParticles;
+            this.grader.markCalibrationSkipped('error');
+        } finally {
+            if (benchTex) benchTex.destroy();
+            this.dt = savedDt;
+            this.scenarioId = savedScenario;
+            this.vizMode = savedViz;
+            if (profiler && wasProfilerEnabled) {
+                profiler.resetStats();
+                profiler.setEnabled(true);
+            }
+        }
     }
 
     _applyHardwareTier(tier) {
@@ -901,7 +1103,13 @@ class FluidApp {
 
         if (badge && this.sim) {
             const pStr = formatDesktopParticles(this.sim.numParticles);
-            const gState = this.grader ? (this.grader.userLocked ? 'USER' : (this.grader.enabled ? 'AUTO' : 'FIXED')) : 'AUTO';
+            const gState = this.grader
+                ? (this.grader.userLocked
+                    ? 'USER'
+                    : (this.grader.thermalThrottled
+                        ? 'THRM'
+                        : (this.grader.calibrated ? 'CAL' : (this.grader.enabled ? 'AUTO' : 'FIXED'))))
+                : 'AUTO';
             const mgTag = this.mgMode.toUpperCase();
             badge.textContent = `${pStr} · ${gState} · ${mgTag}`;
         }
