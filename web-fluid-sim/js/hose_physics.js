@@ -312,13 +312,6 @@ export function particleCountFromNorm(t, nMax, nMin = SIM.PARTICLES_MIN) {
     return Math.round(clamp(Math.round(raw / step) * step, lo, hi));
 }
 
-export function formatParticleCount(n) {
-    const m = n * 1e-6;
-    if (m >= 100) return `${m.toFixed(0)}M`;
-    if (m >= 10) return `${m.toFixed(1)}M`;
-    return `${m.toFixed(2)}M`;
-}
-
 // -----------------------------------------------------------------------------
 // 3D Vector Math Helpers
 // -----------------------------------------------------------------------------
@@ -635,8 +628,8 @@ export class ElasticHoseSpring {
             ElasticHoseSpring.drapeHoseNodes(neck, this.ctrl1Pos, this.ctrl1Vel, this.ctrl2Pos, this.ctrl2Vel, anchor, hosePad, scenarioId, 0.25);
         }
 
-        renderTool.pos = [...this.headPos];
-        simTool.pos = [...this.headPos];
+        renderTool.pos[0] = this.headPos[0]; renderTool.pos[1] = this.headPos[1]; renderTool.pos[2] = this.headPos[2];
+        simTool.pos[0] = this.headPos[0];    simTool.pos[1] = this.headPos[1];    simTool.pos[2] = this.headPos[2];
         const overTankFootprint =
             this.headPos[0] >= SIM.DOMAIN_MIN_X + 0.04 && this.headPos[0] <= SIM.DOMAIN_MAX_X - 0.04 &&
             this.headPos[2] >= SIM.DOMAIN_MIN_Z + 0.04 && this.headPos[2] <= SIM.DOMAIN_MAX_Z - 0.04;
@@ -650,10 +643,10 @@ export class ElasticHoseSpring {
         const swayAmp = clamp(velMag * 0.22 + dispMag * 0.90, 0.0, 1.6);
 
         const writeHose = (dst) => {
-            dst.hoseAnchor  = [anchor[0], anchor[1], anchor[2], stretch];
-            dst.hoseCtrl    = [this.ctrl1Pos[0], this.ctrl1Pos[1], this.ctrl1Pos[2], swayAmp];
-            dst.hoseCtrlVel = [this.ctrl1Vel[0], this.ctrl1Vel[1], this.ctrl1Vel[2], bodyR];
-            dst.hoseCtrl2   = [this.ctrl2Pos[0], this.ctrl2Pos[1], this.ctrl2Pos[2], 0.0];
+            dst.hoseAnchor[0] = anchor[0]; dst.hoseAnchor[1] = anchor[1]; dst.hoseAnchor[2] = anchor[2]; dst.hoseAnchor[3] = stretch;
+            dst.hoseCtrl[0] = this.ctrl1Pos[0]; dst.hoseCtrl[1] = this.ctrl1Pos[1]; dst.hoseCtrl[2] = this.ctrl1Pos[2]; dst.hoseCtrl[3] = swayAmp;
+            dst.hoseCtrlVel[0] = this.ctrl1Vel[0]; dst.hoseCtrlVel[1] = this.ctrl1Vel[1]; dst.hoseCtrlVel[2] = this.ctrl1Vel[2]; dst.hoseCtrlVel[3] = bodyR;
+            dst.hoseCtrl2[0] = this.ctrl2Pos[0]; dst.hoseCtrl2[1] = this.ctrl2Pos[1]; dst.hoseCtrl2[2] = this.ctrl2Pos[2]; dst.hoseCtrl2[3] = 0.0;
         };
         writeHose(renderTool);
         writeHose(simTool);
@@ -746,25 +739,46 @@ export class OrbitCamera {
         return { hit, rayDir, overTank: nearTank };
     }
 
-    packRenderUBO(f32, u32, {
-        width, height, vizMode, scenarioId, numParticles, maxParticles, minParticles = SIM.PARTICLES_MIN,
-        massScale, simTime, pressureScale, airOpacity, outputIsSrgb, sliceZ,
-        blastPosStrength, tool, hud,
-    }) {
+    packRenderUBO(f32, u32, params, width, height, outputIsSrgb) {
+        const {
+            vizMode, scenarioId, numParticles, maxParticles, minParticles = SIM.PARTICLES_MIN,
+            massScale, simTime, pressureScale, airOpacity, sliceZ,
+            blastPosStrength, tool, hud,
+        } = params;
         const d2r = Math.PI / 180.0;
         const aspect = width / Math.max(height, 1);
-        const eye = this.position(aspect);
-        const f = normalize3([this.target[0] - eye[0], this.target[1] - eye[1], this.target[2] - eye[2]]);
-        const s = normalize3(cross3(f, [0, 1, 0]));
-        const u = cross3(s, f);
+        const effDist = this.effectiveDistance(aspect);
+        const yaw = this.yawDeg * d2r;
+        const pitch = clamp(this.pitchDeg, -82.0, 82.0) * d2r;
+        const cp = Math.cos(pitch);
+        const ex = this.target[0] + effDist * cp * Math.sin(yaw);
+        const ey = this.target[1] + effDist * Math.sin(pitch);
+        const ez = this.target[2] + effDist * cp * Math.cos(yaw);
+
+        let fx0 = this.target[0] - ex, fy0 = this.target[1] - ey, fz0 = this.target[2] - ez;
+        const fLen = Math.hypot(fx0, fy0, fz0);
+        if (fLen >= 1e-8) { fx0 /= fLen; fy0 /= fLen; fz0 /= fLen; }
+        else { fx0 = 0; fy0 = 0; fz0 = -1; }
+
+        // s = normalize(cross(f, [0, 1, 0])) = normalize([-fz0, 0, fx0])
+        let sx = -fz0, sy = 0.0, sz = fx0;
+        const sLen = Math.hypot(sx, sz);
+        if (sLen >= 1e-8) { sx /= sLen; sz /= sLen; }
+        else { sx = 0; sy = 0; sz = -1; }
+
+        // u = cross(s, f)
+        const ux = sy * fz0 - sz * fy0;
+        const uy = sz * fx0 - sx * fz0;
+        const uz = sx * fy0 - sy * fx0;
 
         // Column-major view matrix (words 0..15)
-        f32.set([
-            s[0], u[0], -f[0], 0,
-            s[1], u[1], -f[1], 0,
-            s[2], u[2], -f[2], 0,
-            -dot3(s, eye), -dot3(u, eye), dot3(f, eye), 1,
-        ], 0);
+        f32[0] = sx;  f32[1] = ux;  f32[2] = -fx0; f32[3] = 0;
+        f32[4] = sy;  f32[5] = uy;  f32[6] = -fy0; f32[7] = 0;
+        f32[8] = sz;  f32[9] = uz;  f32[10] = -fz0; f32[11] = 0;
+        f32[12] = -(sx * ex + sy * ey + sz * ez);
+        f32[13] = -(ux * ex + uy * ey + uz * ez);
+        f32[14] = (fx0 * ex + fy0 * ey + fz0 * ez);
+        f32[15] = 1;
 
         const fy = 1.0 / Math.tan(this.fovDeg * 0.5 * d2r);
         const fx = fy / aspect;
@@ -772,28 +786,22 @@ export class OrbitCamera {
         const b = (this.nearPlane * this.farPlane) / (this.nearPlane - this.farPlane);
 
         // Vulkan-convention Y-down perspective (Z in [0,1]) — matches compute raster + raymarch 1:1
-        f32.set([
-            fx, 0, 0, 0,
-            0, -fy, 0, 0,
-            0, 0, a, -1,
-            0, 0, b, 0,
-        ], 16);
+        f32[16] = fx; f32[17] = 0;   f32[18] = 0; f32[19] = 0;
+        f32[20] = 0;  f32[21] = -fy; f32[22] = 0; f32[23] = 0;
+        f32[24] = 0;  f32[25] = 0;   f32[26] = a; f32[27] = -1;
+        f32[28] = 0;  f32[29] = 0;   f32[30] = b; f32[31] = 0;
 
         // inv_view (words 32..47)
-        f32.set([
-            s[0], s[1], s[2], 0,
-            u[0], u[1], u[2], 0,
-            -f[0], -f[1], -f[2], 0,
-            eye[0], eye[1], eye[2], 1,
-        ], 32);
+        f32[32] = sx;   f32[33] = sy;   f32[34] = sz;   f32[35] = 0;
+        f32[36] = ux;   f32[37] = uy;   f32[38] = uz;   f32[39] = 0;
+        f32[40] = -fx0; f32[41] = -fy0; f32[42] = -fz0; f32[43] = 0;
+        f32[44] = ex;   f32[45] = ey;   f32[46] = ez;   f32[47] = 1;
 
         // inv_proj (words 48..63)
-        f32.set([
-            1 / fx, 0, 0, 0,
-            0, -1 / fy, 0, 0,
-            0, 0, 0, 1 / b,
-            0, 0, -1, a / b,
-        ], 48);
+        f32[48] = 1 / fx; f32[49] = 0;       f32[50] = 0;  f32[51] = 0;
+        f32[52] = 0;      f32[53] = -1 / fy; f32[54] = 0;  f32[55] = 0;
+        f32[56] = 0;      f32[57] = 0;       f32[58] = 0;  f32[59] = 1 / b;
+        f32[60] = 0;      f32[61] = 0;       f32[62] = -1; f32[63] = a / b;
 
         const focalYPx = 0.5 * height * fy;
         const pScale = Math.cbrt(Math.max(1e-5, massScale));
@@ -802,50 +810,35 @@ export class OrbitCamera {
         const particleRadius = 0.0165 * clamp(pScale, 0.38, 4.20);
 
         // cam_pos (64..67), domain_min (68..71), domain_max (72..75)
-        f32.set([eye[0], eye[1], eye[2], focalYPx], 64);
-        f32.set([SIM.DOMAIN_MIN_X, SIM.DOMAIN_MIN_Y, SIM.DOMAIN_MIN_Z, particleRadius], 68);
-        f32.set([SIM.DOMAIN_MAX_X, SIM.DOMAIN_MAX_Y, SIM.DOMAIN_MAX_Z, simTime], 72);
+        f32[64] = ex; f32[65] = ey; f32[66] = ez; f32[67] = focalYPx;
+        f32[68] = SIM.DOMAIN_MIN_X; f32[69] = SIM.DOMAIN_MIN_Y; f32[70] = SIM.DOMAIN_MIN_Z; f32[71] = particleRadius;
+        f32[72] = SIM.DOMAIN_MAX_X; f32[73] = SIM.DOMAIN_MAX_Y; f32[74] = SIM.DOMAIN_MAX_Z; f32[75] = simTime;
         // viewport_viz (76..79), render_params (80..83), blast_info (84..87)
-        f32.set([width, height, vizMode, scenarioId], 76);
-        f32.set([pressureScale, airOpacity, outputIsSrgb ? 1.0 : 0.0, sliceZ], 80);
-        f32.set(blastPosStrength, 84);
+        f32[76] = width; f32[77] = height; f32[78] = vizMode; f32[79] = scenarioId;
+        f32[80] = pressureScale; f32[81] = airOpacity; f32[82] = outputIsSrgb ? 1.0 : 0.0; f32[83] = sliceZ;
+        f32[84] = blastPosStrength[0]; f32[85] = blastPosStrength[1]; f32[86] = blastPosStrength[2]; f32[87] = blastPosStrength[3];
 
-        // Tight view-space depth bounds of tank (88..91)
-        let zMin = 1e9, zMax = 0.0;
-        const xs = [SIM.DOMAIN_MIN_X, SIM.DOMAIN_MAX_X];
-        const ys = [SIM.DOMAIN_MIN_Y, SIM.DOMAIN_MAX_Y];
-        const zs = [SIM.DOMAIN_MIN_Z, SIM.DOMAIN_MAX_Z];
-        for (let ix = 0; ix < 2; ++ix) {
-            for (let iy = 0; iy < 2; ++iy) {
-                for (let iz = 0; iz < 2; ++iz) {
-                    const d = f[0] * (xs[ix] - eye[0]) + f[1] * (ys[iy] - eye[1]) + f[2] * (zs[iz] - eye[2]);
-                    if (d < zMin) zMin = d;
-                    if (d > zMax) zMax = d;
-                }
-            }
-        }
-        zMin = Math.max(this.nearPlane, zMin - 0.30);
-        zMax = Math.max(zMin + 0.50, zMax + 0.30);
-        const tankCenterD = Math.max(
-            this.nearPlane,
-            f[0] * (3.0 - eye[0]) + f[1] * (2.0 - eye[1]) + f[2] * (2.0 - eye[2])
-        );
-        f32.set([zMin, zMax, 1.0 / (zMax - zMin), tankCenterD], 88);
+        // Tight view-space depth bounds of tank AABB (88..91) via closed-form min/max dot product
+        const dx0 = fx0 * (SIM.DOMAIN_MIN_X - ex), dx1 = fx0 * (SIM.DOMAIN_MAX_X - ex);
+        const dy0 = fy0 * (SIM.DOMAIN_MIN_Y - ey), dy1 = fy0 * (SIM.DOMAIN_MAX_Y - ey);
+        const dz0 = fz0 * (SIM.DOMAIN_MIN_Z - ez), dz1 = fz0 * (SIM.DOMAIN_MAX_Z - ez);
+        const zMin = Math.max(this.nearPlane, Math.min(dx0, dx1) + Math.min(dy0, dy1) + Math.min(dz0, dz1) - 0.30);
+        const zMax = Math.max(zMin + 0.50, Math.max(dx0, dx1) + Math.max(dy0, dy1) + Math.max(dz0, dz1) + 0.30);
+        const tankCenterD = Math.max(this.nearPlane, fx0 * (3.0 - ex) + fy0 * (2.0 - ey) + fz0 * (2.0 - ez));
+        f32[88] = zMin; f32[89] = zMax; f32[90] = 1.0 / (zMax - zMin); f32[91] = tankCenterD;
 
         // tool_pos_radius (92..95), tool_vel_strength (96..99), tool_params (100..103)
-        f32.set([tool.pos[0], tool.pos[1], tool.pos[2], tool.radius], 92);
-        f32.set([tool.vel[0], tool.vel[1], tool.vel[2], tool.strength], 96);
-        u32.set([tool.mode, tool.active, tool.invert, tool.preview], 100);
+        f32[92] = tool.pos[0]; f32[93] = tool.pos[1]; f32[94] = tool.pos[2]; f32[95] = tool.radius;
+        f32[96] = tool.vel[0]; f32[97] = tool.vel[1]; f32[98] = tool.vel[2]; f32[99] = tool.strength;
+        u32[100] = tool.mode >>> 0; u32[101] = tool.active >>> 0; u32[102] = tool.invert >>> 0; u32[103] = tool.preview >>> 0;
 
         // hud_values (104..107), hud_state (108..111) — 1:1 pure-shader desktop HUD state
         const sRaw = clamp(hud.strength, SIM.TOOL_STRENGTH_MIN, SIM.TOOL_STRENGTH_MAX);
         const rRaw = clamp(hud.radius, SIM.TOOL_RADIUS_MIN, SIM.TOOL_RADIUS_MAX);
-        f32.set([
-            (sRaw - SIM.TOOL_STRENGTH_MIN) / (SIM.TOOL_STRENGTH_MAX - SIM.TOOL_STRENGTH_MIN),
-            sRaw,
-            (rRaw - SIM.TOOL_RADIUS_MIN) / (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN),
-            rRaw,
-        ], 104);
+        f32[104] = (sRaw - SIM.TOOL_STRENGTH_MIN) / (SIM.TOOL_STRENGTH_MAX - SIM.TOOL_STRENGTH_MIN);
+        f32[105] = sRaw;
+        f32[106] = (rRaw - SIM.TOOL_RADIUS_MIN) / (SIM.TOOL_RADIUS_MAX - SIM.TOOL_RADIUS_MIN);
+        f32[107] = rRaw;
 
         let hflags = 0;
         if (hud.showHud)           hflags |= SIM.HUD_FLAG_SHOW;
@@ -856,7 +849,10 @@ export class OrbitCamera {
         if (hud.draggingParticles) hflags |= SIM.HUD_FLAG_DRAG_PARTICLES;
         if (hud.hoseAir)           hflags |= SIM.HUD_FLAG_HOSE_AIR;
         if (hud.isMobileUI)        hflags |= SIM.HUD_FLAG_MOBILE;
-        u32.set([hflags >>> 0, hud.hoverId >>> 0, hud.uiTool >>> 0, hud.dpiScaleX100 >>> 0], 108);
+        u32[108] = hflags >>> 0;
+        u32[109] = hud.hoverId >>> 0;
+        u32[110] = hud.uiTool >>> 0;
+        u32[111] = hud.dpiScaleX100 >>> 0;
 
         // hud_particles (112..115), hud_particles_u (116..119)
         const safeN = Math.max(numParticles, 1);
@@ -864,13 +860,19 @@ export class OrbitCamera {
         const tStride = computeThickStride(safeN);
         const tWeight = tStride * massScale;
         const dispN = hud.particles > 0 ? hud.particles : safeN;
-        f32.set([particleNormFromCount(dispN, safeMax, minParticles), dispN, safeMax, tWeight], 112);
-        u32.set([safeN >>> 0, safeMax >>> 0, (tStride - 1) >>> 0, dispN >>> 0], 116);
+        f32[112] = particleNormFromCount(dispN, safeMax, minParticles);
+        f32[113] = dispN;
+        f32[114] = safeMax;
+        f32[115] = tWeight;
+        u32[116] = safeN >>> 0;
+        u32[117] = safeMax >>> 0;
+        u32[118] = (tStride - 1) >>> 0;
+        u32[119] = dispN >>> 0;
 
         // hose_anchor (120..123), hose_ctrl (124..127), hose_ctrl_vel (128..131), hose_ctrl2 (132..135)
-        f32.set(tool.hoseAnchor, 120);
-        f32.set(tool.hoseCtrl, 124);
-        f32.set(tool.hoseCtrlVel, 128);
-        f32.set(tool.hoseCtrl2, 132);
+        f32[120] = tool.hoseAnchor[0];  f32[121] = tool.hoseAnchor[1];  f32[122] = tool.hoseAnchor[2];  f32[123] = tool.hoseAnchor[3];
+        f32[124] = tool.hoseCtrl[0];    f32[125] = tool.hoseCtrl[1];    f32[126] = tool.hoseCtrl[2];    f32[127] = tool.hoseCtrl[3];
+        f32[128] = tool.hoseCtrlVel[0]; f32[129] = tool.hoseCtrlVel[1]; f32[130] = tool.hoseCtrlVel[2]; f32[131] = tool.hoseCtrlVel[3];
+        f32[132] = tool.hoseCtrl2[0];   f32[133] = tool.hoseCtrl2[1];   f32[134] = tool.hoseCtrl2[2];   f32[135] = tool.hoseCtrl2[3];
     }
 }

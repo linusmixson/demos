@@ -318,7 +318,16 @@ async function main() {
             const dock = document.getElementById('mobile-dock');
             const badgeText = document.getElementById('mobile-grade-badge')?.textContent?.trim() || '';
             const dockDisplay = dock ? getComputedStyle(dock).display : 'missing';
-            return { st, hud, grade, passTimings, dockDisplay, badgeText, scrollW: document.documentElement.scrollWidth };
+            const repoEl = document.getElementById('repo-link');
+            const rr = repoEl ? repoEl.getBoundingClientRect() : null;
+            const repoLink = repoEl ? {
+                href: repoEl.getAttribute('href'),
+                target: repoEl.getAttribute('target'),
+                rel: repoEl.getAttribute('rel'),
+                display: getComputedStyle(repoEl).display,
+                rect: { left: Math.round(rr.left), top: Math.round(rr.top), right: Math.round(rr.right), bottom: Math.round(rr.bottom), width: Math.round(rr.width), height: Math.round(rr.height) },
+            } : null;
+            return { st, hud, grade, passTimings, dockDisplay, badgeText, repoLink, scrollW: document.documentElement.scrollWidth };
         })()`);
         const cal = initInfo.grade.calibration;
         console.log('Mobile 15 Pro Max calibrated:', {
@@ -356,6 +365,14 @@ async function main() {
         if (initInfo.hud.showHud !== false) throw new Error('Mobile shader HUD should start collapsed');
         if (initInfo.dockDisplay === 'none') throw new Error('Mobile #mobile-dock should be visible');
         if (initInfo.scrollW > 432) throw new Error(`Horizontal overflow on 430px viewport: scrollW=${initInfo.scrollW}`);
+        const rl = initInfo.repoLink;
+        console.log('Mobile #repo-link:', rl);
+        if (!rl || rl.href !== 'https://github.com/linusmixson/demos/tree/main/web-fluid-sim' ||
+            rl.target !== '_blank' || !String(rl.rel || '').includes('noopener') ||
+            rl.display === 'none' || rl.rect.width < 40 || rl.rect.height < 16 ||
+            rl.rect.top > 50 || rl.rect.right > 431 || rl.rect.right < 380) {
+            throw new Error(`Mobile top-right #repo-link check failed: ${JSON.stringify(rl)}`);
+        }
 
         const shotCal = await saveShot(cdp, 'webgpu_mobile_cal_15pm.png', true);
 

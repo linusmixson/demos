@@ -34,6 +34,21 @@ fn cShIdx(lc: vec3<i32>) -> u32 {
     return u32(lc.x + 6 * (lc.y + 6 * lc.z));
 }
 
+fn accumProlongCorner(
+    off: u32,
+    wt: f32,
+    self_air: bool,
+    corr_sum: ptr<function, f32>,
+    w_sum: ptr<function, f32>
+) {
+    let cir = sh_cir[off];
+    let ca  = abs(cir);
+    if (ca > 0.0 && ((ca > 10.0) == self_air)) {
+        *corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0);
+        *w_sum    += wt;
+    }
+}
+
 @compute @workgroup_size(8, 8, 4)
 fn main(
     @builtin(workgroup_id) wid: vec3<u32>,
@@ -85,38 +100,14 @@ fn main(
     var w_sum:    f32 = 0.0;
 
     // Fully unrolled 8-corner register-only strict same-phase prolongation (zero local var arrays!)
-    {
-        let off = b0; let wt = w00 * wz0; let cir = sh_cir[off]; let ca = abs(cir);
-        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
-    }
-    {
-        let off = b0 + 1u; let wt = w10 * wz0; let cir = sh_cir[off]; let ca = abs(cir);
-        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
-    }
-    {
-        let off = b0 + 6u; let wt = w01 * wz0; let cir = sh_cir[off]; let ca = abs(cir);
-        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
-    }
-    {
-        let off = b0 + 7u; let wt = w11 * wz0; let cir = sh_cir[off]; let ca = abs(cir);
-        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
-    }
-    {
-        let off = b0 + 36u; let wt = w00 * wz1; let cir = sh_cir[off]; let ca = abs(cir);
-        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
-    }
-    {
-        let off = b0 + 37u; let wt = w10 * wz1; let cir = sh_cir[off]; let ca = abs(cir);
-        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
-    }
-    {
-        let off = b0 + 42u; let wt = w01 * wz1; let cir = sh_cir[off]; let ca = abs(cir);
-        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
-    }
-    {
-        let off = b0 + 43u; let wt = w11 * wz1; let cir = sh_cir[off]; let ca = abs(cir);
-        if (ca > 0.0 && ((ca > 10.0) == self_air)) { corr_sum += wt * select(sh_cp[off], 0.0, cir < 0.0); w_sum += wt; }
-    }
+    accumProlongCorner(b0,        w00 * wz0, self_air, &corr_sum, &w_sum);
+    accumProlongCorner(b0 + 1u,   w10 * wz0, self_air, &corr_sum, &w_sum);
+    accumProlongCorner(b0 + 6u,   w01 * wz0, self_air, &corr_sum, &w_sum);
+    accumProlongCorner(b0 + 7u,   w11 * wz0, self_air, &corr_sum, &w_sum);
+    accumProlongCorner(b0 + 36u,  w00 * wz1, self_air, &corr_sum, &w_sum);
+    accumProlongCorner(b0 + 37u,  w10 * wz1, self_air, &corr_sum, &w_sum);
+    accumProlongCorner(b0 + 42u,  w01 * wz1, self_air, &corr_sum, &w_sum);
+    accumProlongCorner(b0 + 43u,  w11 * wz1, self_air, &corr_sum, &w_sum);
 
     if (w_sum > 1.0e-6) {
         let p_old = mgLoadP(fine_level, fdim, fc);

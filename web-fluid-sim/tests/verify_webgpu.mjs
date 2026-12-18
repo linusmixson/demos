@@ -324,6 +324,30 @@ async function main() {
         };
         console.log('Shader HUD clicks:', report.checks.shaderHudClicks, '; title:', pageTitle);
 
+        // 1b2. Discrete Styled GitHub Repo Link Check (#repo-link, Desktop Bottom-Left)
+        const repoLink = await cdp.eval(`(() => {
+            const el = document.getElementById('repo-link');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return {
+                href: el.getAttribute('href'),
+                target: el.getAttribute('target'),
+                rel: el.getAttribute('rel'),
+                display: cs.display,
+                visibility: cs.visibility,
+                rect: { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom), width: Math.round(r.width), height: Math.round(r.height) },
+            };
+        })()`);
+        report.checks.repoLinkDesktop = repoLink;
+        console.log('Desktop #repo-link:', repoLink);
+        if (!repoLink || repoLink.href !== 'https://github.com/linusmixson/demos/tree/main/web-fluid-sim' ||
+            repoLink.target !== '_blank' || !String(repoLink.rel || '').includes('noopener') ||
+            repoLink.display === 'none' || repoLink.rect.width < 40 || repoLink.rect.height < 16 ||
+            repoLink.rect.left > 40 || repoLink.rect.bottom < 670 || repoLink.rect.top < 320) {
+            throw new Error(`Desktop #repo-link check failed: ${JSON.stringify(repoLink)}`);
+        }
+
         // 1c. Swapped Mouse Triggers Check (Left-Drag = 3D Tool, Right-Drag & Shift+Left-Drag = Rotate/Orbit)
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 700, y: 380, button: 'none', buttons: 0 });
         await cdp.eval(`window.__fluidSim.waitFrames(2)`);

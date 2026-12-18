@@ -33,6 +33,7 @@ export class Renderer {
         this._renUboCpu = new ArrayBuffer(544);
         this._renF32 = new Float32Array(this._renUboCpu);
         this._renU32 = new Uint32Array(this._renUboCpu);
+        this._clearVisCpu = new Uint32Array(4);
 
         const smoothR = this.mobileFast ? 4 : 6;
         this._smoothPushCpu = new Int32Array(128); // 2 slots x 256B = 512B (128 int32)
@@ -325,7 +326,8 @@ export class Renderer {
         this.visCount = W * H;
         this.rasterVisBuf   = this.gpu.createBuffer(this.visCount * 4, S, 'raster_vis');
         this.rasterThickBuf = this.gpu.createBuffer(HW * HH * 8, S | CD, 'raster_thick');
-        dev.queue.writeBuffer(this.clearVisUbo, 0, new Uint32Array([this.visCount, 0, 0, 0]));
+        this._clearVisCpu[0] = this.visCount;
+        dev.queue.writeBuffer(this.clearVisUbo, 0, this._clearVisCpu);
 
         const imgUsage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
         const mkTex = (label, w, h) => dev.createTexture({
@@ -431,12 +433,7 @@ export class Renderer {
     }
 
     uploadRenderUbo(cam, params) {
-        cam.packRenderUBO(this._renF32, this._renU32, {
-            ...params,
-            width: this.width,
-            height: this.height,
-            outputIsSrgb: this.gpu.outputIsSrgb,
-        });
+        cam.packRenderUBO(this._renF32, this._renU32, params, this.width, this.height, this.gpu.outputIsSrgb);
         this.device.queue.writeBuffer(this.renUbo, 0, this._renUboCpu);
     }
 
@@ -455,10 +452,6 @@ export class Renderer {
         const H = this.height;
         const HW = Math.max(1, W >> 1);
         const HH = Math.max(1, H >> 1);
-        const AW = this.mobileFast ? Math.max(1, W >> 2) : HW;
-        const AH = this.mobileFast ? Math.max(1, H >> 2) : HH;
-        this.airWidth = AW;
-        this.airHeight = AH;
         const dx = Math.ceil(W / SIM.WG_IMAGE_X);
         const dy = Math.ceil(H / SIM.WG_IMAGE_Y);
         const tx = Math.ceil(HW / SIM.WG_IMAGE_X);

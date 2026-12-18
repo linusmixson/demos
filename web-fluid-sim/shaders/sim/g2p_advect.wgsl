@@ -16,6 +16,23 @@
 
 const PARTICLE_VOL_8M: f32 = 3.5e-6;
 
+fn accumG2pCorner(
+    ci: u32,
+    wk: f32,
+    pic_p_sum: ptr<function, vec4<f32>>,
+    dv_sum: ptr<function, vec3<f32>>,
+    phi_loc: ptr<function, f32>,
+    w_fluid: ptr<function, f32>
+) {
+    let d = unpackF16x4(grid_fluid_vel[ci]);
+    *phi_loc += wk * d.w;
+    if (d.w > 0.08) {
+        *pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]);
+        *dv_sum    += wk * d.xyz;
+        *w_fluid   += wk;
+    }
+}
+
 @compute @workgroup_size(256, 1, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tid = particleGlobalId(gid);
@@ -70,60 +87,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var w_fluid: f32 = 0.0;
 
     // Fully unrolled 8-corner register-only G2P (zero local var arrays -> zero Metal stack spills!)
-    {
-        let wk = w00 * wz0;
-        let d  = unpackF16x4(grid_fluid_vel[i000]);
-        phi_loc += wk * d.w;
-        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[i000]); dv_sum += wk * d.xyz; w_fluid += wk; }
-    }
-    {
-        let wk = w10 * wz0;
-        let ci = i000 + 1u;
-        let d  = unpackF16x4(grid_fluid_vel[ci]);
-        phi_loc += wk * d.w;
-        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
-    }
-    {
-        let wk = w01 * wz0;
-        let ci = i000 + sy;
-        let d  = unpackF16x4(grid_fluid_vel[ci]);
-        phi_loc += wk * d.w;
-        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
-    }
-    {
-        let wk = w11 * wz0;
-        let ci = i000 + sy + 1u;
-        let d  = unpackF16x4(grid_fluid_vel[ci]);
-        phi_loc += wk * d.w;
-        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
-    }
-    {
-        let wk = w00 * wz1;
-        let d  = unpackF16x4(grid_fluid_vel[i001]);
-        phi_loc += wk * d.w;
-        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[i001]); dv_sum += wk * d.xyz; w_fluid += wk; }
-    }
-    {
-        let wk = w10 * wz1;
-        let ci = i001 + 1u;
-        let d  = unpackF16x4(grid_fluid_vel[ci]);
-        phi_loc += wk * d.w;
-        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
-    }
-    {
-        let wk = w01 * wz1;
-        let ci = i001 + sy;
-        let d  = unpackF16x4(grid_fluid_vel[ci]);
-        phi_loc += wk * d.w;
-        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
-    }
-    {
-        let wk = w11 * wz1;
-        let ci = i001 + sy + 1u;
-        let d  = unpackF16x4(grid_fluid_vel[ci]);
-        phi_loc += wk * d.w;
-        if (d.w > 0.08) { pic_p_sum += wk * unpackF16x4(grid_mac_new[ci]); dv_sum += wk * d.xyz; w_fluid += wk; }
-    }
+    accumG2pCorner(i000,            w00 * wz0, &pic_p_sum, &dv_sum, &phi_loc, &w_fluid);
+    accumG2pCorner(i000 + 1u,       w10 * wz0, &pic_p_sum, &dv_sum, &phi_loc, &w_fluid);
+    accumG2pCorner(i000 + sy,       w01 * wz0, &pic_p_sum, &dv_sum, &phi_loc, &w_fluid);
+    accumG2pCorner(i000 + sy + 1u,  w11 * wz0, &pic_p_sum, &dv_sum, &phi_loc, &w_fluid);
+    accumG2pCorner(i001,            w00 * wz1, &pic_p_sum, &dv_sum, &phi_loc, &w_fluid);
+    accumG2pCorner(i001 + 1u,       w10 * wz1, &pic_p_sum, &dv_sum, &phi_loc, &w_fluid);
+    accumG2pCorner(i001 + sy,       w01 * wz1, &pic_p_sum, &dv_sum, &phi_loc, &w_fluid);
+    accumG2pCorner(i001 + sy + 1u,  w11 * wz1, &pic_p_sum, &dv_sum, &phi_loc, &w_fluid);
 
     let inv_wf  = select(0.0, 1.0 / w_fluid, w_fluid > 1.0e-5);
     let v_pic   = select(vel + vec3<f32>(0.0, sim.gravity * sim.dt, 0.0), pic_p_sum.xyz * inv_wf, inv_wf > 0.0);
@@ -184,7 +155,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var v_adv = v_new;
     if (any(mid_c != cur_c)) {
         let mid_i = gridIdx(mid_c);
-        if (unpackF16x4(grid_fluid_vel[mid_i]).w > 0.20) {
+        if (unpack2x16float(grid_fluid_vel[mid_i].y).y > 0.20) {
             let v_grid_mid = unpackF16x4(grid_mac_new[mid_i]).xyz;
             v_adv = clamp(v_new + 0.5 * (v_grid_mid - v_pic), vec3<f32>(-MAX_PARTICLE_SPEED), vec3<f32>(MAX_PARTICLE_SPEED));
         }

@@ -53,6 +53,10 @@ fn legendLayout(vp: vec2<f32>) -> LegendRect {
     return LegendRect(bmin, box_w, box_h, s);
 }
 
+fn hintOrigin(vp_log: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(floor(vp_log.x - HUD_PANEL_X - HINT_PANEL_W), HUD_PANEL_Y);
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
     let vp = max(ren.viewport_viz.xy, vec2<f32>(1.0));
@@ -68,8 +72,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         if ((ren.hud_state.x & HUD_FLAG_SHOW) != 0u) {
             let dpi = max(f32(ren.hud_state.w) * 0.01, 0.5);
             let ui_tool = min(ren.hud_state.z, UI_TOOL_COUNT - 1u);
-            let y_shift = select(68.0, select(34.0, 0.0, ui_tool == UI_TOOL_HOSE), ui_tool != UI_TOOL_STIR);
-            let panel_h = HUD_PANEL_H - y_shift;
+            let panel_h = hudPanelH(ui_tool);
             rmin = vec2<f32>(HUD_PANEL_X - 10.0, HUD_PANEL_Y - 10.0) * dpi;
             rmax = vec2<f32>(HUD_PANEL_X + HUD_PANEL_W + 10.0, HUD_PANEL_Y + panel_h + 12.0) * dpi;
             visible = true;
@@ -87,7 +90,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         if ((ren.hud_state.x & HUD_FLAG_SHOW) != 0u &&
             (ren.hud_state.x & HUD_FLAG_MOBILE) == 0u &&
             vp_log.x >= 680.0) {
-            let hmin = vec2<f32>(floor(vp_log.x - HUD_PANEL_X - HINT_PANEL_W), HUD_PANEL_Y);
+            let hmin = hintOrigin(vp_log);
             let hmax = hmin + vec2<f32>(HINT_PANEL_W, HINT_PANEL_H);
             rmin = (hmin - vec2<f32>(8.0, 8.0)) * dpi;
             rmax = (hmax + vec2<f32>(8.0, 10.0)) * dpi;
@@ -300,14 +303,13 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
     let hose_air      = (flags & HUD_FLAG_HOSE_AIR) != 0u;
     let hover_id      = ren.hud_state.y;
     let ui_tool       = min(ren.hud_state.z, UI_TOOL_COUNT - 1u);
-    let has_invert    = (ui_tool != UI_TOOL_STIR);
-    let has_medium    = (ui_tool == UI_TOOL_HOSE);
-    let y_shift       = select(68.0, select(34.0, 0.0, has_medium), has_invert);
-    let panel_h       = HUD_PANEL_H - y_shift;
-    let part_sep_y    = 237.5 - y_shift;
-    let part_lbl_y    = 242.0 - y_shift;
-    let part_y0       = HUD_PARTICLES_Y0 - y_shift;
-    let part_y1       = HUD_PARTICLES_Y1 - y_shift;
+    let has_invert    = hudHasInvert(ui_tool);
+    let has_medium    = hudHasMedium(ui_tool);
+    let panel_h       = hudPanelH(ui_tool);
+    let part_lbl_y    = hudParticlesLabelY(ui_tool);
+    let part_sep_y    = part_lbl_y - 4.5;
+    let part_y0       = hudParticlesY0(ui_tool);
+    let part_y1       = hudParticlesY1(ui_tool);
     let internal_tool = uiToolToInternal(ui_tool, hose_air);
     let accent        = toolAccentColor(internal_tool, invert_on);
 
@@ -578,7 +580,6 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
     let d_med = sdRoundBox(p, vec2<f32>(HUD_INNER_X0, HUD_MEDIUM_Y0), vec2<f32>(HUD_INNER_X1, HUD_MEDIUM_Y1), 6.0);
     if (d_med <= 1.0) {
         let med_hot = (hover_id == HUD_HOVER_MEDIUM);
-        let is_hose_ui = (ui_tool == UI_TOOL_HOSE);
         let cov = smoothstep(1.0, -0.5, d_med);
         let bdr = smoothstep(1.2, 0.0, abs(d_med));
 
@@ -592,19 +593,10 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
             select(vec3<f32>(0.24, 0.15, 0.06), vec3<f32>(0.15, 0.11, 0.28), invert_on),
             hose_air
         );
-        let med_bg = select(
-            select(vec3<f32>(0.068, 0.095, 0.148), vec3<f32>(0.11, 0.155, 0.235), med_hot),
-            select(med_bg_hi, mix(med_bg_hi, med_accent, 0.14), med_hot),
-            is_hose_ui
-        );
-        let med_bc = select(
-            select(vec3<f32>(0.24, 0.36, 0.52), mix(med_accent, vec3<f32>(0.65, 0.80, 0.95), 0.4), med_hot),
-            med_accent,
-            is_hose_ui
-        );
+        let med_bg = select(med_bg_hi, mix(med_bg_hi, med_accent, 0.14), med_hot);
 
         res = overColor(res, med_bg, cov * 0.94);
-        res = overColor(res, med_bc, bdr * select(select(0.52, 0.78, med_hot), 0.92, is_hose_ui));
+        res = overColor(res, med_accent, bdr * 0.92);
 
         if (p.y >= 214.0 && p.y < 224.0 && p.x >= 42.0 && p.x < 154.0) {
             let slot = i32(floor((p.x - 42.0) / 8.0));
@@ -623,15 +615,14 @@ fn evalToolHud(frag_xy: vec2<f32>) -> Premul {
                     switch (slot) { case 8: { ch = 87; } case 9: { ch = 65; } case 10: { ch = 84; } case 11: { ch = 69; } case 12: { ch = 82; } default: {} }
                 }
                 if (ch != 0 && sampleGlyph(ch, i32(ox * 0.5), i32((p.y - 214.0) * 0.5))) {
-                    let mtxt = select(vec3<f32>(0.72, 0.82, 0.92), mix(vec3<f32>(0.92, 0.97, 1.00), med_accent, 0.28), is_hose_ui);
-                    res = overColor(res, mtxt, select(0.82, 0.96, is_hose_ui));
+                    res = overColor(res, mix(vec3<f32>(0.92, 0.97, 1.00), med_accent, 0.28), 0.96);
                 }
             }
         }
 
         let d_sw = sdRoundBox(p, vec2<f32>(220.0, 213.0), vec2<f32>(242.0, 225.0), 6.0);
         if (d_sw <= 0.8) {
-            let sw_c = select(vec3<f32>(0.16, 0.22, 0.32), mix(med_accent * 0.85, vec3<f32>(0.18, 0.26, 0.38), 0.15), is_hose_ui);
+            let sw_c = mix(med_accent * 0.85, vec3<f32>(0.18, 0.26, 0.38), 0.15);
             res = overColor(res, sw_c, smoothstep(0.8, -0.4, d_sw));
         }
         let knob_x = select(226.0, 236.0, hose_air);
@@ -942,7 +933,7 @@ fn evalControlsHint(frag_xy: vec2<f32>, vp: vec2<f32>) -> Premul {
     if (vp_log.x < 680.0) { return res; }
 
     let p = frag_xy / dpi;
-    let hmin = vec2<f32>(floor(vp_log.x - HUD_PANEL_X - HINT_PANEL_W), HUD_PANEL_Y);
+    let hmin = hintOrigin(vp_log);
     let hmax = hmin + vec2<f32>(HINT_PANEL_W, HINT_PANEL_H);
 
     let d_panel = sdRoundBox(p, hmin, hmax, 7.0);

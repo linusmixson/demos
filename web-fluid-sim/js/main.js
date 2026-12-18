@@ -161,6 +161,7 @@ class FluidApp {
         this._pinchPrevMidX = 0;
         this._pinchPrevMidY = 0;
         this.grader = null;
+        this._mbEls = null;
 
         // Exact 1:1 Desktop HudUiState (rendered directly in fluid_composite.wgsl)
         this.hud = {
@@ -1057,13 +1058,19 @@ class FluidApp {
     }
 
     _bindMobileDock() {
-        const btnTool = document.getElementById('mb-tool');
-        const btnInvert = document.getElementById('mb-invert');
-        const btnMedium = document.getElementById('mb-medium');
-        const btnHud = document.getElementById('mb-hud');
-        const btnTouch = document.getElementById('mb-touch');
-        const btnScene = document.getElementById('mb-scene');
-        const btnReset = document.getElementById('mb-reset');
+        const els = {
+            badge: document.getElementById('mobile-grade-badge'),
+            fpsEl: document.getElementById('mobile-fps-badge'),
+            btnTool: document.getElementById('mb-tool'),
+            btnInvert: document.getElementById('mb-invert'),
+            btnMedium: document.getElementById('mb-medium'),
+            btnHud: document.getElementById('mb-hud'),
+            btnTouch: document.getElementById('mb-touch'),
+            btnScene: document.getElementById('mb-scene'),
+            btnReset: document.getElementById('mb-reset'),
+        };
+        this._mbEls = els;
+        const { btnTool, btnInvert, btnMedium, btnHud, btnTouch, btnScene, btnReset } = els;
 
         if (btnTool) {
             btnTool.addEventListener('click', () => {
@@ -1117,15 +1124,8 @@ class FluidApp {
     }
 
     _updateMobileDock() {
-        if (!this.isMobileUI) return;
-        const badge = document.getElementById('mobile-grade-badge');
-        const fpsEl = document.getElementById('mobile-fps-badge');
-        const btnTool = document.getElementById('mb-tool');
-        const btnInvert = document.getElementById('mb-invert');
-        const btnMedium = document.getElementById('mb-medium');
-        const btnHud = document.getElementById('mb-hud');
-        const btnTouch = document.getElementById('mb-touch');
-        const btnScene = document.getElementById('mb-scene');
+        if (!this.isMobileUI || !this._mbEls) return;
+        const { badge, fpsEl, btnTool, btnInvert, btnMedium, btnHud, btnTouch, btnScene } = this._mbEls;
 
         if (badge && this.sim) {
             const pStr = formatDesktopParticles(this.sim.numParticles);

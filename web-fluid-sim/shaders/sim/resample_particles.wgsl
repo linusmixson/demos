@@ -1,6 +1,6 @@
 // =============================================================================
 // 13. resample_particles.wgsl (+sim_physics)
-// Single-Pass Atomic-Free Smooth GPU Particle Resampler (0.5M .. 64M+)
+// Single-Pass Atomic-Free Smooth GPU Particle Resampler (0.15M .. 64M+)
 // Uses exact pure-u32 64-bit mul64 + restoring division (zero u64 extension!)
 // =============================================================================
 

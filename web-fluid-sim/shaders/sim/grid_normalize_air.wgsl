@@ -176,15 +176,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             dp    = mix(dp,    p_target, clamp(dtBlend(w * 0.75, sim.dt), 0.0, 0.94));
         }
 
-        if (pos.y > DOMAIN_MAX.y - 0.14 && length(pos.xz - CANNON_NOZZLE_POS.xz) > 1.75) {
+        let d_nozzle_xz = pos.xz - CANNON_NOZZLE_POS.xz;
+        if (pos.y > DOMAIN_MAX.y - 0.14 && dot(d_nozzle_xz, d_nozzle_xz) > (1.75 * 1.75)) {
             dp *= exp(-51.7 * sim.dt); // 0.650 at dt=1/120
         }
     } else if (sim.scenario_id == SCENARIO_PRESSURE_DROP) {
         if (sim.sim_time < 0.22 && raw_phi < 0.25 && pos.y < 1.90) {
-            let r_xz = length(pos.xz - DROP_CAVITY_CENTER.xz);
-            if (r_xz < DROP_CAVITY_RADIUS * 1.40) {
-                let fade = 1.0 - (sim.sim_time / 0.22);
-                let w_cav = smoothstep(DROP_CAVITY_RADIUS * 1.40, 0.2, r_xz) * fade;
+            let d_cav_xz = pos.xz - DROP_CAVITY_CENTER.xz;
+            let r_cav    = DROP_CAVITY_RADIUS * 1.40;
+            let r_xz2    = dot(d_cav_xz, d_cav_xz);
+            if (r_xz2 < r_cav * r_cav) {
+                let fade  = 1.0 - (sim.sim_time / 0.22);
+                let w_cav = smoothstep(r_cav, 0.2, sqrt(r_xz2)) * fade;
                 dp = max(dp, 12.5 * w_cav);
                 u_air.y += 12.0 * w_cav * sim.dt;
             }
@@ -213,10 +216,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let bdir = select(vec3<f32>(0.0, -1.0, 0.0), bdir_raw / bdir_len, bdir_len > 1.0e-4);
         let brad = max(sim.blast_dir_radius.w, 0.30);
 
-        let rel = pos - bpos;
-        let dist = length(rel);
-        if (dist < brad * 1.6) {
-            let w = smoothstep(brad * 1.6, 0.0, dist);
+        let rel   = pos - bpos;
+        let r_max = brad * 1.6;
+        let r2    = dot(rel, rel);
+        if (r2 < r_max * r_max) {
+            let dist = sqrt(r2);
+            let w = smoothstep(r_max, 0.0, dist);
             let radial = select(bdir, rel / dist, dist > 1.0e-4);
             let v_blast = mix(bdir, radial, 0.25) * (30.0 * bstr);
             u_air = mix(u_air, v_blast,    clamp(dtBlend(w * 0.85, sim.dt), 0.0, 0.96));

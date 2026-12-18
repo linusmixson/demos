@@ -6,7 +6,7 @@
 
 @group(0) @binding(0) var<uniform> sim: SimUBO;
 
-// Fixed-point P2G accumulation scales (overflow-safe across 0.5M .. 500M particles)
+// Fixed-point P2G accumulation scales (overflow-safe across 0.15M .. 64M+ particles)
 const P2G_MASS_SCALE: f32     = 4096.0;
 const P2G_MOM_SCALE: f32      = 1024.0;
 const MAX_PARTICLE_SPEED: f32 = 32.0;
@@ -17,7 +17,7 @@ const RHO_WATER: f32    = 1.0;
 const RHO_AIR: f32      = 0.020;
 const INV_RHO_AIR: f32  = 50.0;
 const C_AIR: f32        = 22.0;
-const K_AIR: f32        = 9.68; // RHO_AIR * C_AIR * C_AIR
+const K_AIR: f32        = RHO_AIR * C_AIR * C_AIR; // 9.68
 const MAX_PRESSURE: f32 = 55.0;
 
 // Wall safety margin (keeps all particles strictly inside interior cells [1..GRID-2] on both 192^3 and 96^3)
@@ -92,9 +92,36 @@ fn isVentedAirCell(c: vec3<i32>, scenario_id: u32) -> bool {
         return p.x < (DAM_BAFFLE_MIN.x - 0.08);
     }
     if (scenario_id == SCENARIO_AIR_CANNON) {
-        return length(p.xz - CANNON_NOZZLE_POS.xz) > 1.75;
+        let d_xz = p.xz - CANNON_NOZZLE_POS.xz;
+        return dot(d_xz, d_xz) > (1.75 * 1.75);
     }
     return false;
+}
+
+// Shared 10x10x6 axial-halo LDS indexing for 8x8x4 grid compute passes
+fn shIdx10(lc: vec3<i32>) -> u32 {
+    return u32(lc.x + 10 * (lc.y + 10 * lc.z));
+}
+
+fn axialHaloCoord10x10x6(lid: u32) -> vec3<i32> {
+    if (lid < 64u) {
+        let side = i32(lid >> 5u);
+        let ly   = i32((lid >> 2u) & 7u) + 1;
+        let lz   = i32(lid & 3u) + 1;
+        return vec3<i32>(side * 9, ly, lz);
+    } else if (lid < 128u) {
+        let k    = lid - 64u;
+        let side = i32(k >> 5u);
+        let lx   = i32((k >> 2u) & 7u) + 1;
+        let lz   = i32(k & 3u) + 1;
+        return vec3<i32>(lx, side * 9, lz);
+    } else {
+        let k    = lid - 128u;
+        let side = i32(k >> 6u);
+        let ly   = i32((k >> 3u) & 7u) + 1;
+        let lx   = i32(k & 7u) + 1;
+        return vec3<i32>(lx, ly, side * 5);
+    }
 }
 
 fn airBetaAtLevel(level: i32, dt: f32) -> f32 {
@@ -344,8 +371,9 @@ fn applyInteractiveToolAir(
         let w_rad = smoothstep(r_cone, 0.0, r_perp);
         let w_len = smoothstep(len_back, 0.15 * R, along) * smoothstep(len_fwd, 0.65 * R, along);
         let w     = w_rad * w_len;
-        let v_jet_mag = min(21.0 * pow(max(str, 0.05), 0.50), MAX_AIR_SPEED);
-        let swirl = cross(jdir, perp) * (3.8 * sqrt(max(str, 0.05)));
+        let sqrt_str  = sqrt(max(str, 0.05));
+        let v_jet_mag = min(21.0 * sqrt_str, MAX_AIR_SPEED);
+        let swirl = cross(jdir, perp) * (3.8 * sqrt_str);
         let v_tgt = clampSpeed(jdir * v_jet_mag + swirl, MAX_AIR_SPEED);
         let p_tgt = clamp(7.2 * str, 0.0, 26.0);
 
@@ -359,8 +387,9 @@ fn applyInteractiveToolAir(
         let inward = select(vec3<f32>(0.0, 1.0, 0.0), -rel / r, r > 1.0e-4);
         let r_xz   = length(rel.xz);
         let swirl  = select(vec3<f32>(0.0), vec3<f32>(-rel.z, 0.0, rel.x) / r_xz, r_xz > 1.0e-4);
-        let v_vac  = min(18.5 * pow(max(str, 0.05), 0.50), MAX_AIR_SPEED);
-        let v_tgt  = clampSpeed(inward * v_vac + swirl * (4.2 * sqrt(max(str, 0.05))), MAX_AIR_SPEED);
+        let sqrt_str = sqrt(max(str, 0.05));
+        let v_vac  = min(18.5 * sqrt_str, MAX_AIR_SPEED);
+        let v_tgt  = clampSpeed(inward * v_vac + swirl * (4.2 * sqrt_str), MAX_AIR_SPEED);
         let p_tgt  = clamp(-7.8 * str, -24.0, 0.0);
 
         u_air = mix(u_air, v_tgt, clamp(dtBlend(clamp(w * 0.80, 0.0, 0.88), dt), 0.0, 0.96));

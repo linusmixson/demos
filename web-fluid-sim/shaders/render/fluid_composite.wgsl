@@ -1,7 +1,7 @@
 // =============================================================================
 // Fullscreen Fluid + Volumetric Air Pressure + Aperture Hardware Composite
 // WebGPU Core WGSL (Zero extensions, strict uniformity-safe textureSampleLevel)
-// Includes v11.7 strict inside-tank caustics & crisp textureLoad silhouettes!
+// Strict inside-tank floor caustics, analytical pixel-footprint AA & crisp silhouettes
 // =============================================================================
 
 override VIZ_MODE_SPEC: u32 = 0u;
@@ -42,8 +42,7 @@ const RIM_DIR: vec3<f32> = vec3<f32>(-0.6885921, 0.4253069, -0.5873286); // norm
 const SUN_COL: vec3<f32> = vec3<f32>(1.22, 1.15, 1.05);
 const RIM_COL: vec3<f32> = vec3<f32>(0.30, 0.62, 1.00);
 
-// Fast integer-power helpers (pure FP32 FMA multiplies — eliminates ~20 SFU pow() stalls!)
-fn pow2(x: f32) -> f32 { return x * x; }
+// Fast integer-power helpers (pure FP32 FMA multiplies — eliminates SFU pow() stalls!)
 fn pow4(x: f32) -> f32 { let x2 = x * x; return x2 * x2; }
 fn pow5(x: f32) -> f32 { let x2 = x * x; return x2 * x2 * x; }
 fn pow10(x: f32) -> f32 { let x5 = pow5(x); return x5 * x5; }
@@ -242,7 +241,7 @@ fn particleEnergyColor(speed_norm: f32, p_norm: f32) -> vec3<f32> {
 }
 
 // =============================================================================
-// Obsidian-Navy Studio Environment, Floor & Strict Inside-Tank Caustics (v11.7)
+// Obsidian-Navy Studio Environment, Floor & Strict Inside-Tank Caustics
 // =============================================================================
 fn sampleStudioSky(rd: vec3<f32>) -> vec3<f32> {
     let h = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
@@ -266,12 +265,11 @@ fn sampleStudioSky(rd: vec3<f32>) -> vec3<f32> {
     return col;
 }
 
-fn shadeFloor(p: vec3<f32>, rd: vec3<f32>, viz_mode: u32, is_refract: bool) -> vec3<f32> {
+fn shadeFloor(p: vec3<f32>, rd: vec3<f32>, ray_len: f32, viz_mode: u32, is_refract: bool) -> vec3<f32> {
     let dist = length(p.xz - vec2<f32>(3.0, 2.0));
     var base = mix(vec3<f32>(0.011, 0.016, 0.026), vec3<f32>(0.005, 0.008, 0.014), smoothstep(2.5, 16.0, dist));
 
     // Analytical grazing-aware band-limited floor grid AA (zero moire on 3x OLED phones & desktop!)
-    let ray_len = length(p - ren.cam_pos.xyz);
     let px_w = ray_len / max(ren.cam_pos.w, 1.0);
     let graze = 1.0 / max(abs(rd.y), 0.14);
     let fw_maj = px_w * clamp(graze * 0.65, 1.0, 6.0);
@@ -297,7 +295,7 @@ fn shadeFloor(p: vec3<f32>, rd: vec3<f32>, viz_mode: u32, is_refract: bool) -> v
 
     let do_vol_floor = !(MOBILE_FAST_SPEC != 0u && is_refract);
     if (do_vol_floor && p.x >= -1.2 && p.x <= 7.2 && p.z >= -1.2 && p.z <= 5.2) {
-        // Strict interior tank footprint mask (v11.7): zero outside cyan caustic/air bleed!
+        // Strict interior tank footprint mask: zero outside cyan caustic/air bleed
         let edge_d      = min(p.xz - DOMAIN_MIN.xz, DOMAIN_MAX.xz - p.xz);
         let inside_tank = smoothstep(0.005, 0.045, min(edge_d.x, edge_d.y));
         let fast_taps   = (MOBILE_FAST_SPEC != 0u) || is_refract;
@@ -361,7 +359,7 @@ fn traceBackground(ro: vec3<f32>, rd: vec3<f32>, viz_mode: u32, is_refract: bool
         let tf = (-0.005 - ro.y) / rd.y;
         if (tf > 0.001 && tf < 120.0) {
             t_bg = tf;
-            col = shadeFloor(ro + rd * tf, rd, viz_mode, is_refract);
+            col = shadeFloor(ro + rd * tf, rd, tf, viz_mode, is_refract);
         }
     }
 
@@ -551,7 +549,7 @@ fn shadeRealisticWater(
 }
 
 // =============================================================================
-// Full-Resolution 192x128x128 Midplane Scientific Slice (Viz Mode 2)
+// Full-Resolution Grid Midplane Scientific Slice (Viz Mode 2)
 // =============================================================================
 struct FineSliceSample {
     air_xy: vec4<f32>,
@@ -660,8 +658,7 @@ fn shadeBaffleWall(ro: vec3<f32>, rd: vec3<f32>, t_hit: f32, bmin: vec3<f32>, bm
     return vec4<f32>(col, alpha);
 }
 
-fn shadeNozzle(p: vec3<f32>, n: vec3<f32>, rd: vec3<f32>, is_inner_ring: bool) -> vec3<f32> {
-    let _p = p;
+fn shadeNozzle(n: vec3<f32>, rd: vec3<f32>, is_inner_ring: bool) -> vec3<f32> {
     let ndl = max(dot(n, SUN_DIR), 0.0);
     let H = normalize(SUN_DIR - rd);
     let spec = pow64(max(dot(n, H), 0.0));
@@ -1190,7 +1187,8 @@ fn shadeToolCursor(base_col: vec3<f32>, ro: vec3<f32>, rd: vec3<f32>, t_fluid: f
             if (dot(n, rd) > 0.0) { n = -n; }
 
             let vis_depth = select(0.36, 1.0, t_hit <= t_fluid + 0.02);
-            let fres = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 2.5);
+            let f0 = 1.0 - clamp(dot(n, -rd), 0.0, 1.0);
+            let fres = f0 * f0 * sqrt(f0);
             let ring_y = 1.0 - smoothstep(0.03, 0.085, abs(local.y));
             let ring_x = 1.0 - smoothstep(0.03, 0.085, abs(local.x));
             let ring_z = 1.0 - smoothstep(0.03, 0.085, abs(local.z));
@@ -1220,19 +1218,19 @@ fn shadeToolCursor(base_col: vec3<f32>, ro: vec3<f32>, rd: vec3<f32>, t_fluid: f
     let core_glow = exp(-(d_c * d_c) / max(rad * rad * 0.035, 0.002));
     col += mix(accent, vec3<f32>(1.0), 0.55) * core_glow * 0.72 * state_gain * vis_c;
 
-    if (mode == TOOL_STIR && is_active && length(t_vel) > 0.15) {
-        let dir = normalize(t_vel);
-        let arrow_len = clamp(length(t_vel) * 0.14, 0.30, 1.10);
+    let tv_len2 = dot(t_vel, t_vel);
+    if (mode == TOOL_STIR && is_active && tv_len2 > 0.0225) {
+        let tv_len = sqrt(tv_len2);
+        let dir = t_vel / tv_len;
+        let arrow_len = clamp(tv_len * 0.14, 0.30, 1.10);
         let p0 = c_pos;
-        let p1 = c_pos + dir * arrow_len;
         let w = ro - p0;
         let a_dot = dot(rd, rd);
         let b_dot = dot(rd, dir);
-        let c_dot = 1.0;
         let d_dot = dot(rd, w);
         let e_dot = dot(dir, w);
-        let denom = max(a_dot * c_dot - b_dot * b_dot, 1.0e-5);
-        let s_ray = max((b_dot * e_dot - c_dot * d_dot) / denom, 0.02);
+        let denom = max(a_dot - b_dot * b_dot, 1.0e-5);
+        let s_ray = max((b_dot * e_dot - d_dot) / denom, 0.02);
         let t_seg = clamp((a_dot * e_dot - b_dot * d_dot) / denom, 0.0, arrow_len);
         let d_seg = length((ro + rd * s_ray) - (p0 + dir * t_seg));
         let u_seg = t_seg / max(arrow_len, 1.0e-4);
@@ -1335,7 +1333,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             ndc.y * ren.inv_proj[1][1] * lin_d,
             -lin_d
         );
-        t_fluid = length(vpos);
+        t_fluid = lin_d / max(-view_ray.z, 1.0e-4);
         if (t_fluid < max(box_t.x - 0.04, 0.0) || t_fluid > box_t.y + 0.04) {
             has_fluid = false;
             t_fluid = 1.0e5;
@@ -1407,10 +1405,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     if (noz.hit && (noz.t < t_fluid || viz_mode == VIZ_AIR_VOLUME)) {
-        color = shadeNozzle(ray_orig + ray_dir * noz.t, noz.n, ray_dir, noz.is_inner_ring);
+        color = shadeNozzle(noz.n, ray_dir, noz.is_inner_ring);
     }
 
-    // 4. Composite half-res volumetric 3D air pressure + full-res 192x128x128 midplane slice (viz 2)
+    // 4. Composite volumetric 3D air pressure + full-res grid midplane slice (viz 2)
     if (hit_box && viz_mode != VIZ_FLUID_ONLY) {
         let air_ray = textureSampleLevel(tex_air_ray, lin_sampler, in.v_uv, 0.0);
 
@@ -1446,7 +1444,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
 
             if (has_fluid) {
-                let fres = pow(1.0 - clamp(dot(fluid_N_world, -ray_dir), 0.0, 1.0), 2.5);
+                let f0 = 1.0 - clamp(dot(fluid_N_world, -ray_dir), 0.0, 1.0);
+                let fres = f0 * f0 * sqrt(f0);
                 color += vec3<f32>(0.28, 0.80, 1.0) * (0.35 + 1.15 * fres) * (0.05 + 0.22 * fres);
             }
         }
@@ -1462,7 +1461,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let oc = ren.blast_info.xyz - ray_orig;
             let t_proj = max(dot(oc, ray_dir), 0.0);
             let d_ray = length(ray_orig + ray_dir * t_proj - ren.blast_info.xyz);
-            let ring = exp(-pow(d_ray - 0.35, 2.0) * 45.0) + 0.45 * exp(-d_ray * d_ray * 8.0);
+            let dr = d_ray - 0.35;
+            let ring = exp(-(dr * dr) * 45.0) + 0.45 * exp(-d_ray * d_ray * 8.0);
             color += vec3<f32>(1.0, 0.45, 0.12) * ring * clamp(ren.blast_info.w, 0.0, 1.5) * 0.85;
         }
     }
@@ -1479,7 +1479,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         color = mix(color, vec3<f32>(0.50, 0.78, 0.96), edge * 0.66);
     }
 
-    // 7. Filmic ACES Tone Mapping + Exact sRGB + IGN Dither (HUD & Legend drawn by 2-quad hud_overlay.wgsl!)
+    // 7. Filmic ACES Tone Mapping + Exact sRGB + IGN Dither (HUD, Legend & Hint drawn by 3-quad hud_overlay.wgsl)
     let mapped = acesToneMap(max(color, vec3<f32>(0.0)) * 1.14);
     var display_srgb = linearToSrgb(mapped);
 

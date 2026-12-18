@@ -1,7 +1,7 @@
 // =============================================================================
 // 3. p2g.wgsl (+sim_physics)
 // Unrolled 8-corner scalar trilinear fixed-point atomic P2G with zero-component
-// atomic elision and resolution-invariant sim.mass_scale (0.25M .. 64M+ particles).
+// atomic elision and resolution-invariant sim.mass_scale (0.15M .. 64M+ particles).
 // Uniformly switches to 3x3x3 quadratic B-spline scatter ONLY when mass_scale > 12
 // (N < 667K ultra-low mobile tiers) to eliminate sub-cell porosity with 0 desktop cost.
 // =============================================================================

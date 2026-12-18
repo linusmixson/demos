@@ -1,5 +1,5 @@
 // =============================================================================
-// Pack 3D Render Volumes (96x64x64 rgba16float) + Coarse Curl Vorticity
+// Pack Downsampled 3D Render Volumes (VOL_X x VOL_Y x VOL_Z rgba16float) + Curl
 // Fully unrolled 4-tap tetrahedral downsample (zero local var array spills!)
 // + 256-cell axial LDS halo (9.6 KB uncompressed vec3<f32> -> zero pack/unpack ALU!)
 // =============================================================================

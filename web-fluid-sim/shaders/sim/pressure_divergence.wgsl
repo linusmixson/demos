@@ -14,31 +14,6 @@
 var<workgroup> sh_fv: array<vec2<u32>, 600>;
 var<workgroup> sh_av: array<vec2<u32>, 600>;
 
-fn shIdx(lc: vec3<i32>) -> u32 {
-    return u32(lc.x + 10 * (lc.y + 10 * lc.z));
-}
-
-fn axialHaloCoord(lid: u32) -> vec3<i32> {
-    if (lid < 64u) {
-        let side = i32(lid >> 5u);
-        let ly   = i32((lid >> 2u) & 7u) + 1;
-        let lz   = i32(lid & 3u) + 1;
-        return vec3<i32>(side * 9, ly, lz);
-    } else if (lid < 128u) {
-        let k    = lid - 64u;
-        let side = i32(k >> 5u);
-        let lx   = i32((k >> 2u) & 7u) + 1;
-        let lz   = i32(k & 3u) + 1;
-        return vec3<i32>(lx, side * 9, lz);
-    } else {
-        let k    = lid - 128u;
-        let side = i32(k >> 6u);
-        let ly   = i32((k >> 3u) & 7u) + 1;
-        let lx   = i32(k & 7u) + 1;
-        return vec3<i32>(lx, ly, side * 5);
-    }
-}
-
 fn vecAxis(v: vec4<f32>, axis: i32) -> f32 {
     if (axis == 0) { return v.x; }
     if (axis == 1) { return v.y; }
@@ -90,7 +65,7 @@ fn main(
     let base = vec3<i32>(wid) * vec3<i32>(8, 8, 4);
     let lt   = vec3<i32>(lid3);
     let c    = base + lt;
-    let si   = shIdx(lt + vec3<i32>(1));
+    let si   = shIdx10(lt + vec3<i32>(1));
 
     let solid_sentinel = packF16x4(vec4<f32>(0.0, 0.0, 0.0, -1.0));
 
@@ -108,9 +83,9 @@ fn main(
         sh_av[si] = vec2<u32>(0u);
     }
 
-    let hlc = axialHaloCoord(lid);
+    let hlc = axialHaloCoord10x10x6(lid);
     let hgc = base + hlc - vec3<i32>(1);
-    let hsi = shIdx(hlc);
+    let hsi = shIdx10(hlc);
     if (inGrid(hgc) && !isSolidCell(hgc, sim.scenario_id)) {
         let gi = gridIdx(hgc);
         let fv_in = grid_fluid_vel[gi];

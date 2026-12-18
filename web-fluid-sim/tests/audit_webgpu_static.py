@@ -38,6 +38,7 @@ def main() -> int:
         "index.html",
         "style.css",
         "js/gpu_context.js",
+        "js/hardware_grader.js",
         "js/hose_physics.js",
         "js/sim_pipeline.js",
         "js/renderer.js",
@@ -55,8 +56,8 @@ def main() -> int:
     print(f"Found {len(sim_wgsls)} sim WGSL files, {len(ren_wgsls)} render WGSL files (+ common.wgsl = {len(all_wgsls)} total).")
     if len(sim_wgsls) < 18:
         errors.append(f"Expected >= 18 files in shaders/sim/, got {len(sim_wgsls)}")
-    if len(ren_wgsls) < 6:
-        errors.append(f"Expected >= 6 files in shaders/render/, got {len(ren_wgsls)}")
+    if len(ren_wgsls) < 7:
+        errors.append(f"Expected >= 7 files in shaders/render/, got {len(ren_wgsls)}")
 
     # 3. JS syntax check (`node --check`) & pure-GPU host audit
     js_files = sorted((ROOT / "js").glob("*.js"))

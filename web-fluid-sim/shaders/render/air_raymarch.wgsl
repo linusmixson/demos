@@ -1,6 +1,6 @@
 // =============================================================================
 // Volumetric 3D Air Pressure Raymarch (Dynamic Half-Res Desktop / Quarter-Res Mobile)
-// Includes v11.5 uniform-gated Underwater Air Cavity & Rising Bubbling Plume
+// Includes uniform-gated Underwater Air Cavity & Rising Bubbling Plume
 // =============================================================================
 
 override MOBILE_FAST_SPEC: u32 = 0u;
@@ -241,7 +241,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    // v11.5 Underwater Injected Air Cavity & Rising Bubbling Plume (0 cost when AIR BLOWER is off!)
+    // Underwater Injected Air Cavity & Rising Bubbling Plume (0 cost when AIR BLOWER is off)
     if (do_underwater && accum_alpha < max_alpha) {
         let tpos     = ren.tool_pos_radius.xyz;
         let R        = clamp(ren.tool_pos_radius.w, TOOL_RADIUS_MIN, TOOL_RADIUS_MAX);

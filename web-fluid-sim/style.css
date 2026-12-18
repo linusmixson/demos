@@ -26,12 +26,8 @@ html, body {
     width: 100vw;
     height: 100vh;
     display: block;
-    cursor: grab;
+    cursor: crosshair;
     touch-action: none;
-}
-
-#gpu-canvas.dragging {
-    cursor: grabbing;
 }
 
 .hidden {
@@ -424,5 +420,53 @@ body.is-mobile #mobile-dock {
     box-shadow: none;
     cursor: default;
     pointer-events: none;
+}
+
+/* =============================================================================
+   Discrete Styled GitHub Repo Pill (matches pure-shader HUD obsidian SDF DNA)
+   Desktop: bottom-left (balances legend + HUD + top-right hint pill)
+   Mobile : top-right (clears bottom #mobile-dock and top-left collapsible HUD)
+   ============================================================================= */
+#repo-link {
+    position: fixed;
+    left: 18px;
+    bottom: 18px;
+    z-index: 35;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 6px;
+    background: rgba(11, 18, 30, 0.72);
+    border: 1px solid rgba(102, 148, 206, 0.44);
+    box-shadow:
+        0 6px 16px rgba(0, 0, 0, 0.36),
+        inset 0 1px 0 rgba(164, 212, 255, 0.08);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    color: rgba(212, 232, 252, 0.84);
+    text-decoration: none;
+    touch-action: manipulation;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+#repo-link .repo-arrow {
+    color: rgba(94, 214, 255, 0.90);
+}
+
+#repo-link:hover,
+#repo-link:focus-visible {
+    background: rgba(18, 30, 50, 0.88);
+    border-color: rgba(124, 188, 245, 0.74);
+    color: #eef6ff;
+    outline: none;
+}
+
+body.is-mobile #repo-link {
+    top: max(12px, env(safe-area-inset-top));
+    right: 12px;
+    left: auto;
+    bottom: auto;
 }
 

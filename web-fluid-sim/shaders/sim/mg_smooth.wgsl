@@ -31,29 +31,13 @@ fn mgLoadRhsIR(level: i32, dim: vec3<i32>, c: vec3<i32>) -> vec2<f32> {
     return unpackF16x2(mg_rhs_coarse[mgOffset(level) + local_idx]);
 }
 
-fn shIdx(lc: vec3<i32>) -> u32 {
-    return u32(lc.x + 10 * (lc.y + 10 * lc.z));
-}
-
-fn axialHaloCoord(lid: u32) -> vec3<i32> {
-    if (lid < 64u) {
-        let side = i32(lid >> 5u);
-        let ly   = i32((lid >> 2u) & 7u) + 1;
-        let lz   = i32(lid & 3u) + 1;
-        return vec3<i32>(side * 9, ly, lz);
-    } else if (lid < 128u) {
-        let k    = lid - 64u;
-        let side = i32(k >> 5u);
-        let lx   = i32((k >> 2u) & 7u) + 1;
-        let lz   = i32(k & 3u) + 1;
-        return vec3<i32>(lx, side * 9, lz);
-    } else {
-        let k    = lid - 128u;
-        let side = i32(k >> 6u);
-        let ly   = i32((k >> 3u) & 7u) + 1;
-        let lx   = i32(k & 7u) + 1;
-        return vec3<i32>(lx, ly, side * 5);
-    }
+fn mgSmoothFaceWeight(nb_ir: f32, my_ir: f32, self_air: bool, coup: f32, diag: ptr<function, f32>) -> f32 {
+    let nb_abs = abs(nb_ir);
+    if (nb_abs <= 0.0) { return 0.0; }
+    let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+    *diag += ir_f;
+    let eff = select(select(1.0, coup, self_air != (nb_abs > 10.0)), 0.0, nb_ir < 0.0);
+    return ir_f * eff;
 }
 
 @compute @workgroup_size(8, 8, 4)
@@ -70,7 +54,7 @@ fn main(
     let lt        = vec3<i32>(lid3);
     let gc        = base + lt;
     let in_bounds = all(gc < dim);
-    let si        = shIdx(lt + vec3<i32>(1));
+    let si        = shIdx10(lt + vec3<i32>(1));
 
     var my_rhs: f32 = 0.0;
     var my_ir:  f32 = 0.0;
@@ -85,9 +69,9 @@ fn main(
         sh_ir[si] = 0.0;
     }
 
-    let hlc = axialHaloCoord(lid);
+    let hlc = axialHaloCoord10x10x6(lid);
     let hgc = base + hlc - vec3<i32>(1);
-    let hsi = shIdx(hlc);
+    let hsi = shIdx10(hlc);
     if (all(hgc >= vec3<i32>(0)) && all(hgc < dim)) {
         sh_p[hsi]  = mgLoadP(level, dim, hgc);
         sh_ir[hsi] = mgLoadRhsIR(level, dim, hgc).y;
@@ -109,50 +93,12 @@ fn main(
         let coup     = clamp(sim.air_coupling_strength, 0.0, 2.0);
         var diag     = select(0.0, airBetaAtLevel(level, sim.dt), self_air);
 
-        var nb_ir: f32; var nb_abs: f32; var ir_f: f32; var eff: f32;
-
-        nb_ir = sh_ir[si - 1u]; nb_abs = abs(nb_ir);
-        if (nb_abs > 0.0) {
-            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-            diag += ir_f;
-            eff = select(select(1.0, coup, self_air != (nb_abs > 10.0)), 0.0, nb_ir < 0.0);
-            w0 = ir_f * eff;
-        }
-        nb_ir = sh_ir[si + 1u]; nb_abs = abs(nb_ir);
-        if (nb_abs > 0.0) {
-            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-            diag += ir_f;
-            eff = select(select(1.0, coup, self_air != (nb_abs > 10.0)), 0.0, nb_ir < 0.0);
-            w1 = ir_f * eff;
-        }
-        nb_ir = sh_ir[si - 10u]; nb_abs = abs(nb_ir);
-        if (nb_abs > 0.0) {
-            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-            diag += ir_f;
-            eff = select(select(1.0, coup, self_air != (nb_abs > 10.0)), 0.0, nb_ir < 0.0);
-            w2 = ir_f * eff;
-        }
-        nb_ir = sh_ir[si + 10u]; nb_abs = abs(nb_ir);
-        if (nb_abs > 0.0) {
-            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-            diag += ir_f;
-            eff = select(select(1.0, coup, self_air != (nb_abs > 10.0)), 0.0, nb_ir < 0.0);
-            w3 = ir_f * eff;
-        }
-        nb_ir = sh_ir[si - 100u]; nb_abs = abs(nb_ir);
-        if (nb_abs > 0.0) {
-            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-            diag += ir_f;
-            eff = select(select(1.0, coup, self_air != (nb_abs > 10.0)), 0.0, nb_ir < 0.0);
-            w4 = ir_f * eff;
-        }
-        nb_ir = sh_ir[si + 100u]; nb_abs = abs(nb_ir);
-        if (nb_abs > 0.0) {
-            ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-            diag += ir_f;
-            eff = select(select(1.0, coup, self_air != (nb_abs > 10.0)), 0.0, nb_ir < 0.0);
-            w5 = ir_f * eff;
-        }
+        w0 = mgSmoothFaceWeight(sh_ir[si - 1u],   my_ir, self_air, coup, &diag);
+        w1 = mgSmoothFaceWeight(sh_ir[si + 1u],   my_ir, self_air, coup, &diag);
+        w2 = mgSmoothFaceWeight(sh_ir[si - 10u],  my_ir, self_air, coup, &diag);
+        w3 = mgSmoothFaceWeight(sh_ir[si + 10u],  my_ir, self_air, coup, &diag);
+        w4 = mgSmoothFaceWeight(sh_ir[si - 100u], my_ir, self_air, coup, &diag);
+        w5 = mgSmoothFaceWeight(sh_ir[si + 100u], my_ir, self_air, coup, &diag);
 
         let inv_diag = select(0.0, 1.0 / diag, diag > 1.0e-8);
         w0     *= inv_diag;

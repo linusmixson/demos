@@ -46,6 +46,25 @@ fn loadShIr(idx: u32) -> f32 {
     return -INV_RHO_AIR;
 }
 
+fn accumRestrictNeighbor(
+    ni: u32,
+    my_ir: f32,
+    self_air: bool,
+    coup: f32,
+    diag: ptr<function, f32>,
+    sum_nb: ptr<function, f32>
+) {
+    let nb_ir  = loadShIr(ni);
+    let nb_abs = abs(nb_ir);
+    if (nb_abs > 0.0) {
+        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
+        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
+        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
+        *diag   += ir_f;
+        *sum_nb += ir_f * p_nb;
+    }
+}
+
 fn decodeTileCoord(s: u32, fbase: vec3<i32>) -> vec3<i32> {
     let lz  = (s * 12946u) >> 22u;   // exact s / 324 for s < 3240
     let rem = s - lz * 324u;
@@ -126,60 +145,12 @@ fn main(
                 var diag   = select(0.0, beta_air_f, self_air);
                 var sum_nb = 0.0;
 
-                {
-                    let ni = si - 1u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
-                    if (nb_abs > 0.0) {
-                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
-                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
-                        diag += ir_f; sum_nb += ir_f * p_nb;
-                    }
-                }
-                {
-                    let ni = si + 1u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
-                    if (nb_abs > 0.0) {
-                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
-                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
-                        diag += ir_f; sum_nb += ir_f * p_nb;
-                    }
-                }
-                {
-                    let ni = si - 18u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
-                    if (nb_abs > 0.0) {
-                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
-                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
-                        diag += ir_f; sum_nb += ir_f * p_nb;
-                    }
-                }
-                {
-                    let ni = si + 18u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
-                    if (nb_abs > 0.0) {
-                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
-                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
-                        diag += ir_f; sum_nb += ir_f * p_nb;
-                    }
-                }
-                {
-                    let ni = si - 324u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
-                    if (nb_abs > 0.0) {
-                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
-                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
-                        diag += ir_f; sum_nb += ir_f * p_nb;
-                    }
-                }
-                {
-                    let ni = si + 324u; let nb_ir = loadShIr(ni); let nb_abs = abs(nb_ir);
-                    if (nb_abs > 0.0) {
-                        let ir_f = (2.0 * my_ir * nb_abs) / (my_ir + nb_abs);
-                        var p_nb = select(sh_p[ni], 0.0, nb_ir < 0.0);
-                        if (self_air != (nb_abs > 10.0)) { p_nb *= coup; }
-                        diag += ir_f; sum_nb += ir_f * p_nb;
-                    }
-                }
+                accumRestrictNeighbor(si - 1u,   my_ir, self_air, coup, &diag, &sum_nb);
+                accumRestrictNeighbor(si + 1u,   my_ir, self_air, coup, &diag, &sum_nb);
+                accumRestrictNeighbor(si - 18u,  my_ir, self_air, coup, &diag, &sum_nb);
+                accumRestrictNeighbor(si + 18u,  my_ir, self_air, coup, &diag, &sum_nb);
+                accumRestrictNeighbor(si - 324u, my_ir, self_air, coup, &diag, &sum_nb);
+                accumRestrictNeighbor(si + 324u, my_ir, self_air, coup, &diag, &sum_nb);
 
                 let r_f = my_rhs - (diag * my_p - sum_nb);
                 if (self_air) {

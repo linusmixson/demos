@@ -27,9 +27,9 @@ python3 -m http.server 8000
 ---
 
 ### [`web-fluid-sim/`](./web-fluid-sim/) — Zero-Build WebGPU 8M–64M Coupled Fluid + Air Pressure Simulation
-A zero-build, zero-dependency browser WebGPU port of the 3D coupled fluid + compressible air pressure engine built with native ES modules and **25 zero-extension WebGPU Core WGSL shaders** (no bundler, no npm, no WASM). Runs **8,000,000 particles** by default (live-scalable from `0.5M` to `64M` without resetting, verified at **60 FPS** on Apple M5 Pro in Chrome WebGPU) with 1:1 desktop `FluidSim.app` visual/HUD parity, 4-level geometric multigrid air+water coupling, volumetric air raymarching, Beer-Lambert water refraction, and interactive 3D tools including the elastic draped Aperture Hose (`WATER: POUR/PUMP` and `AIR: BLOW/SUCK` with submerged bubbling plumes).
+A zero-build, zero-dependency browser WebGPU port of the 3D coupled fluid + compressible air pressure engine built with native ES modules and **26 zero-extension WebGPU Core WGSL shaders** (no bundler, no npm, no WASM). Runs an empirical pre-activation GPU calibration benchmark (`Probe A/B/C`) before Frame 0 to pick the device's smooth 60 FPS particle count automatically (up to `24M` on desktop / `2M` on phones over an 8×-lighter `96×64×64` mobile grid, live-scalable up to `64M` without resetting), with 1:1 desktop `FluidSim.app` pure-shader HUD parity, 4-level geometric multigrid air+water coupling, volumetric air raymarching, Beer-Lambert water refraction, full screen-space analytical antialiasing, and interactive 3D tools including the elastic draped Aperture Hose (`WATER: POUR/PUMP` and `AIR: BLOW/SUCK` with submerged bubbling plumes).
 
-- **Live Demo (Cloudflare):** **<https://fluid-sim.demos.linusmixson.net>**
+- **Live Demo (Cloudflare):** **<https://fluid-sim.linusmixson.net>** (also <https://fluid-sim.demos.linusmixson.net>)
 - **Run locally (zero build):**
 ```bash
 python3 -m http.server 8000

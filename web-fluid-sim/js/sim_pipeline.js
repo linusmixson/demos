@@ -36,8 +36,6 @@ export class SimPipeline {
         this._pushI32 = new Int32Array(this._pushCpu);
         this._pushF32 = new Float32Array(this._pushCpu);
         this._pushSlot = 0;
-
-        this._pumpReadPending = false;
         this._onCapacityChanged = null;
     }
 
@@ -354,22 +352,22 @@ export class SimPipeline {
         f[6] = airCoupling;
         f[7] = gravity;
 
-        f.set(blastPosStrength, 8);
-        f.set(blastDirRadius, 12);
+        f[8]  = blastPosStrength[0]; f[9]  = blastPosStrength[1]; f[10] = blastPosStrength[2]; f[11] = blastPosStrength[3];
+        f[12] = blastDirRadius[0];   f[13] = blastDirRadius[1];   f[14] = blastDirRadius[2];   f[15] = blastDirRadius[3];
 
-        f.set([tool.pos[0], tool.pos[1], tool.pos[2], tool.radius], 16);
-        f.set([tool.vel[0], tool.vel[1], tool.vel[2], tool.strength], 20);
-        u.set([tool.mode >>> 0, tool.active >>> 0, tool.invert >>> 0, tool.preview >>> 0], 24);
+        f[16] = tool.pos[0]; f[17] = tool.pos[1]; f[18] = tool.pos[2]; f[19] = tool.radius;
+        f[20] = tool.vel[0]; f[21] = tool.vel[1]; f[22] = tool.vel[2]; f[23] = tool.strength;
+        u[24] = tool.mode >>> 0; u[25] = tool.active >>> 0; u[26] = tool.invert >>> 0; u[27] = tool.preview >>> 0;
 
         f[28] = massScale;
         f[29] = tStride * massScale;
         u[30] = (tStride - 1) >>> 0;
         f[31] = spacing;
 
-        f.set(tool.hoseAnchor, 32);
-        f.set(tool.hoseCtrl, 36);
-        f.set(tool.hoseCtrlVel, 40);
-        f.set(tool.hoseCtrl2, 44);
+        f[32] = tool.hoseAnchor[0];  f[33] = tool.hoseAnchor[1];  f[34] = tool.hoseAnchor[2];  f[35] = tool.hoseAnchor[3];
+        f[36] = tool.hoseCtrl[0];    f[37] = tool.hoseCtrl[1];    f[38] = tool.hoseCtrl[2];    f[39] = tool.hoseCtrl[3];
+        f[40] = tool.hoseCtrlVel[0]; f[41] = tool.hoseCtrlVel[1]; f[42] = tool.hoseCtrlVel[2]; f[43] = tool.hoseCtrlVel[3];
+        f[44] = tool.hoseCtrl2[0];   f[45] = tool.hoseCtrl2[1];   f[46] = tool.hoseCtrl2[2];   f[47] = tool.hoseCtrl2[3];
 
         this.device.queue.writeBuffer(this.simUbo, 0, this._uboBufCpu);
     }

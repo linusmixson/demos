@@ -252,7 +252,7 @@ async function main() {
     const { server, url } = await startStaticServer(WEB_ROOT);
     try {
         console.log('=== [1] Profiling 1280x720 @ 1x DPR (8,000,000 particles) ===');
-        const prof1x = await runSession({ url, width: 1280, height: 720, dpr: 1, scenarios: [0, 1, 2] });
+        const prof1x = await runSession({ url, width: 1280, height: 720, dpr: 1, query: '?profile=1&particles=8000000', scenarios: [0, 1, 2] });
         console.log('GPU Features:', JSON.stringify(prof1x.gpuFeatures));
         console.log('Startup Timings:', JSON.stringify(prof1x.startupTimings));
         for (const [sc, d] of Object.entries(prof1x.scenarios)) {
@@ -261,7 +261,7 @@ async function main() {
         }
 
         console.log('\n=== [2] Profiling 1280x720 @ 2x Retina DPR (8,000,000 particles) ===');
-        const prof2x = await runSession({ url, width: 1280, height: 720, dpr: 2, scenarios: [0, 1] });
+        const prof2x = await runSession({ url, width: 1280, height: 720, dpr: 2, query: '?profile=1&particles=8000000', scenarios: [0, 1] });
         for (const [sc, d] of Object.entries(prof2x.scenarios)) {
             console.log(`\n[2x ${sc}] canvas=${prof2x.canvas} wallOff=${d.wallMsProfOff}ms (${d.fpsProfOff} FPS) | GPU total=${d.passTimings?.totalAvgMs}ms (sim=${d.passTimings?.simAvgMs}ms ren=${d.passTimings?.renderAvgMs}ms)`);
             console.log('  Passes (avg ms):', JSON.stringify(d.passTimings?.passesAvgMs || d.passTimings));
